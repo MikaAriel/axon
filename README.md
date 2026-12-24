@@ -1,8 +1,22 @@
-# AXON Bulk v0.6
+# AXON · Bulk v0.6 / Math ABI v1
 
 Linux C++23에서 한 프로세스의 작업 스레드, 같은 VM의 별도 프로세스, 다른 VM의 서비스에 같은 [Peer API](include/axon/bulk.hpp)로 바이트 배열을 보낸다. 시제품은 전용 [Bulk v1 프로토콜](proto/bulk.proto)을 사용한다.
 
-## 빌드와 검증
+## 정수 배열의 전방 채움
+
+[AXON Math](include/axon/math.h)는 열마다 마지막 양수를 이어 채운다. 최초 양수 이전에는 양수인 기준값을 사용하고 없으면 0을 쓴다. 기준 벡터는 출력 행에 포함되지 않는다. 전송 계층 없이 빌드할 수 있다.
+
+```bash
+cmake -S . -B build-math -DCMAKE_BUILD_TYPE=Release -DAXON_WITH_BULK=OFF
+cmake --build build-math -j4
+ctest --test-dir build-math --output-on-failure
+```
+
+CMake에서는 `axon::math`에 링크한다. C와 Python에서는 `libaxon_math.so`의 `axon_math_fill_forward_positive_i64_v1`을 호출한다. 입력은 양의 바이트 간격으로 접근할 수 있고 행이 겹치지 않는 native-endian int64 행렬이다. `extent_bytes`는 첫 원소부터 마지막 원소 끝까지의 간격을 포함해야 한다. 입력 배열이 다른 배열의 일부이면 실제 할당 범위도 호출자가 확인한다.
+
+출력에는 별도로 할당한 연속 행 우선 배열을 사용한다. 포인터는 동기 호출 중에만 유효해야 하며, 호출 중에는 외부에서 배열을 변경하지 않는다. 반환값이 `AXON_OK`인 경우에만 결과를 사용한다. [ABI 검사](tests/math_test.cpp)는 간격, 경계값, 잘못된 범위와 메모리 겹침을 검증한다.
+
+## 전체 빌드와 검증
 
 Ubuntu 24.04, g++ 13 환경에서 CMake, pkg-config, libgrpc++-dev, libprotobuf-dev, protobuf-compiler, protobuf-compiler-grpc, libyaml-cpp-dev를 사용했다. 통합 시험에는 bash, Python 3, openssl 명령이 필요하다. RDMA를 선택하면 librdmacm-dev와 libibverbs-dev도 필요하다.
 
