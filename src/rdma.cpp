@@ -7,6 +7,8 @@
 #ifdef AXON_WITH_RDMA
 #include <rdma/rsocket.h>
 #include <fcntl.h>
+#include <sys/timerfd.h>
+#include <unistd.h>
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -55,26 +57,58 @@ struct Stream {
     ~Stream() { rclose(fd); }
 };
 
-// All requests on this stream share one deadline. Poll briefly so shutdown
-// can interrupt a listener even when its peer stops sending mid-frame.
+// In rdma-core 50, a positive rpoll timeout can leave later polls stuck
+// inside the library. Poll a real descriptor alongside the rsocket instead.
+// One timer covers the whole frame, including any wait for its acknowledgment.
+struct PollTimer {
+    const int fd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
+
+    explicit PollTimer(Clock::time_point deadline) {
+        if (fd < 0) fail("RDMA timer");
+        const auto remaining = deadline - Clock::now();
+        if (remaining <= Clock::duration::zero()) {
+            ::close(fd);
+            throw std::runtime_error("RDMA deadline expired");
+        }
+        const auto secs = std::chrono::duration_cast<std::chrono::seconds>(remaining);
+        const auto ns = std::chrono::ceil<std::chrono::nanoseconds>(remaining - secs);
+        const itimerspec timeout{{}, {secs.count(), ns.count()}};
+        if (timerfd_settime(fd, 0, &timeout, nullptr) < 0) {
+            const int error = errno;
+            ::close(fd);
+            throw std::system_error(error, std::generic_category(), "RDMA deadline");
+        }
+    }
+    PollTimer(const PollTimer&) = delete;
+    PollTimer& operator=(const PollTimer&) = delete;
+    ~PollTimer() { ::close(fd); }
+
+    void wake() const noexcept {
+        const itimerspec now{{}, {0, 1}};
+        timerfd_settime(fd, 0, &now, nullptr);
+    }
+};
+
 struct Transfer {
     int fd;
     Clock::time_point deadline;
     std::stop_token stop{};
+    PollTimer timer{deadline};
 
     void check() const {
         if (stop.stop_requested() || Clock::now() >= deadline)
             throw std::runtime_error("RDMA transfer stopped or expired");
     }
     void wait(short events) const {
+        std::stop_callback wake(stop, [this] { timer.wake(); });
         for (;;) {
             check();
-            auto ms = std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now());
-            pollfd item{fd, events, 0};
-            const int rc = rpoll(&item, 1, static_cast<int>(std::clamp(ms, 1ms, 50ms).count()));
-            if (rc < 0 && errno != EINTR) fail("rpoll");
-            if (rc <= 0) continue;
-            if (item.revents & events) return;
+            pollfd items[]{{fd, events, 0}, {timer.fd, POLLIN, 0}};
+            const int rc = rpoll(items, 2, -1);
+            if (rc < 0 && errno == EINTR) continue;
+            if (rc < 0) fail("rpoll");
+            if (items[1].revents) throw std::runtime_error("RDMA transfer stopped or expired");
+            if (items[0].revents & events) return;
             throw std::runtime_error("RDMA peer disconnected");
         }
     }
@@ -148,13 +182,21 @@ struct RdmaListener::State {
             rlisten(listener.fd, 8) < 0)
             fail("RDMA listen");
         worker = std::jthread([this, handler = std::move(handler)](std::stop_token stop) {
+            // A listening rsocket can queue an accept without waking rpoll.
+            // Check its nonblocking accept queue directly with bounded backoff.
+            auto pause = 10us;
             while (!stop.stop_requested()) {
-                pollfd item{listener.fd, POLLIN, 0};
-                int ready = rpoll(&item, 1, 50);
-                if (!ready || (ready < 0 && errno == EINTR)) continue;
-                if (ready < 0 || !(item.revents & POLLIN)) break;
+                const int fd = raccept(listener.fd, nullptr, nullptr);
+                if (fd < 0) {
+                    if (errno == EINTR) continue;
+                    if (errno != EAGAIN && errno != EWOULDBLOCK) break;
+                    std::this_thread::sleep_for(pause);
+                    pause = std::min(pause * 2, 250us);
+                    continue;
+                }
+                pause = 10us;
                 try {
-                    Stream peer(raccept(listener.fd, nullptr, nullptr));
+                    Stream peer(fd);
                     receive_frame({peer.fd, Clock::now() + 5s, stop}, handler);
                 } catch (const std::exception&) {
                     // No ACK on a malformed, stalled or failed transfer.

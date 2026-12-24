@@ -4,6 +4,7 @@
 #include <atomic>
 #include <charconv>
 #include <cstdlib>
+#include <future>
 #include <iostream>
 #include <stdexcept>
 #include <vector>
@@ -54,11 +55,27 @@ int main(int argc, char**) {
     if (error != std::errc{} || ptr != end || !port)
         throw std::invalid_argument("invalid RDMA smoke port");
     std::atomic<int> received{0};
+    std::promise<void> release;
+    auto resume = release.get_future();
+    std::atomic<bool> stalled{false};
     RdmaListener listener(ip, port, [&](auto key, auto payload) {
-        return key == ticket && std::ranges::equal(payload, frame) && ++received == 1;
+        if (key != ticket || !std::ranges::equal(payload, frame)) return false;
+        const int n = ++received;
+        if (n == 3) stalled = resume.wait_for(4s) != std::future_status::ready;
+        return n != 2;
     });
     send_rdma(ip, port, ticket, frame, Clock::now() + 5s);
     rejects<std::runtime_error>([&] { send_rdma(ip, port, ticket, frame, Clock::now() + 5s); });
     if (received != 2) throw std::runtime_error("unexpected RDMA receive count");
-    std::cout << "PASS RDMA device round-trip and rejected ticket\n";
+
+    // Withhold the third ACK until the sender's own deadline has fired. The
+    // next transfer must still work, including in the same rsockets process.
+    const auto until = Clock::now() + 2s;
+    rejects<std::runtime_error>([&] { send_rdma(ip, port, ticket, frame, until); });
+    release.set_value();
+    if (received != 3 || Clock::now() < until)
+        throw std::runtime_error("sender did not wait for the ACK deadline");
+    send_rdma(ip, port, ticket, frame, Clock::now() + 5s);
+    if (stalled || received != 4) throw std::runtime_error("RDMA timeout recovery failed");
+    std::cout << "PASS RDMA round-trip, rejected ticket, ACK timeout and recovery\n";
 }

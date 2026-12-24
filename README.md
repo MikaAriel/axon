@@ -160,7 +160,36 @@ if (peer.wait_ready({axon::clock::now() + std::chrono::seconds(5)})) {
 
 **신뢰하는 격리망 전용이다.** 제어 RPC에는 상호 TLS를 사용한다. RDMA 본문과 전송 토큰은 별도 평문 rsocket 스트림을 사용한다. 이 경로에서는 전송별로 연결을 열고 RDMA 라이브러리가 메모리 관리를 담당한다. 애플리케이션이 직접 등록한 메모리 풀이나 단방향 RDMA WRITE, 종단 간 무복사를 보장하지 않는다.
 
-하드웨어 테스트는 기본적으로 건너뛴다. 실제 RDMA 장치가 있는 테스트 호스트에서만 전용 로컬 패브릭 IPv4와 비어 있는 포트를 `AXON_RDMA_SMOKE_IPV4`, `AXON_RDMA_SMOKE_PORT`에 지정한 뒤 `ctest -R rdma_hardware`를 실행한다. 이 시험은 같은 호스트의 장치 경로 확인용이다. 호스트 간 성능 검증은 따로 필요하다.
+### AXON RDMA 통합 시험
+
+[axon_rdma_pair](tests/rdma_pair.cpp)는 별도 프로세스의 `Peer.ask()`와 `Server`를 연결한다. 두 쪽 모두 `require_rdma`를 사용한다. 4KiB, 64KiB, 512KiB, 1MiB, 512KiB를 순서대로 보내고 두 번째 512KiB에는 다른 데이터를 넣는다. 4KiB는 일반 RPC에 들어가는 크기여도 RDMA로 전달해야 한다. 수신자는 모든 바이트와 호출 순서를 확인하고 송신자는 협상 경로, 응답 경로, 길이, 프레임별 응답 값을 확인한다.
+
+두 호스트에 같은 AXON 버전을 빌드한다. 아래 예제의 `10.77.0.1`은 **수신 측 RDMA 인터페이스의 IPv4**로 바꾼다. InfiniBand는 IPoIB 주소를 사용한다. 양쪽에서 이 주소로 gRPC와 RDMA 연결이 가능해야 한다.
+
+```bash
+cmake -S . -B build-rdma -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DAXON_WITH_RDMA=ON
+cmake --build build-rdma --target axon_rdma_pair rdma_test -j4
+```
+
+수신 호스트에서 일회용 인증서를 만든다. 새로 생성한 디렉터리의 `client/`만 송신 호스트의 전용 디렉터리로 안전하게 복사한다. 서버 키는 수신 호스트에 둔다. 테스트 인증서의 유효 기간은 하루이며 시험 후 양쪽 키를 폐기한다.
+
+```bash
+# 수신 호스트에서 한 번 실행
+bash tests/rdma_certs.sh 10.77.0.1 build-rdma/tls
+# client/ 복사 후 수신 호스트에서 실행
+build-rdma/axon_rdma_pair server 10.77.0.1 48540 48541 build-rdma/tls/server
+# AXON LISTENING 출력 후 송신 호스트에서 실행
+build-rdma/axon_rdma_pair client 10.77.0.1 48540 48541 build-rdma/tls/client
+```
+
+첫 번째 포트는 gRPC, 두 번째는 RDMA다. 양쪽에 `AXON PASS`와 `frames=5 bytes=2166784`가 출력되고 두 프로세스가 모두 코드 0으로 종료해야 성공이다. Linux Soft-RoCE(RXE)에서도 같은 시험을 실행할 수 있다. 이 시험은 전송 정확성과 종료 동작을 확인한다. 물리 링크의 대역폭과 지연은 별도로 측정해야 한다.
+
+한 호스트에서 확인하려면 로컬 패브릭 주소와 빈 포트를 지정한다. `rdma_hardware`는 장치 경로에서 티켓 거부와 ACK 시간 초과 후 재전송 없이 다음 요청을 처리하는지 확인한다. `rdma_e2e`는 임시 인증서를 생성하고 포트 불일치 거부와 위 두 프로세스 시험을 수행한다. 장치 시험은 기본적으로 건너뛴다.
+
+```bash
+AXON_RDMA_SMOKE_IPV4=10.77.0.1 AXON_RDMA_SMOKE_PORT=48541 AXON_RDMA_GRPC_PORT=48540 \
+  ctest --test-dir build-rdma -R '^rdma_(hardware|e2e)$' --output-on-failure
+```
 
 ## v0.5 KVM 게스트 측정 결과 · 2026-12-24
 
