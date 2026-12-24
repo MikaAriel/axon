@@ -1,9 +1,7 @@
-#include "common.hpp"
-#include "shm.hpp"
-#include "rdma.hpp"
-#include "bulk.grpc.pb.h"
+#include <axon/net/server.hpp>
 
-#include <grpcpp/grpcpp.h>
+#include "net/transport.hpp"
+
 #include <sys/random.h>
 #include <algorithm>
 #include <chrono>

@@ -1,7 +1,7 @@
 // Exercise the server directly so the client cannot pre-filter malformed requests.
 #include <axon/bulk.hpp>
 #include "bulk.grpc.pb.h"
-#include "shm.hpp"
+#include "net/shm.hpp"
 
 #include <grpcpp/grpcpp.h>
 #include <algorithm>

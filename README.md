@@ -1,6 +1,33 @@
 # AXON · Bulk v0.6 / Math ABI v1
 
-Linux C++23에서 한 프로세스의 작업 스레드, 같은 VM의 별도 프로세스, 다른 VM의 서비스에 같은 [Peer API](include/axon/bulk.hpp)로 바이트 배열을 보낸다. 시제품은 전용 [Bulk v1 프로토콜](proto/bulk.proto)을 사용한다.
+Linux C++23에서 한 프로세스의 작업 스레드, 같은 VM의 별도 프로세스, 다른 VM의 서비스에 같은 [Peer API](include/axon/net/peer.hpp)로 바이트 배열을 보낸다. 시제품은 전용 [Bulk v1 프로토콜](proto/bulk.proto)을 사용한다.
+
+## 애플리케이션에서 사용하기
+
+여러 모듈을 함께 쓰는 서비스는 [통합 헤더](include/axon/axon.hpp) 하나를 포함한다. [실행 예제](tests/public_api_test.cpp)는 수학 연산의 결과를 채널에 넣고 작업 스레드로 전달한다.
+
+```cpp
+#include <axon/axon.hpp>
+```
+
+프로젝트의 `axon/`에 저장소를 두고 서비스 타깃에 연결한다. 헤더 경로와 C++23 설정이 전달된다. AXON 자체 시험 프로그램은 상위 프로젝트에 추가되지 않는다.
+
+```cmake
+add_subdirectory(axon)
+target_link_libraries(my_service PRIVATE axon::axon)
+```
+
+일부 기능만 사용하면 아래에서 해당 헤더와 타깃을 선택한다.
+
+| 헤더 | CMake 타깃 | 제공 기능 |
+|---|---|---|
+| [`<axon/core.hpp>`](include/axon/core.hpp) | `axon::core` | 기한과 취소를 담는 `context`, 오류와 `result<T>` |
+| [`<axon/task.hpp>`](include/axon/task.hpp) | `axon::task` | 메시지 수와 바이트 수를 제한하는 `task::channel<T>` |
+| [`<axon/memory.hpp>`](include/axon/memory.hpp) | `axon::memory` | `bulk::Frame`과 읽기 전용 `bulk::Bytes` |
+| [`<axon/math.hpp>`](include/axon/math.hpp) | `axon::math` | 정수 배열 전방 채움. C에서는 `<axon/math.h>` 사용 |
+| [`<axon/net.hpp>`](include/axon/net.hpp) | `axon::net` | 경로 선택, YAML 설정, 서비스 탐색, `bulk::Peer`와 `bulk::Server` |
+
+`-DAXON_WITH_BULK=OFF`로 구성하면 `axon::axon`과 통합 헤더에서 네트워크가 빠진다. 나머지 모듈은 gRPC 없이 사용할 수 있다. 기존 `axon::bulk` 타깃과 `<axon/bulk.hpp>`, `<axon/channel.hpp>`, `<axon/policy.hpp>`, `<axon/config.hpp>`, `<axon/discovery.hpp>` 경로도 유지한다.
 
 ## 정수 배열의 전방 채움
 
@@ -31,19 +58,12 @@ bash tests/run.sh build/integration bulk.example.yaml bench
 
 일반 테스트는 임시 디렉터리의 전용 소켓과 루프백 임시 포트를 사용한다. 마지막 명령은 전송 성능을 별도로 측정한다.
 
-다른 CMake 프로젝트에서 `axon/` 경로로 가져온 경우 아래와 같이 연결한다. `axon::bulk`가 C++23 요구 사항과 헤더 경로를 전달한다. 상위 프로젝트에 AXON 자체 시험 프로그램은 추가하지 않는다.
-
-```cmake
-add_subdirectory(axon)
-target_link_libraries(my_service PRIVATE axon::bulk)
-```
-
 ## 같은 호출부로 보내기
 
 아래 코드는 [예제 설정](bulk.example.yaml)의 `local` 연결을 사용한다. 로컬 gRPC 소켓의 부모 디렉터리는 실행 계정이 소유한 0700 디렉터리로 미리 만든다. 실제로는 수신 프로세스에서 Server를 소유하고 송신 프로세스에서 Peer를 소유해도 된다.
 
 ```cpp
-#include <axon/bulk.hpp>
+#include <axon/net.hpp>
 #include <algorithm>
 #include <chrono>
 #include <utility>

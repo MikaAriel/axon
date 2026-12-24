@@ -1,10 +1,8 @@
-#include "common.hpp"
-#include "shm.hpp"
-#include "rdma.hpp"
-#include "bulk.grpc.pb.h"
-#include <axon/channel.hpp>
+#include <axon/net/peer.hpp>
+#include <axon/task.hpp>
 
-#include <grpcpp/grpcpp.h>
+#include "net/transport.hpp"
+
 #include <algorithm>
 #include <atomic>
 #include <condition_variable>

@@ -1,5 +1,5 @@
-#include <axon/discovery.hpp>
-#include <axon/config.hpp>
+#include <axon/net/discovery.hpp>
+#include <axon/net/config.hpp>
 #include <stdexcept>
 
 #ifdef AXON_WITH_MDNS
