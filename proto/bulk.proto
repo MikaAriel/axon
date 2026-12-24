@@ -1,0 +1,37 @@
+syntax = "proto3";
+package axon.bulk.v1;
+
+// Independent of production service schemas. Only Deliver invokes user code.
+service Bulk {
+  rpc Hello(Empty) returns (Capabilities);
+  rpc Reserve(Reservation) returns (Ticket);
+  rpc Deliver(Envelope) returns (Ack);
+}
+message Empty {}
+enum Path { INLINE = 0; SHM = 1; RDMA = 2; }
+message Capabilities {
+  bytes generation = 1;
+  uint64 max_bytes = 2;
+  uint64 inline_bytes = 3;
+  Path extra = 4;
+  uint32 rdma_port = 5;
+  bool require_extra = 6;
+}
+message Reservation {
+  bytes generation = 1;
+  Path path = 2;
+  uint64 size = 3;
+}
+message Ticket { bytes token = 1; }
+message Envelope {
+  bytes generation = 1;
+  oneof data {
+    bytes inline_data = 2;
+    bytes token = 3;
+  }
+}
+message Ack {
+  Path path = 1;
+  uint64 size = 2;
+  uint64 reply = 3;
+}

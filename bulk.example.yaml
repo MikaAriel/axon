@@ -1,0 +1,40 @@
+# Isolated AXON examples. No production endpoints.
+version: 2
+connections:
+  worker:
+    transport: thread
+    target: frame-worker
+  local:
+    transport: grpc_uds
+    # Create an owner-only directory (0700) before starting the listener.
+    target: /tmp/axon-example/local.sock
+    timeout_ms: 5000
+    max_bytes: 33554432
+    inline_bytes: 1048576
+    bulk:
+      mode: auto
+      # Test value only. Measure the crossover on each deployment before use.
+      crossover_bytes: 262144
+  remote:
+    transport: grpc
+    target: 127.0.0.1:50551
+    bulk:
+      mode: auto
+      # No crossover or RDMA peer configured. Use the regular gRPC payload.
+  # These two examples are confined to loopback. Choose the LAN interface
+  # explicitly on each machine for cross-host discovery.
+  mdns_listener:
+    transport: grpc
+    target: 127.0.0.1:50552
+    discovery:
+      type: mdns
+      service: _axon-bulk._tcp.local.
+      name: axon-bulk-worker
+      interface: lo
+  mdns_peer:
+    transport: grpc
+    # Omit target to browse. An explicit target takes precedence on the client.
+    discovery:
+      type: mdns
+      name: axon-bulk-worker
+      interface: lo

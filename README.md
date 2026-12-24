@@ -1,0 +1,148 @@
+# AXON Bulk v0.6
+
+Linux C++23에서 한 프로세스의 작업 스레드, 같은 VM의 별도 프로세스, 다른 VM의 서비스에 같은 [Peer API](include/axon/bulk.hpp)로 바이트 배열을 보낸다. 시제품은 전용 [Bulk v1 프로토콜](proto/bulk.proto)을 사용한다.
+
+## 빌드와 검증
+
+Ubuntu 24.04, g++ 13 환경에서 CMake, pkg-config, libgrpc++-dev, libprotobuf-dev, protobuf-compiler, protobuf-compiler-grpc, libyaml-cpp-dev를 사용했다. 통합 시험에는 bash, Python 3, openssl 명령이 필요하다. RDMA를 선택하면 librdmacm-dev와 libibverbs-dev도 필요하다.
+
+AXON 저장소 루트에서 실행한다.
+
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DAXON_WITH_RDMA=OFF
+cmake --build build -j4
+ctest --test-dir build --output-on-failure
+bash tests/run.sh build/integration bulk.example.yaml bench
+```
+
+일반 테스트는 임시 디렉터리의 전용 소켓과 루프백 임시 포트를 사용한다. 마지막 명령은 전송 성능을 별도로 측정한다.
+
+다른 CMake 프로젝트에서 `axon/` 경로로 가져온 경우 아래와 같이 연결한다. `axon::bulk`가 C++23 요구 사항과 헤더 경로를 전달한다. 상위 프로젝트에 AXON 자체 시험 프로그램은 추가하지 않는다.
+
+```cmake
+add_subdirectory(axon)
+target_link_libraries(my_service PRIVATE axon::bulk)
+```
+
+## 같은 호출부로 보내기
+
+아래 코드는 [예제 설정](bulk.example.yaml)의 `local` 연결을 사용한다. 로컬 gRPC 소켓의 부모 디렉터리는 실행 계정이 소유한 0700 디렉터리로 미리 만든다. 실제로는 수신 프로세스에서 Server를 소유하고 송신 프로세스에서 Peer를 소유해도 된다.
+
+```cpp
+#include <axon/bulk.hpp>
+#include <algorithm>
+#include <chrono>
+#include <utility>
+
+int main() {
+    using namespace axon::bulk;
+    auto cfg = load_config("bulk.example.yaml", "local");
+    Server server(cfg, [](axon::context, Bytes input) -> std::uint64_t {
+        return input.size();
+    });
+    Peer peer(cfg);
+    auto frame = peer.prepare(4 * 1024 * 1024, [](std::span<std::byte> out) {
+        std::ranges::fill(out, std::byte{42});
+    });
+    axon::context ctx{axon::clock::now() + std::chrono::seconds(5)};
+    auto accepted = peer.ask(ctx, std::move(frame));
+    if (!accepted) return 1;
+    auto result = accepted->get();
+    return result && result->reply == 4 * 1024 * 1024 ? 0 : 2;
+}
+```
+
+- **스레드**는 `Peer(cfg, handler)`를 사용한다. 내부 전용 스레드 한 개가 순서대로 처리한다. 같은 작업 스레드에서 자기 큐의 다음 요청을 동기 대기하지 않는다.
+- **로컬 프로세스**는 `Server(cfg, handler)`와 `Peer(cfg)`를 사용한다. 일반 본문은 gRPC/UDS에 담는다. 공유 메모리는 별도 UDS에 봉인된 memfd를 전달하고 수신자가 읽기 전용으로 매핑한다. `prepare()`는 선택된 버퍼에 직접 작성한다. 이미 만든 `Frame(std::move(vector))`를 SHM으로 보낼 때에는 memfd에 한 번 복사한다. 입력의 쓰기 가능한 별칭은 보관하지 않는다.
+- **TCP**는 `Server(cfg, handler, tls)`와 `Peer(cfg, {}, tls)`를 사용한다. 각각 전용 CA, 본인의 인증서 체인과 개인 키를 PEM 문자열로 전달한다. 상호 TLS가 필수다. 수신자는 이 서비스에 허용된 클라이언트만 발급받는 CA를 사용한다. 키는 YAML에 두지 않는다.
+- **수신 처리기**는 호출 중에만 유효한 읽기 뷰와 기한을 받는다. 여러 네트워크 요청이 동시에 실행될 수 있다. 반환값은 64비트 정수다. 이 버전의 공통 메시지는 바이트 프레임이며 도메인별 직렬화와 응답 형식은 해당 서비스의 책임이다.
+
+## mDNS 서비스 등록과 탐색
+
+Ubuntu의 `libavahi-core-dev`를 사용한다. CMake는 처음 구성할 때 `avahi-core`를 찾으면 mDNS를 기본으로 켠다. `-DAXON_WITH_MDNS=OFF`로 빌드해도 고정 주소 연결은 사용할 수 있다. 아래 명령은 이 기능을 명시적으로 켜고 Python `zeroconf`와의 상호 운용성을 시험한다. AXON은 프로세스 안에서 Avahi를 실행하므로 별도 데몬이 필요 없다.
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install zeroconf
+cmake -S . -B build-mdns -DCMAKE_BUILD_TYPE=Release \
+  -DAXON_WITH_MDNS=ON -DPython3_EXECUTABLE="$PWD/.venv/bin/python"
+cmake --build build-mdns -j4
+ctest --test-dir build-mdns -R '^mdns_' --output-on-failure
+```
+
+[YAML v2 예제](bulk.example.yaml)에서 `mdns_listener`는 서버용, `mdns_peer`는 탐색하는 클라이언트용이다.
+
+```yaml
+version: 2
+connections:
+  mdns_listener:
+    transport: grpc
+    target: 127.0.0.1:50552
+    discovery: {type: mdns, name: axon-bulk-worker, interface: lo}
+  mdns_peer:
+    transport: grpc
+    discovery: {type: mdns, name: axon-bulk-worker, interface: lo}
+```
+
+수신 프로세스는 `Server(load_config("bulk.example.yaml", "mdns_listener"), handler, server_tls)`로 만든 객체를 유지한다. 송신 프로세스에서는 연결마다 `Peer`를 한 번 생성하고 같은 객체를 재사용한다.
+
+```cpp
+using namespace axon::bulk;
+Peer peer(load_config("bulk.example.yaml", "mdns_peer"), {}, client_tls);
+if (peer.wait_ready({axon::clock::now() + std::chrono::seconds(5)})) {
+    // 기존 prepare(), send(), ask()를 그대로 사용한다.
+}
+```
+
+- **서버**는 지정한 인터페이스의 IPv4 주소와 포트에 바인딩한 뒤 서비스를 등록한다. `lo`는 루프백 전용이다. VM 간에는 같은 링크에서 IPv4 멀티캐스트(UDP 5353)가 도달해야 한다. 각 VM의 인터페이스 하나를 명시하고 서버의 `target`도 해당 주소로 변경한다. 탐색기는 선택한 인터페이스의 서브넷에 속한 주소만 허용한다.
+- **클라이언트**는 `target`이 있으면 그 주소로 고정하고 서버 인증서의 IP SAN을 확인한다. `target`을 생략하면 mDNS로 후보를 찾고 설정에서 정한 이름의 DNS SAN을 검증한다. 예제에서는 `axon-bulk-worker.local`이다. 두 방식으로 접속할 서버 인증서에는 두 SAN을 모두 넣는다.
+- **시작과 재연결** — 탐색형 `Peer`는 백그라운드에서 연결한다. `prepare()` 전에 `peer.wait_ready(ctx)`로 기한 내 준비 여부를 확인한다. 주소가 바뀌면 상호 TLS와 `Hello`로 다시 확인한다. 같은 주소에서의 재기동을 감지하기 위해 연결 중에는 약 5초마다 `Hello`로 서버 세대를 확인한다. 접속 실패 후에는 100ms에서 최대 2초까지 간격을 늘려 다시 연결한다.
+- **전송 중단** — 연결이 없을 때 `send()`와 `ask()`는 `unavailable`과 `not_sent`를 반환하고 프레임을 보존한다. 이미 접수한 요청은 이전 연결에 남으며 다른 서버로 재전송하지 않는다.
+- **서비스 구분** — `_axon-bulk._tcp.local.`을 사용한다. `discovery.service`를 생략해도 같은 값이다. 이름은 `axon-bulk-`로 시작하고 영문 소문자·숫자·하이픈으로 총 63자 이내로 정한다. TXT의 `component`가 인스턴스 이름과 같고 `protocol=axon.bulk.v1`이어야 한다.
+
+[mdns_live](tests/mdns_live.cpp)는 루프백에서 주소 변경, 서버 재기동, 인증서 이름 불일치와 고정 주소 우선순위를 검사한다. [mdns_interop](tests/mdns_interop.py)은 Python과 C++ 사이의 등록·탐색·해제, 등록을 유지한 채 SRV·A·TXT 변경, 서브넷 제한을 확인한다. 선택한 Python에 `zeroconf`가 없으면 이 상호 운용성 시험을 건너뛴다. 같은 호스트에서 여러 mDNS 구현이 실행되면 Avahi가 중복 스택 경고를 출력할 수 있다. 실제 VM 간 탐색과 기존 데몬과의 공존은 배포 환경에서 별도로 검증해야 한다.
+
+## 연결과 실패 처리
+
+버전 2 설정은 시작 시 이름별로 읽는다. [설정 로더](src/config.cpp)는 미등록 키, 중복 키, 범위 오류와 잘못된 전송 조합을 거절한다. `Hello`에서 세대와 본문 한도, 추가 경로를 확인하고 `path_for(size)`로 예상 경로를 조회한다. 한 연결의 상한은 송신자·수신자 중 작은 값이며 프레임은 1바이트부터 32MiB까지 지원한다. `inline_bytes`는 본문에 적용하며 gRPC 봉투에는 별도로 4KiB를 허용한다.
+
+| bulk.mode | 송신 동작 |
+|---|---|
+| `auto` | 지원하는 경로에 `crossover_bytes` 이상의 입력을 보낼 때 SHM 또는 RDMA를 선택한다. 임계값이나 지원 기능이 없으면 허용 범위 안에서 일반 전송을 쓴다 |
+| `inline_only` | UDS나 TCP의 gRPC 본문을 사용한다 |
+| `require_shm` | 로컬 SHM 협상이 실패하면 연결을 거절한다 |
+| `require_rdma` | 양쪽이 명시한 RDMA 경로를 쓸 수 없으면 연결을 거절한다 |
+
+수신자가 특정 경로를 강제하면 송신자도 같은 필수 모드로 설정한다. `auto`의 전환 크기는 송신자 설정이다. 예제의 256KiB는 동작 시험을 위한 값이다. YAML을 변경하거나 고정 주소의 수신 프로세스를 재기동하면 `Peer`를 새로 만든다. mDNS가 찾은 IP도 설정에 고정한 `rdma_ipv4`가 있으면 그 값과 일치해야 한다.
+
+1. `send()` 성공은 로컬 큐 접수까지 의미한다. 이후 실패 건수는 `failed_sends()`로 읽는다. 처리 확인에는 `ask()`를 사용한다. 반환된 future의 결과는 실제 전송 경로, 바이트 수, 수신자 응답을 담는다.
+2. 송신 대기열은 Peer당 32건·64MiB로 제한한다. 접수 거절 시 기존 프레임은 호출자에게 남는다. `close()` 후에는 신규 접수를 차단하고 접수분을 처리한다. 송신 중인 데이터, 이미 할당한 프레임과 gRPC 내부 버퍼는 대기열 예산과 별도다.
+3. SHM과 RDMA는 수신자가 `Reserve`에서 일회용 32바이트 토큰을 발급한다. 수신 서버당 예약 및 실행 중인 요청을 합해 32건·64MiB를 허용한다. 시간 만료, 세대 변경, 크기 불일치, 중복 등록을 차단한다. 유효한 `Deliver`만 처리기를 호출한다.
+4. 입력 준비부터 실행까지 기한을 확인한다. 취소는 실행 전에 확인하며 진행 중인 gRPC에는 취소를 요청한다. 이미 시작한 처리기나 보조 채널 I/O는 즉시 멈춘다고 보장하지 않는다. 응답 유실 시 `uncertain`을 보존한다. 자동 재전송이나 전송 경로 변경은 하지 않는다. 영구 중복 제거 기능은 없다.
+
+## RDMA 선택 빌드
+
+`-DAXON_WITH_RDMA=ON`으로 빌드하고 두 끝의 `grpc` 설정에 `bulk.rdma_ipv4`와 `bulk.rdma_port`를 지정한다. IP는 TCP 상대와 같은 패브릭 주소여야 한다. `require_rdma` 또는 측정한 전환 크기와 `auto`를 사용한다. 활성 장치가 없으면 필수 모드는 시작하지 못한다.
+
+**신뢰하는 격리망 전용이다.** 제어 RPC에는 상호 TLS를 사용한다. RDMA 본문과 전송 토큰은 별도 평문 rsocket 스트림을 사용한다. 이 경로에서는 전송별로 연결을 열고 RDMA 라이브러리가 메모리 관리를 담당한다. 애플리케이션이 직접 등록한 메모리 풀이나 단방향 RDMA WRITE, 종단 간 무복사를 보장하지 않는다.
+
+하드웨어 테스트는 기본적으로 건너뛴다. 실제 RDMA 장치가 있는 테스트 호스트에서만 전용 로컬 패브릭 IPv4와 비어 있는 포트를 `AXON_RDMA_SMOKE_IPV4`, `AXON_RDMA_SMOKE_PORT`에 지정한 뒤 `ctest -R rdma_hardware`를 실행한다. 이 시험은 같은 호스트의 장치 경로 확인용이다. 호스트 간 성능 검증은 따로 필요하다.
+
+## v0.5 KVM 게스트 측정 결과 · 2026-12-24
+
+같은 VM 안의 두 프로세스를 사용했다. g++ 13.3 Release, gRPC 1.51.1, protobuf 3.21.12, yaml-cpp 0.8, RDMA 모듈 활성 빌드다. 각 조합에서 5번 예열한 뒤 100회씩 세 프로세스 쌍으로 반복했다. 각 실행의 p50과 p99를 따로 계산한 뒤 각각의 중앙값을 표시한다. [실행별 CSV](benchmark-kvm-20261224.csv)에 송신 프로세스의 프레임당 평균 CPU 시간도 포함했다.
+
+아래 값은 **p50 / p99 왕복 시간**이며 단위는 ms다.
+
+| 본문 | gRPC/UDS | 일반 배열 → SHM | 준비된 SHM | TCP gRPC + mTLS 루프백 |
+|---|---:|---:|---:|---:|
+| 64 KiB | 0.509 / 0.733 | 0.851 / 1.092 | 0.716 / 0.860 | 0.833 / 0.990 |
+| 256 KiB | 1.279 / 2.164 | 1.025 / 1.428 | 0.680 / 0.895 | 2.187 / 2.705 |
+| 1 MiB | 4.021 / 6.156 | 1.850 / 2.242 | 0.878 / 0.999 | 7.103 / 9.451 |
+| 4 MiB | 15.313 / 20.070 | 4.842 / 6.033 | 1.488 / 1.638 | 20.619 / 25.756 |
+| 16 MiB | 58.574 / 75.115 | 22.073 / 25.927 | 4.514 / 5.450 | 68.749 / 101.459 |
+
+- [측정 코드](tests/integration.cpp)는 한 번에 하나씩 같은 합성 프레임의 핸들을 제출한다. 큐 접수, 전송, 수신자가 원본과 전체 바이트를 대조하는 시간과 처리 응답을 포함한다. 최초 연결과 원본 생성은 제외했다. 100회 표본에서 계산한 p99는 드문 지연을 추정하기에는 표본이 적다.
+- 일반 배열 → SHM은 호출마다 memfd를 만들고 본문을 한 번 복사한다. 준비된 SHM은 측정 전에 작성·봉인한 버퍼를 재사용한다. 매번 새 데이터를 만들고 봉인하는 비용은 이 열에 포함되지 않는다. 테스트는 직접 비교를 위해 UDS 본문 한도를 32MiB로 올렸다. 운영 서비스의 한도는 변경하지 않았다.
+- 이 VM의 측정 지점 중 SHM 두 방식의 p50·p99와 송신 CPU 시간이 모두 UDS보다 낮아지는 첫 크기는 256KiB였다. 예제의 임계값을 이 VM에서 검토할 출발점으로 쓸 수 있다. 실제 새 프레임 생성 비용, 동시성, VM 간 링크 및 RDMA는 배포 환경에서 따로 측정해야 한다.
+- 릴리스에서 설정·SHM·RDMA 장치 부재 처리·프로토콜·통합 시험을 각각 3회 통과했다. RDMA 비활성 Debug에서 AddressSanitizer와 UndefinedBehaviorSanitizer로 같은 범위를 통과했다. 이 게스트에는 활성 RDMA 장치가 없어 실장치 시험을 건너뛰었다. 실서비스나 주문 경로에서는 실행하지 않았다.

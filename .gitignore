@@ -1,0 +1,17 @@
+# Local CMake builds and editor configuration
+/build*/
+/cmake-build-*/
+/.run/
+/CMakeUserPresets.json
+/compile_commands.json
+/.cache/
+
+# Python integration tests and local credentials
+/.venv/
+__pycache__/
+*.py[cod]
+.env
+.env.*
+*.pem
+*.key
+*.p12
