@@ -42,11 +42,12 @@ std::string scalar(const YAML::Node& node) {
 }
 
 template<class T>
-T positive(std::string_view text) {
+T decimal(std::string_view text, T minimum = 1) {
     T number{};
     const char* end = text.data() + text.size();
     auto [ptr, ec] = std::from_chars(text.data(), end, number);
-    require(ec == std::errc{} && ptr == end && number > 0, "expected positive decimal integer");
+    require(ec == std::errc{} && ptr == end && number >= minimum && !text.starts_with('-'),
+            minimum ? "expected positive decimal integer" : "expected nonnegative decimal integer");
     return number;
 }
 
@@ -58,13 +59,14 @@ void keys(const YAML::Node& fields, std::set<std::string> allowed) {
 }
 
 Config parse(const YAML::Node& fields) {
-    keys(fields, {"transport", "target", "max_bytes", "inline_bytes", "timeout_ms", "bulk", "discovery"});
+    keys(fields, {"transport", "target", "max_bytes", "inline_bytes", "timeout_ms", "bulk", "discovery", "peer_cpu"});
     Config c;
     auto kind = scalar(fields["transport"]);
     if (kind == "grpc") c.transport = Transport::grpc;
     else if (kind == "grpc_uds") c.transport = Transport::grpc_uds;
     else if (kind != "thread") throw std::invalid_argument("unknown transport");
     if (fields["target"]) c.target = scalar(fields["target"]);
+    if (fields["peer_cpu"]) c.peer_cpu = decimal<int>(scalar(fields["peer_cpu"]), 0);
     if (const auto d = fields["discovery"]) {
         keys(d, {"type", "service", "name", "interface"});
         require(scalar(d["type"]) == "mdns", "expected mdns discovery");
@@ -73,10 +75,10 @@ Config parse(const YAML::Node& fields) {
         service.interface = scalar(d["interface"]);
         if (d["service"]) service.service = scalar(d["service"]);
     }
-    if (fields["max_bytes"]) c.max_bytes = positive<std::size_t>(scalar(fields["max_bytes"]));
+    if (fields["max_bytes"]) c.max_bytes = decimal<std::size_t>(scalar(fields["max_bytes"]));
     c.inline_bytes = fields["inline_bytes"]
-        ? positive<std::size_t>(scalar(fields["inline_bytes"])) : c.max_bytes;
-    if (fields["timeout_ms"]) c.timeout_ms = positive<std::uint32_t>(scalar(fields["timeout_ms"]));
+        ? decimal<std::size_t>(scalar(fields["inline_bytes"])) : c.max_bytes;
+    if (fields["timeout_ms"]) c.timeout_ms = decimal<std::uint32_t>(scalar(fields["timeout_ms"]));
     if (const auto b = fields["bulk"]) {
         keys(b, {"mode", "crossover_bytes", "rdma_ipv4", "rdma_port"});
         auto mode = scalar(b["mode"]);
@@ -85,9 +87,9 @@ Config parse(const YAML::Node& fields) {
         else if (mode == "require_rdma") c.mode = bulk_mode::require_rdma;
         else if (mode != "auto") throw std::invalid_argument("unknown bulk mode");
         if (b["crossover_bytes"])
-            c.crossover_bytes = positive<std::size_t>(scalar(b["crossover_bytes"]));
+            c.crossover_bytes = decimal<std::size_t>(scalar(b["crossover_bytes"]));
         if (b["rdma_ipv4"]) c.rdma_ipv4 = scalar(b["rdma_ipv4"]);
-        if (b["rdma_port"]) c.rdma_port = positive<std::uint16_t>(scalar(b["rdma_port"]));
+        if (b["rdma_port"]) c.rdma_port = decimal<std::uint16_t>(scalar(b["rdma_port"]));
     }
     validate(c);
     return c;
@@ -95,6 +97,7 @@ Config parse(const YAML::Node& fields) {
 }  // namespace
 
 void validate(const Config& c) {
+    require(!c.peer_cpu || *c.peer_cpu >= 0, "peer_cpu must be nonnegative");
     require(c.timeout_ms && c.timeout_ms <= 60000, "timeout_ms outside 1..60000");
     require(c.max_bytes && c.max_bytes <= 32U * 1024 * 1024, "invalid max_bytes");
     require(c.inline_bytes && c.inline_bytes <= c.max_bytes, "invalid inline_bytes");
@@ -151,7 +154,7 @@ void validate(const Config& c) {
             require(colon != std::string::npos && inet_pton(AF_INET, ip.c_str(), &address) == 1 &&
                     address.s_addr != INADDR_ANY && !IN_MULTICAST(ntohl(address.s_addr)) &&
                     address.s_addr != INADDR_BROADCAST, "expected unicast IPv4:port");
-            positive<std::uint16_t>(std::string_view(c.target).substr(colon + 1));
+            decimal<std::uint16_t>(std::string_view(c.target).substr(colon + 1));
             require(c.rdma_ipv4.empty() || c.rdma_ipv4 == ip, "RDMA host must match gRPC host");
             break;
         }

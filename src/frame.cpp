@@ -2,6 +2,7 @@
 
 #include <cerrno>
 #include <fcntl.h>
+#include <stdexcept>
 #include <sys/mman.h>
 #include <system_error>
 #include <unistd.h>
@@ -33,6 +34,20 @@ Frame::Frame(std::vector<std::byte>&& bytes) {
     auto storage = std::make_shared<Storage>();
     storage->owned = std::move(bytes);
     data_ = std::move(storage);
+}
+
+Frame Frame::sealed(std::size_t size, const Producer& fill) {
+    if (!size || !fill) throw std::invalid_argument("sealed frame needs a size and producer");
+    if (!std::in_range<off_t>(size) || !std::in_range<std::ptrdiff_t>(size))
+        throw std::system_error(EOVERFLOW, std::generic_category(), "frame size");
+    return produce(size, true, fill);
+}
+
+int Frame::duplicate_fd() const {
+    if (descriptor() < 0) throw std::logic_error("frame has no sealed descriptor");
+    const int copy = ::fcntl(descriptor(), F_DUPFD_CLOEXEC, 3);
+    check(copy, "duplicate sealed frame");
+    return copy;
 }
 
 Frame Frame::produce(std::size_t size, bool shared, const Producer& fill) {

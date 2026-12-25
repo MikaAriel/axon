@@ -4,6 +4,8 @@ connections:
   worker:
     transport: thread
     target: frame-worker
+    # Optional Linux logical CPU for the dispatch worker. Check its allowed mask first.
+    # peer_cpu: 2
   local:
     transport: grpc_uds
     # Create an owner-only directory (0700) before starting the listener.

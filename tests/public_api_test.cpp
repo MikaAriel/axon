@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <future>
+#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <utility>
@@ -24,8 +25,10 @@ int main() {
 
     const axon::discovery::Service service{"axon-bulk-test", "lo"};
     axon::discovery::validate_service(service);
-    const bulk::Config config{.transport = bulk::Transport::thread, .target = service.name};
-    bulk::Peer peer(config, [](axon::context, bulk::Bytes data) {
+    const auto cpus = axon::task::allowed_cpus();
+    bulk::Config config{.transport = bulk::Transport::thread, .target = service.name, .peer_cpu = cpus.back()};
+    bulk::Peer peer(config, [cpu = *config.peer_cpu](axon::context, bulk::Bytes data) {
+        if (axon::task::allowed_cpus() != std::vector{cpu}) throw std::runtime_error("wrong dispatch CPU");
         return data.size() == 1 ? std::to_integer<std::uint64_t>(data.front()) : 0;
     });
 
@@ -51,4 +54,10 @@ int main() {
     const auto receipt = pending.get().value();
     if (receipt.path != net::route::view || receipt.bytes != 1 || receipt.reply != 42)
         throw std::runtime_error("thread reply did not match the frame");
+    config.peer_cpu = std::numeric_limits<int>::max();
+    try {
+        bulk::Peer invalid(config, [](axon::context, bulk::Bytes) { return 0; });
+        throw std::runtime_error("invalid peer CPU was accepted");
+    } catch (const std::invalid_argument&) {}
+    if (axon::task::allowed_cpus() != cpus) throw std::runtime_error("changed creator affinity");
 }

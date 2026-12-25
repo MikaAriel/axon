@@ -47,6 +47,7 @@ struct Server::State final : v1::Bulk::Service {
     State(Config cfg, Handler on_frame, const Credentials& tls)
         : config(std::move(cfg)), handler(std::move(on_frame)) {
         validate(config);
+        if (config.peer_cpu) throw std::invalid_argument("peer_cpu is only valid for Peer");
         if (config.target.empty()) throw std::invalid_argument("server requires an explicit bind target");
         if (!handler) throw std::invalid_argument("missing frame handler");
         auto endpoint = detail::address(config, tls, true);

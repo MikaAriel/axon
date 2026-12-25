@@ -1,4 +1,5 @@
 #include <axon/bulk.hpp>
+#include <axon/task.hpp>
 #include <algorithm>
 #include <atomic>
 #include <ctime>
@@ -93,6 +94,13 @@ void pressure(const Config& cfg) {
 
 void exercise(const Config& worker, Config local, Config remote, const Credentials& tls) {
     pressure(worker);
+    remote.peer_cpu = axon::task::allowed_cpus().back();
+    auto misplaced = local;
+    misplaced.target += ".misplaced";
+    misplaced.peer_cpu = remote.peer_cpu;
+    bool invalid_server = false;
+    try { Server wrong(misplaced, verify); } catch (const std::invalid_argument&) { invalid_server = true; }
+    check(invalid_server);
     Peer b(worker, verify), c(local), d(remote, {}, tls);
     auto boundary = local.crossover_bytes.value();
     check(c.path_for(boundary - 1) == route::inline_uds && c.path_for(boundary) == route::shared);

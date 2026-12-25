@@ -135,6 +135,9 @@ struct Peer::State {
     State(Config cfg, Handler handler, const Credentials& tls)
         : config(std::move(cfg)), local(std::move(handler)) {
         validate(config);
+        // Reject a misplaced CPU before opening connections or browsing DNS.
+        // The dispatch worker verifies its own inherited mask again at startup.
+        if (config.peer_cpu) task::detail::current_mask(config.peer_cpu);
         if (static_cast<bool>(local) != (config.transport == Transport::thread))
             throw std::invalid_argument("supply a local handler only for thread transport");
         if (!config.target.empty()) {
@@ -296,7 +299,7 @@ struct Peer::State {
 
 Peer::Peer(Config cfg, Handler handler, const Credentials& tls)
     : state_(std::make_shared<State>(std::move(cfg), std::move(handler), tls)),
-      worker_([state = state_] { state->run(); }) {}
+      worker_(task::start_thread([state = state_] { state->run(); }, state_->config.peer_cpu)) {}
 Peer::~Peer() {
     close();
     // A local callback may release the last Peer. The worker's shared state

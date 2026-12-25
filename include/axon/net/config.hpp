@@ -24,6 +24,8 @@ struct Config {
     std::uint16_t rdma_port = 0;
     // A server advertises its target. A peer browses only without a fixed target.
     std::optional<axon::discovery::Service> discovery{};
+    // Logical CPU for the Peer's dispatch thread. Omission inherits the creator's mask.
+    std::optional<int> peer_cpu{};
 };
 
 // Both functions throw std::invalid_argument for invalid settings.

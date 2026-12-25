@@ -35,7 +35,7 @@ struct Fixture {
 int main(int argc, char** argv) {
     check(argc == 2);
     auto worker = load_config(argv[1], "worker");
-    check(worker.transport == Transport::thread && worker.target == "frame-worker");
+    check(worker.transport == Transport::thread && worker.target == "frame-worker" && !worker.peer_cpu);
     auto local = load_config(argv[1], "local");
     check(local.transport == Transport::grpc_uds && local.crossover_bytes == 262144);
     auto remote = load_config(argv[1], "remote");
@@ -53,6 +53,8 @@ int main(int argc, char** argv) {
     Fixture temp;
     const std::string root = "version: 2\nconnections:\n  peer: ";
     const std::string grpc = root + "{transport: grpc, target: '192.0.2.10:1234', ";
+    check(temp.load(root + "{transport: thread, target: worker, peer_cpu: 0}").peer_cpu == 0);
+    check(temp.load(grpc + "peer_cpu: 13}").peer_cpu == 13);
     auto rdma = temp.load(grpc +
         "bulk: {mode: require_rdma, rdma_ipv4: 192.0.2.10, rdma_port: 65535}}");
     check(rdma.rdma_port == 65535 && rdma.mode == bulk_mode::require_rdma);
@@ -123,6 +125,8 @@ int main(int argc, char** argv) {
     reject(long_prefix + std::string(54, 'x') + "}}");
     for (const auto* extra : {
          "target: worker", "extra: true", "timeout_ms: 0", "timeout_ms: 60001",
+         "peer_cpu: -1", "peer_cpu: 1.5", "peer_cpu: 4294967296", "peer_cpu: [1, 2]",
+         "peer_cpu: auto", "peer_cpu: 1, peer_cpu: 2",
          "max_bytes: -1", "max_bytes: 33554433", "max_bytes: 1, inline_bytes: 2",
          "inline_bytes: null", "bulk: {}", "bulk: {mode: auto, mode: require_rdma}",
          "bulk: {mode: guess}", "bulk: {mode: auto, unexpected: 4}",

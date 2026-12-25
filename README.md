@@ -1,4 +1,4 @@
-# AXON · Bulk v0.6 / Math ABI v1
+# AXON · Bulk v0.6 / Math·Memory ABI v1
 
 Linux C++23에서 한 프로세스의 작업 스레드, 같은 VM의 별도 프로세스, 다른 VM의 서비스에 같은 [Peer API](include/axon/net/peer.hpp)로 바이트 배열을 보낸다. 시제품은 전용 [Bulk v1 프로토콜](proto/bulk.proto)을 사용한다.
 
@@ -22,12 +22,42 @@ target_link_libraries(my_service PRIVATE axon::axon)
 | 헤더 | CMake 타깃 | 제공 기능 |
 |---|---|---|
 | [`<axon/core.hpp>`](include/axon/core.hpp) | `axon::core` | 기한과 취소를 담는 `context`, 오류와 `result<T>` |
-| [`<axon/task.hpp>`](include/axon/task.hpp) | `axon::task` | 메시지 수와 바이트 수를 제한하는 `task::channel<T>` |
+| [`<axon/task.hpp>`](include/axon/task.hpp) | `axon::task` | 메시지 채널과 CPU를 지정할 수 있는 작업 스레드 |
 | [`<axon/memory.hpp>`](include/axon/memory.hpp) | `axon::memory` | `bulk::Frame`과 읽기 전용 `bulk::Bytes` |
+| [`<axon/memory.h>`](include/axon/memory.h) | `axon::memory_c` | C와 Python에서 봉인된 Linux memfd 생성 |
 | [`<axon/math.hpp>`](include/axon/math.hpp) | `axon::math` | 정수 배열 전방 채움. C에서는 `<axon/math.h>` 사용 |
 | [`<axon/net.hpp>`](include/axon/net.hpp) | `axon::net` | 경로 선택, YAML 설정, 서비스 탐색, `bulk::Peer`와 `bulk::Server` |
 
 `-DAXON_WITH_BULK=OFF`로 구성하면 `axon::axon`과 통합 헤더에서 네트워크가 빠진다. 나머지 모듈은 gRPC 없이 사용할 수 있다. 기존 `axon::bulk` 타깃과 `<axon/bulk.hpp>`, `<axon/channel.hpp>`, `<axon/policy.hpp>`, `<axon/config.hpp>`, `<axon/discovery.hpp>` 경로도 유지한다.
+
+## 작업 스레드의 CPU 지정
+
+기본 동작은 생성 스레드의 CPU 허용 목록을 상속한다. [스레드 API](include/axon/task/thread.hpp)는 Linux에서 현재 스레드에 허용된 논리 CPU 번호를 조회한다. 컨테이너에서는 번호가 0부터 시작하지 않거나 중간에 빈 번호가 있을 수 있다.
+
+```cpp
+#include <axon/task.hpp>
+
+const auto cpus = axon::task::allowed_cpus();
+auto worker = axon::task::start_thread([](std::stop_token stop) {
+    // stop.stop_requested()를 확인하면서 메시지를 처리한다.
+}, cpus.back());
+```
+
+두 번째 인자를 생략하면 CPU를 고정하지 않는다. CPU를 지정하면 새 스레드에서 적용 결과를 확인한 뒤 콜백을 실행한다. 허용 범위 밖의 번호를 지정하면 생성자 쪽에서 `std::invalid_argument`가 발생한다. 커널 호출 실패는 `std::system_error`로 전달한다. 이미 실행 중인 전용 작업 스레드에서는 `axon::task::pin_current_thread(cpu)`로 그 스레드의 허용 범위를 좁힐 수 있다. 하위 스레드도 이 범위를 상속한다.
+
+[`bulk::Config`](include/axon/net/config.hpp)의 `peer_cpu` 또는 [YAML 연결 항목](bulk.example.yaml)의 `peer_cpu`로 `bulk::Peer`의 메시지 처리 스레드 하나를 고정한다. `bulk::Server`는 이 필드를 거부한다. gRPC 내부 스레드, IRQ, 호스트의 물리 코어 배치와 CPU 독점 할당은 각각 따로 관리한다.
+
+## 로컬 워커에 봉인된 메모리 전달
+
+C++에서는 `axon::bulk::Frame::sealed(size, fill)`로 최종 매핑에 직접 기록한다. 쓰기 가능한 뷰는 콜백 안에서만 사용한다. `frame.duplicate_fd()`가 반환한 복제본은 프레임 소멸 후에도 유효하며 호출자가 닫는다.
+
+C와 Python에서는 `libaxon_memory_c.so`의 `axon_memory_seal_v1(prefix, prefix_size, data, data_size)`를 호출한다. 함수는 선택적 접두부와 비어 있지 않은 본문을 순서대로 한 번 복사하고 쓰기와 크기 변경을 봉인한다. 두 크기는 바이트 단위이며 입력은 반환 시점까지 읽을 수 있어야 한다. 실패하면 음수 errno, 성공하면 호출자가 닫아야 하는 3 이상의 `CLOEXEC` 파일 디스크립터를 반환한다. Python에서 자식 프로세스에 전달하려면 `subprocess.Popen(..., pass_fds=(fd,))`를 사용한다. 자식은 읽기 전용으로 매핑할 수 있다.
+
+```bash
+cmake -S . -B build-memory -DAXON_WITH_BULK=OFF -DBUILD_TESTING=ON
+cmake --build build-memory --target axon_memory_test -j4
+ctest --test-dir build-memory -R '^memory$' --output-on-failure
+```
 
 ## 정수 배열의 전방 채움
 
@@ -42,6 +72,34 @@ ctest --test-dir build-math --output-on-failure
 CMake에서는 `axon::math`에 링크한다. C와 Python에서는 `libaxon_math.so`의 `axon_math_fill_forward_positive_i64_v1`을 호출한다. 입력은 양의 바이트 간격으로 접근할 수 있고 행이 겹치지 않는 native-endian int64 행렬이다. `extent_bytes`는 첫 원소부터 마지막 원소 끝까지의 간격을 포함해야 한다. 입력 배열이 다른 배열의 일부이면 실제 할당 범위도 호출자가 확인한다.
 
 출력에는 별도로 할당한 연속 행 우선 배열을 사용한다. 포인터는 동기 호출 중에만 유효해야 하며, 호출 중에는 외부에서 배열을 변경하지 않는다. 반환값이 `AXON_OK`인 경우에만 결과를 사용한다. [ABI 검사](tests/math_test.cpp)는 간격, 경계값, 잘못된 범위와 메모리 겹침을 검증한다.
+
+## PostgreSQL 연결 풀
+
+`AXON_WITH_POSTGRESQL`의 기본값은 `OFF`다. 이 옵션을 켜면 libpq 개발 헤더와 라이브러리를 찾아 `axon::db` 타깃을 추가하고 통합 헤더에서도 [DB API](include/axon/db.hpp)를 제공한다. gRPC 없이 빌드할 수 있다.
+
+```bash
+cmake -S . -B build-db -DAXON_WITH_BULK=OFF -DAXON_WITH_POSTGRESQL=ON
+cmake --build build-db -j4
+ctest --test-dir build-db --output-on-failure
+```
+
+DB 시험은 일반 사용자로 실행하며 `pg_config`로 찾은 서버 도구로 임시 클러스터를 만든다. 전용 디렉터리의 Unix 소켓만 사용한다. 서버 도구가 없거나 root로 실행하면 DB 시험은 건너뛴다.
+
+```cpp
+#include <axon/db.hpp>
+
+void register_worker(axon::db::Pool& pool, const std::string& node) {
+    auto connection = pool.acquire(std::chrono::milliseconds(250));
+    auto tx = connection.transaction();
+    tx.query("INSERT INTO workers(name) VALUES ($1) ON CONFLICT DO NOTHING", {node});
+    tx.commit();
+}
+```
+
+- 서비스 시작 시 `axon::db::Pool pool(dsn, 8)`처럼 상한을 정해 생성하고 여러 스레드에서 공유한다. 연결은 처음 빌릴 때 만들어진다. 각 연결과 트랜잭션은 한 번에 하나의 스레드에서 사용한다. `pool.stats()`는 대여 중·유휴 연결 수, 누적 대여 및 대기 만료 횟수를 제공한다.
+- `acquire`의 기한은 슬롯 대기에 적용된다. 연결 수립에는 DSN의 `connect_timeout`을 사용하며 기본값은 5초다. 동기 쿼리와 잠금 대기 한도는 PostgreSQL의 `statement_timeout`과 `lock_timeout`으로 별도 설정한다. 쿼리와 커밋 실패 시 자동 재전송하지 않는다.
+- SQL 한 문장과 텍스트 매개변수를 분리해 전달한다. `std::nullopt`가 SQL NULL에 대응한다. `result.get(row, column)`의 인덱스는 0부터 시작한다. 텍스트 안의 NUL 바이트와 스트리밍 COPY는 지원하지 않는다.
+- 트랜잭션 안에서는 `tx.query`만 사용한다. 명시적 커밋 전에 범위를 벗어나면 롤백한다. 연결 반납 시 `DISCARD ALL`로 세션 상태를 지우며 복구할 수 없는 연결은 폐기한다. 세션 잠금이나 장기 구독의 소유자는 전용 연결을 유지한다.
 
 ## 전체 빌드와 검증
 
