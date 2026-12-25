@@ -30,6 +30,22 @@ target_link_libraries(my_service PRIVATE axon::axon)
 
 `-DAXON_WITH_BULK=OFF`로 구성하면 `axon::axon`과 통합 헤더에서 네트워크가 빠진다. 나머지 모듈은 gRPC 없이 사용할 수 있다. 기존 `axon::bulk` 타깃과 `<axon/bulk.hpp>`, `<axon/channel.hpp>`, `<axon/policy.hpp>`, `<axon/config.hpp>`, `<axon/discovery.hpp>` 경로도 유지한다.
 
+## 라즈베리 파이와 소형 Linux 보드
+
+AXON 저장소 루트에서 CMake 3.20 이상과 C++23 컴파일러로 빌드한다. 아래 구성은 메모리·수학·채널·스레드를 검사한다. `Peer`와 `Server`를 쓰는 애플리케이션에는 별도로 Bulk 빌드가 필요하다.
+
+```bash
+cmake -S . -B build-board -DCMAKE_BUILD_TYPE=Release -DAXON_WITH_BULK=OFF -DBUILD_TESTING=ON
+cmake --build build-board --parallel 1
+ctest --test-dir build-board --output-on-failure
+cmake --build build-board --target axon_memory_bench --parallel 1
+./build-board/axon_memory_bench 1024
+```
+
+[측정 도구](tests/memory_bench.cpp)에 접두부 64바이트를 포함한 프레임 크기를 KiB로 넘긴다. 매번 새 프로세스에서 크기 하나를 측정한다. 3회 예열 후 30회 동안 봉인 함수의 실행 시간(ns), 호출 중 경미한 페이지 폴트 수, 송신 프로세스의 누적 최대 RSS(KiB)를 CSV로 출력한다. 호출 후 별도 매핑 없이 전체 바이트를 읽어 대조한다. 파일 자체와 수신자의 메모리는 이 RSS만으로 알 수 없다.
+
+공유 라이브러리 두 개만 필요하면 빌드 명령에 `--target axon_memory_c axon_math`를 추가한다. 채널은 임의의 양수 용량을 지원하며 마지막 슬롯 다음에 인덱스를 0으로 되돌린다. 대기 중인 메시지의 바이트 예산은 슬롯 수와 따로 지정한다.
+
 ## 작업 스레드의 CPU 지정
 
 기본 동작은 생성 스레드의 CPU 허용 목록을 상속한다. [스레드 API](include/axon/task/thread.hpp)는 Linux에서 현재 스레드에 허용된 논리 CPU 번호를 조회한다. 컨테이너에서는 번호가 0부터 시작하지 않거나 중간에 빈 번호가 있을 수 있다.
@@ -55,13 +71,17 @@ C와 Python에서는 `libaxon_memory_c.so`의 `axon_memory_seal_v1(prefix, prefi
 
 ```bash
 cmake -S . -B build-memory -DAXON_WITH_BULK=OFF -DBUILD_TESTING=ON
-cmake --build build-memory --target axon_memory_test -j4
-ctest --test-dir build-memory -R '^memory$' --output-on-failure
+cmake --build build-memory --target axon_memory_test axon_memory_io_test -j4
+ctest --test-dir build-memory -R '^memory(_io)?$' --output-on-failure
 ```
+
+이미 채워진 입력을 받는 C API는 `fallocate`로 공간을 확보하고 `pwritev`로 두 구간을 memfd에 기록한다. 송신자는 이 파일을 매핑하지 않는다. 인터럽트와 부분 쓰기 이후에는 남은 바이트만 기록한다. 반환한 fd의 읽기 위치는 0이다. C++ 생산자 콜백은 계속 최종 매핑을 직접 채운다.
 
 ## 정수 배열의 전방 채움
 
 [AXON Math](include/axon/math.h)는 열마다 마지막 양수를 이어 채운다. 최초 양수 이전에는 양수인 기준값을 사용하고 없으면 0을 쓴다. 기준 벡터는 출력 행에 포함되지 않는다. 전송 계층 없이 빌드할 수 있다.
+
+열 간격이 8바이트이면 행마다 연속된 열을 묶어 처리하도록 컴파일러가 최적화한다. GCC·Clang의 x86-64 빌드는 실행 시 CPU가 지원하면 AVX2 함수를 사용한다. ARM과 기본 x86-64 경로는 대상 CPU에 맞춰 같은 C++ 루프를 컴파일한다. 전체 라이브러리에 `-mavx2`를 지정할 필요가 없다. 다른 열 간격은 별도 복사 없이 원래 간격대로 읽는다.
 
 ```bash
 cmake -S . -B build-math -DCMAKE_BUILD_TYPE=Release -DAXON_WITH_BULK=OFF

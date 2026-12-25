@@ -57,6 +57,39 @@ int32_t validate(const axon_i64_view_v1* input, const i64* seed, u64 seed_count,
         return AXON_ALIAS;
     return AXON_OK;
 }
+
+// Validation proves each destination row is disjoint from the input, seed
+// and previous row. The two read-only sources may overlap. Only columns are
+// independent, and neither the row starts nor the tail need SIMD alignment.
+[[gnu::always_inline]] inline void fill_contiguous(
+    const axon_i64_view_v1& v, const i64* seed, i64* __restrict__ output) noexcept {
+    const u64 cols = v.cols;
+    const u64 pitch = v.row_stride_bytes / width;
+    for (u64 col = 0; col < cols; ++col) {
+        const i64 value = v.data[col];
+        const i64 prior = seed ? seed[col] : 0;
+        output[col] = value > 0 ? value : (prior > 0 ? prior : 0);
+    }
+    for (u64 t = 1; t < v.rows; ++t) {
+        const auto* row = v.data + t * pitch;
+        auto* dest = output + t * cols;
+        const auto* previous = dest - cols;
+        for (u64 col = 0; col < cols; ++col) {
+            const i64 value = row[col];
+            const i64 prior = previous[col];
+            dest[col] = value > 0 ? value : prior;
+        }
+    }
+}
+
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+// Inline the same C++ loops into an AVX2-only function. The dispatcher and
+// the ordinary kernel retain the build's baseline instruction set.
+[[gnu::target("avx2")]] void fill_contiguous_avx2(
+    const axon_i64_view_v1& v, const i64* seed, i64* output) noexcept {
+    fill_contiguous(v, seed, output);
+}
+#endif
 }  // namespace
 
 extern "C" int32_t axon_math_fill_forward_positive_i64_v1(
@@ -65,6 +98,16 @@ extern "C" int32_t axon_math_fill_forward_positive_i64_v1(
     const auto status = validate(input, seed, seed_count, output, output_count);
     if (status != AXON_OK) return status;
     const auto& v = *input;
+    if (v.col_stride_bytes == width) {
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+        if (__builtin_cpu_supports("avx2")) {
+            fill_contiguous_avx2(v, seed, output);
+            return AXON_OK;
+        }
+#endif
+        fill_contiguous(v, seed, output);
+        return AXON_OK;
+    }
     const u64 step = v.col_stride_bytes / width;
     for (u64 col = 0; col < v.cols; ++col) {
         const i64 value = v.data[col * step];

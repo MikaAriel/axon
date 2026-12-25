@@ -50,7 +50,7 @@ public:
             auto& entry = slots_[tail_];
             entry.value.emplace(std::move(message));
             entry.bytes = bytes;
-            tail_ = (tail_ + 1) % slots_.size();
+            if (++tail_ == slots_.size()) tail_ = 0;
             ++count_;
             queued_bytes_ += bytes;
         }
@@ -75,7 +75,7 @@ public:
         T message(std::move(*entry.value));
         entry.value.reset();
         queued_bytes_ -= entry.bytes;
-        head_ = (head_ + 1) % slots_.size();
+        if (++head_ == slots_.size()) head_ = 0;
         --count_;
         return message;
     }

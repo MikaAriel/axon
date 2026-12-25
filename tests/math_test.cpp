@@ -9,6 +9,7 @@
 #include <source_location>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace {
 using View = axon_i64_view_v1;
@@ -57,6 +58,45 @@ void positive_carry() {
     check(fill(&single, adjacent.data(), 1, adjacent.data() + 2, 1) == AXON_OK,
           "disjoint adjacent buffers rejected");
     check(adjacent == std::array<I64, 3>{high, low, high}, "bad single-element fill");
+}
+
+void contiguous_rows() {
+    constexpr std::array<I64, 9> values{0, low, 1, high, -1, 23, 0, -7, high - 1};
+    for (std::size_t cols : {1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 2945}) {
+        for (std::size_t rows : {1, 11}) {
+            for (std::size_t padding : {0, 3}) {
+                const auto pitch = cols + padding;
+                const auto span = (rows - 1) * pitch + cols;
+                // Offset the pointers by one element and give the last row no trailing padding.
+                std::vector<I64> input(span + 1, 999), seed(cols + 1);
+                auto* data = input.data() + 1;
+                for (std::size_t col = 0; col < cols; ++col) {
+                    seed[1 + col] = values[(col + 3) % values.size()];
+                    for (std::size_t t = 0; t < rows; ++t)
+                        data[t * pitch + col] = values[(col + t * 5) % values.size()];
+                }
+                const auto original = input, initial = seed;
+                const View view{sizeof(View), 1, data, span * width, rows, cols, pitch * width, width};
+                // Only the output must be disjoint; a read-only seed may alias the input.
+                for (auto* prior : std::array<const I64*, 3>{nullptr, seed.data() + 1, data + span - cols}) {
+                    std::vector<I64> output(rows * cols + 2, -42);
+                    check(fill(&view, prior, prior ? cols : 0, output.data() + 1, rows * cols) == AXON_OK,
+                          "contiguous layout rejected");
+                    check(input == original && seed == initial, "source modified");
+                    check(output.front() == -42 && output.back() == -42, "contiguous guard overwritten");
+                    // Independent column-wise scan catches lane swaps and incorrect row/seed carry.
+                    for (std::size_t col = 0; col < cols; ++col) {
+                        I64 expected = prior ? std::max<I64>(0, prior[col]) : 0;
+                        for (std::size_t t = 0; t < rows; ++t) {
+                            const auto value = data[t * pitch + col];
+                            if (value > 0) expected = value;
+                            check(output[1 + t * cols + col] == expected, "contiguous carry mismatch");
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 void invalid_layouts() {
@@ -144,6 +184,7 @@ void invalid_layouts() {
 
 int main() try {
     positive_carry();
+    contiguous_rows();
     invalid_layouts();
     std::cout << "PASS i64 ABI, positive carry, strides, bounds, overflow and alias rejection\n";
 } catch (const std::exception& error) {

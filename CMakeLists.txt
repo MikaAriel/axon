@@ -32,9 +32,9 @@ target_link_libraries(axon_memory PUBLIC axon_core)
 add_library(axon_memory_c SHARED src/memory_c.cpp)
 add_library(axon::memory_c ALIAS axon_memory_c)
 target_include_directories(axon_memory_c PUBLIC include)
-target_link_libraries(axon_memory_c PRIVATE axon_memory)
-# Keep Frame internals out of the C ABI, including when a consumer links bulk.
-target_link_options(axon_memory_c PRIVATE "LINKER:--exclude-libs,libaxon_memory.a")
+# The descriptor writer uses only libc and reports errors as negative errno.
+# Avoid pulling in C++ exception support for C-only consumers on small boards.
+set_source_files_properties(src/memory_c.cpp PROPERTIES COMPILE_OPTIONS "-fno-exceptions")
 target_compile_options(axon_memory_c PRIVATE -Wall -Wextra -Wpedantic)
 
 add_library(axon_math SHARED src/math.cpp)
@@ -75,6 +75,25 @@ if(BUILD_TESTING AND CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
     target_link_libraries(axon_memory_test PRIVATE axon::memory axon::memory_c)
     target_compile_options(axon_memory_test PRIVATE -Wall -Wextra -Wpedantic)
     add_test(NAME memory COMMAND axon_memory_test)
+
+    # Interpose the writer only in this executable. Some 32-bit libcs redirect
+    # pwritev to pwritev64 with large file support.
+    add_executable(axon_memory_io_test tests/memory_io_test.cpp src/memory_c.cpp)
+    target_link_libraries(axon_memory_io_test PRIVATE axon_core)
+    target_compile_options(axon_memory_io_test PRIVATE -Wall -Wextra -Wpedantic)
+    target_link_options(axon_memory_io_test PRIVATE "LINKER:--wrap=pwritev" "LINKER:--wrap=pwritev64")
+    add_test(NAME memory_io COMMAND axon_memory_io_test)
+    set_tests_properties(memory_io PROPERTIES TIMEOUT 15)
+
+    add_executable(axon_memory_bench EXCLUDE_FROM_ALL tests/memory_bench.cpp)
+    target_link_libraries(axon_memory_bench PRIVATE axon::memory_c)
+    target_compile_options(axon_memory_bench PRIVATE -Wall -Wextra -Wpedantic)
+
+    add_executable(axon_channel_test tests/channel_test.cpp)
+    target_link_libraries(axon_channel_test PRIVATE axon::task)
+    target_compile_options(axon_channel_test PRIVATE -Wall -Wextra -Wpedantic)
+    add_test(NAME channel COMMAND axon_channel_test)
+    set_tests_properties(channel PROPERTIES TIMEOUT 15)
 
     add_executable(axon_math_test tests/math_test.cpp)
     target_link_libraries(axon_math_test PRIVATE axon::math)
