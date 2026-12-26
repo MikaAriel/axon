@@ -1,4 +1,5 @@
 #include <axon/bulk.hpp>
+#include <axon/memory/budget.hpp>
 #include <axon/task.hpp>
 #include <algorithm>
 #include <atomic>
@@ -10,6 +11,7 @@
 #include <latch>
 #include <source_location>
 #include <thread>
+#include <unistd.h>
 
 namespace {
 using namespace axon::bulk;
@@ -101,10 +103,61 @@ void exercise(const Config& worker, Config local, Config remote, const Credentia
     bool invalid_server = false;
     try { Server wrong(misplaced, verify); } catch (const std::invalid_argument&) { invalid_server = true; }
     check(invalid_server);
+    misplaced.peer_cpu.reset();
+    for (auto extra : {false, true}) {
+        auto peer_only = misplaced;
+        if (extra) peer_only.request_slots = 3;
+        else peer_only.queue_slots = 2;
+        invalid_server = false;
+        try { Server wrong(peer_only, verify); } catch (const std::invalid_argument&) { invalid_server = true; }
+        check(invalid_server);
+    }
+    misplaced.frame_pool = {{64, 1, 1}};
+    invalid_server = false;
+    try { Server wrong(misplaced, verify); } catch (const std::invalid_argument&) { invalid_server = true; }
+    check(invalid_server);
     Peer b(worker, verify), c(local), d(remote, {}, tls);
     auto boundary = local.crossover_bytes.value();
     check(c.path_for(boundary - 1) == route::inline_uds && c.path_for(boundary) == route::shared);
     check(c.path_for(0) == route::reject && c.path_for(32 * MiB + 1) == route::reject);
+    {
+        auto cfg = local;
+        cfg.frame_pool = {{64, 1, 1}};
+        cfg.trace_transfers = true;
+        cfg.shm_budget = std::make_shared<axon::memory::MemoryBudget>(boundary);
+        Peer pooled(cfg);
+        auto small = pooled.prepare(32, fill);
+        check(pooled.frame_pool_stats().value().in_use_blocks == 1);
+        // A full pool must not block or replace the sealed SHM path.
+        auto sealed = pooled.try_prepare(boundary, fill).value();
+        check(::close(sealed.duplicate_fd()) == 0);
+        auto blocked = pooled.try_prepare(boundary, fill);
+        check(!blocked && blocked.error() == status::busy);
+        auto data = reference().first(boundary);
+        auto staging = pooled.ask(ctx(), Frame({data.begin(), data.end()})).value().get();
+        check(!staging && staging.error().reason == status::busy &&
+              staging.error().sent == axon::delivery::not_sent);
+        roundtrip(pooled, std::move(sealed), route::shared);
+        roundtrip(pooled, std::move(small), route::inline_uds);
+        roundtrip(pooled, Frame({data.begin(), data.end()}), route::shared);
+        check(!cfg.shm_budget->stats().reserved_bytes);
+        auto stats = pooled.diagnostics();
+        check(stats.prepared_shm == 1 && stats.shm_direct == 1 && stats.shm_copied == 1 &&
+              stats.inline_uds == 1 && stats.copy_bytes == boundary + 32 &&
+              stats.dispatched == 4 && stats.failed == 1 &&
+              stats.shm_prepare_ns >= stats.shm_mapping_ns + stats.shm_seal_ns);
+    }
+    {
+        auto cfg = local;
+        cfg.target += ".budget";
+        cfg.shm_budget = std::make_shared<axon::memory::MemoryBudget>(boundary - 1);
+        Server receiver(cfg, verify);
+        cfg.shm_budget.reset();
+        Peer sender(cfg);
+        auto denied = sender.ask(ctx(), sender.prepare(boundary, fill)).value().get();
+        check(!denied && denied.error().reason == status::busy &&
+              denied.error().sent == axon::delivery::not_sent);
+    }
     for (auto* peer : {&b, &c, &d}) {
         for (auto n : {std::size_t(32), boundary - 1, boundary, 8 * MiB, 32 * MiB}) {
             auto path = peer == &b ? route::view : peer == &d ? route::inline_rpc :

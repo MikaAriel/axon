@@ -1,4 +1,5 @@
 #include <axon/net/server.hpp>
+#include <axon/memory/budget.hpp>
 
 #include "net/transport.hpp"
 
@@ -23,6 +24,7 @@ std::string nonce() {
 }
 
 struct Slot {
+    memory::Reservation reservation;
     std::size_t size;
     clock::time_point deadline;
     detail::SharedView shared;
@@ -47,7 +49,10 @@ struct Server::State final : v1::Bulk::Service {
     State(Config cfg, Handler on_frame, const Credentials& tls)
         : config(std::move(cfg)), handler(std::move(on_frame)) {
         validate(config);
+        if (config.queue_slots || config.request_slots)
+            throw std::invalid_argument("queue_slots and request_slots are only valid for Peer");
         if (config.peer_cpu) throw std::invalid_argument("peer_cpu is only valid for Peer");
+        if (!config.frame_pool.empty()) throw std::invalid_argument("frame_pool is only valid for Peer");
         if (config.target.empty()) throw std::invalid_argument("server requires an explicit bind target");
         if (!handler) throw std::invalid_argument("missing frame handler");
         auto endpoint = detail::address(config, tls, true);
@@ -57,16 +62,13 @@ struct Server::State final : v1::Bulk::Service {
         caps.set_require_extra(detail::strict(config.mode));
         if (config.transport == Transport::grpc_uds && config.mode != net::bulk_mode::inline_only) {
             shm = std::make_unique<detail::ShmListener>(config.target + ".shm",
-                [this](std::string_view id, detail::SharedView view) {
-                    auto bytes = view->bytes();
-                    return stage(id, bytes.size(), std::move(view), {});
-                });
+                detail::ShmListener::Ticketed{},
+                [this](std::string_view id, int fd) { return stage(id, fd, {}); });
             caps.set_extra(v1::SHM);
         } else if (config.rdma_port && detail::rdma_available()) {
             rdma = std::make_unique<detail::RdmaListener>(config.rdma_ipv4, config.rdma_port,
                 [this](std::string_view id, std::vector<std::byte>&& data) {
-                    const auto size = data.size();
-                    return stage(id, size, {}, std::move(data));
+                    return stage(id, -1, std::move(data));
                 });
             caps.set_extra(v1::RDMA);
             caps.set_rdma_port(config.rdma_port);
@@ -144,23 +146,32 @@ struct Server::State final : v1::Bulk::Service {
             std::lock_guard guard(lock);
             if (!fits(r->size()))
                 return {Code::RESOURCE_EXHAUSTED, "staging full"};
-            if (!slots.emplace(token, Slot{r->size(), until, {}, {}}).second)
+            const auto& budget = r->path() == v1::SHM ? config.shm_budget : config.managed_budget;
+            memory::Reservation reservation;
+            if (budget) {
+                try { reservation = budget->reserve(r->size()); }
+                catch (const std::bad_alloc&) { return {Code::RESOURCE_EXHAUSTED, "budget full"}; }
+            }
+            if (!slots.emplace(token, Slot{std::move(reservation), r->size(), until, {}, {}}).second)
                 return {Code::INTERNAL, "duplicate token"};
             reply->set_token(std::move(token));
             return grpc::Status::OK;
         } catch (...) { return {Code::INTERNAL, "cannot reserve"}; }
     }
 
-    bool stage(std::string_view id, std::size_t size, detail::SharedView view,
-               std::vector<std::byte> received) {
+    bool stage(std::string_view id, int shared_fd, std::vector<std::byte> received) {
         std::lock_guard guard(lock);
         auto it = slots.find(id);
         if (it == slots.end()) return false;
         auto& slot = it->second;
-        if (slot.deadline <= clock::now() || slot.size != size || !slot.bytes().empty())
-            return false;
-        if (view) slot.shared = std::move(view);
-        else slot.received = std::move(received);
+        if (slot.deadline <= clock::now() || !slot.bytes().empty()) return false;
+        if (shared_fd >= 0) {
+            // Keep the reservation pinned through size validation and mmap.
+            slot.shared = std::make_shared<detail::Mapping>(shared_fd, slot.size);
+        } else {
+            if (slot.size != received.size()) return false;
+            slot.received = std::move(received);
+        }
         return true;
     }
 
@@ -188,6 +199,10 @@ struct Server::State final : v1::Bulk::Service {
                 return {Code::INVALID_ARGUMENT, "inline data disallowed"};
             bytes = std::as_bytes(std::span(request->inline_data()));
             if (!fits(bytes.size())) return {Code::RESOURCE_EXHAUSTED, "receiver full"};
+            if (config.managed_budget) {
+                try { owner.reservation = config.managed_budget->reserve(bytes.size()); }
+                catch (const std::bad_alloc&) { return {Code::RESOURCE_EXHAUSTED, "budget full"}; }
+            }
             ack->set_path(v1::INLINE);
         } else {
             auto entry = slots.extract(request->token());

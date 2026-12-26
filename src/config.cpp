@@ -1,4 +1,5 @@
 #include <axon/net/config.hpp>
+#include "net/constraints.hpp"
 
 #include <arpa/inet.h>
 #include <net/if.h>
@@ -59,7 +60,9 @@ void keys(const YAML::Node& fields, std::set<std::string> allowed) {
 }
 
 Config parse(const YAML::Node& fields) {
-    keys(fields, {"transport", "target", "max_bytes", "inline_bytes", "timeout_ms", "bulk", "discovery", "peer_cpu"});
+    keys(fields, {"transport", "target", "max_bytes", "inline_bytes", "timeout_ms",
+                  "bulk", "discovery", "peer_cpu", "frame_pool", "local_frame_pool",
+                  "queue_slots", "request_slots", "trace_transfers"});
     Config c;
     auto kind = scalar(fields["transport"]);
     if (kind == "grpc") c.transport = Transport::grpc;
@@ -67,6 +70,28 @@ Config parse(const YAML::Node& fields) {
     else if (kind != "thread") throw std::invalid_argument("unknown transport");
     if (fields["target"]) c.target = scalar(fields["target"]);
     if (fields["peer_cpu"]) c.peer_cpu = decimal<int>(scalar(fields["peer_cpu"]), 0);
+    if (fields["queue_slots"]) c.queue_slots = decimal<std::size_t>(scalar(fields["queue_slots"]));
+    if (fields["request_slots"]) c.request_slots = decimal<std::size_t>(scalar(fields["request_slots"]), 0);
+    if (fields["trace_transfers"]) {
+        auto text = scalar(fields["trace_transfers"]);
+        require(text == "true" || text == "false", "expected boolean trace_transfers");
+        c.trace_transfers = text == "true";
+    }
+    if (fields["local_frame_pool"]) {
+        auto text = scalar(fields["local_frame_pool"]);
+        require(text == "true" || text == "false", "expected boolean local_frame_pool");
+        c.local_frame_pool = text == "true";
+    }
+    if (const auto pool = fields["frame_pool"]) {
+        require(pool.IsSequence() && pool.size(), "frame_pool needs a nonempty sequence");
+        c.frame_pool.reserve(pool.size());
+        for (const auto& item : pool) {
+            keys(item, {"bytes", "initial", "limit"});
+            c.frame_pool.push_back({decimal<std::size_t>(scalar(item["bytes"])),
+                                    decimal<std::size_t>(scalar(item["initial"]), 0),
+                                    decimal<std::size_t>(scalar(item["limit"]))});
+        }
+    }
     if (const auto d = fields["discovery"]) {
         keys(d, {"type", "service", "name", "interface"});
         require(scalar(d["type"]) == "mdns", "expected mdns discovery");
@@ -97,12 +122,7 @@ Config parse(const YAML::Node& fields) {
 }  // namespace
 
 void validate(const Config& c) {
-    require(!c.peer_cpu || *c.peer_cpu >= 0, "peer_cpu must be nonnegative");
-    require(c.timeout_ms && c.timeout_ms <= 60000, "timeout_ms outside 1..60000");
-    require(c.max_bytes && c.max_bytes <= 32U * 1024 * 1024, "invalid max_bytes");
-    require(c.inline_bytes && c.inline_bytes <= c.max_bytes, "invalid inline_bytes");
-    if (c.crossover_bytes)
-        require(*c.crossover_bytes && *c.crossover_bytes <= c.max_bytes, "invalid crossover_bytes");
+    detail::check_storage(c);
     if (c.discovery) {
         require(c.transport == Transport::grpc, "mDNS requires grpc");
         discovery::validate_service(*c.discovery);
@@ -125,9 +145,7 @@ void validate(const Config& c) {
     }
     switch (c.transport) {
         case Transport::thread:
-            require(c.target.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
-                                               "0123456789._-") == std::string::npos,
-                    "invalid thread identifier");
+            detail::check_thread(c);
             break;
         case Transport::grpc_uds: {
             const std::filesystem::path path(c.target);

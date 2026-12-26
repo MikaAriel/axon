@@ -1,0 +1,314 @@
+#include "../src/numeric_calibration.hpp"
+#include "../src/runtime_detail.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <limits>
+#include <sched.h>
+#include <source_location>
+#include <sstream>
+#include <stdexcept>
+
+namespace {
+using namespace axon;
+using namespace axon::detail;
+using Shape = axon_numeric_options_v1;
+using Candidates = std::array<NumericCandidate, 4>;
+namespace fs = std::filesystem;
+
+void check(bool ok, std::source_location at = std::source_location::current()) {
+    if (!ok) throw std::runtime_error("numeric calibration check at line " + std::to_string(at.line()));
+}
+
+struct Temp {
+    char path[64] = "/tmp/axon-numeric-XXXXXX";
+    Temp() { check(mkdtemp(path)); }
+    ~Temp() { std::error_code ec; fs::remove_all(path, ec); }
+};
+
+Shape matrix() {
+    Shape s{};
+    s.op = AXON_NUMERIC_MATMUL;
+    s.precision = 32;
+    s.m = 8;
+    s.n = 7;
+    s.k = 9;
+    s.lda = 10;
+    s.ldb = 11;
+    return s;
+}
+
+void budgets() {
+    RuntimeOptions o;
+    RuntimePlan p;
+    auto s = matrix();
+    const auto bytes = 4u * (79 + 95 + 2 * 8 * 7);
+    check(numeric_calibration_bytes(s) == bytes);
+    check(numeric_calibration_bytes(s, {4,12,28}) == 1180);
+    check(numeric_calibration_bytes(s, {4,16,65}) == SIZE_MAX);
+    check(numeric_calibration_bytes(s, {4,2,8}) == SIZE_MAX);
+    o.calibration_budget_bytes = bytes;
+    check(fits_numeric_budget(o, p, s));
+    p.hardware.memory_limit = bytes - 1;
+    check(!fits_numeric_budget(o, p, s));
+    p.hardware.memory_limit.reset();
+    p.hardware.physical_memory = bytes - 1;
+    check(!fits_numeric_budget(o, p, s));
+    p.hardware.physical_memory = 0;
+    o.calibration_budget_bytes = bytes - 1;
+    check(!fits_numeric_budget(o, p, s));
+    s.m = s.n = s.k = s.lda = s.ldb = 256;
+    check(numeric_calibration_bytes(s) == 1024 * 1024);
+    s.m = UINT64_MAX;
+    check(numeric_calibration_bytes(s) == SIZE_MAX);
+    s = {};
+    s.precision = 64;
+    s.op = AXON_NUMERIC_FFT;
+    s.n = 64;
+    check(numeric_calibration_bytes(s) == 8 * 7 * 64);
+    s.inplace = 1;
+    check(numeric_calibration_bytes(s) == 8 * 5 * 64);
+    check(numeric_calibration_bytes(s, {8,64,64}) == 8 * 5 * 64 + 8);
+    check(numeric_calibration_bytes(s, {8,64,16}) == SIZE_MAX);
+    check(numeric_calibration_bytes(s, {8,0,8}) == SIZE_MAX);
+    s.inplace = 0;
+    s.op = AXON_NUMERIC_IRFFT;
+    check(numeric_calibration_bytes(s) == 8 * (66 + 3 * 64));
+    s.n = UINT64_MAX;
+    check(numeric_calibration_bytes(s) == SIZE_MAX);
+}
+
+// A restricted plan can still tune AXON kernels. A trial prepared on a
+// different CPU must never populate the initializing thread's cache key.
+void moved_cpu() {
+    cpu_set_t original;
+    if (sched_getaffinity(0, sizeof(original), &original) || CPU_COUNT(&original) < 2) return;
+    const auto cpus = hardware::detect().cpus;
+    auto pin = [](int id) {
+        cpu_set_t single;
+        CPU_ZERO(&single);
+        CPU_SET(id, &single);
+        return !sched_setaffinity(0, sizeof(single), &single);
+    };
+    if (!pin(cpus[0])) return;
+    struct Restore {
+        const cpu_set_t& mask;
+        ~Restore() { sched_setaffinity(0, sizeof(mask), &mask); }
+    } restore{original};
+    for (bool required : {false, true}) {
+        Temp directory;
+        RuntimeOptions o{.memory_budget=1024, .cache_directory=directory.path,
+                         .pool_policy=required ? PoolPolicy::required : PoolPolicy::automatic,
+                         .backend=Parallel::serial, .tune_kernels=true};
+        Runtime runtime(o);
+        runtime.initialize();
+        if (!pin(cpus[1])) return;
+        auto shape = numeric_options(AXON_NUMERIC_MATMUL, 32, 1);
+        shape.m = 64;
+        shape.k = 256;
+        shape.axon_only = !required;
+        auto trial = runtime.prepare_numeric(shape);
+        if (trial.diagnostics().contains("single_kernel")) return;
+        check(trial.diagnostics().contains("\"kernel_cache\":\"written\""));
+        check(runtime.prepare_numeric(shape).diagnostics().contains("\"kernel_cache\":\"hit\""));
+        check(pin(cpus[0]));
+        check(runtime.prepare_numeric(shape).diagnostics().contains("\"kernel_cache\":\"written\""));
+    }
+}
+
+struct MatrixRunner {
+    enum Behavior { valid, incorrect, fail, mutate, late_failure } behavior{};
+    unsigned calls{};
+    NumericAlignment observed{};
+    static int run(void* ctx, bool validate, const void* a, const void* b, void* out) noexcept {
+        auto& self = *static_cast<MatrixRunner*>(ctx);
+        auto mod = [](const void* p) { return unsigned(reinterpret_cast<std::uintptr_t>(p) % 64); };
+        self.observed = {mod(a), mod(b), mod(out)};
+        self.calls++;
+        if (self.behavior == fail || (!validate && self.behavior == late_failure)) return AXON_INTERNAL;
+        auto* result = static_cast<float*>(out);
+        const auto rc = axon_math_matmul_f32_v1(8, 7, 9, static_cast<const float*>(a), 79, 10,
+            static_cast<const float*>(b), 95, 11, result, 56, AXON_MATH_KERNEL_AUTO);
+        if (self.behavior == incorrect) result[55] = std::numeric_limits<float>::quiet_NaN();
+        if (self.behavior == mutate) static_cast<float*>(const_cast<void*>(a))[0] += 1;
+        return rc;
+    }
+};
+
+void aligned_trials() {
+    Temp directory;
+    RuntimeOptions options{.cache_directory=directory.path, .calibration_budget_bytes=1180};
+    RuntimePlan p;
+    p.hardware = hardware::detect();
+    MatrixRunner runner;
+    Candidates c{};
+    c[1] = {&runner, MatrixRunner::run, "axon"};
+    c[internal_baseline] = {&runner, MatrixRunner::run, "baseline"};
+    NumericAlignment positions{4,12,28};
+    auto tune = [&] { return calibrate_numeric(options, p, matrix(), c, positions); };
+    auto initial = tune();
+    check(initial.cache == CacheStatus::written && initial.peak_bytes == 1180);
+    check(runner.observed.a == 4 && runner.observed.b == 12 && runner.observed.out == 28);
+    check(initial.compute[internal_baseline].pairs == 20 && !initial.compute[AXON_NUMERIC_OPENBLAS].pairs);
+    runner.calls = 0;
+    check(tune().cache == CacheStatus::hit && !runner.calls);
+    options.cache_only = true;
+    positions.a = 0;
+    check(tune().skipped == "cache_miss" && !runner.calls);
+    options.cache_only = false;
+    options.calibration_budget_bytes = 1179;
+    check(tune().reasons[internal_baseline] == "calibration_budget" && !runner.calls);
+    options.calibration_budget_bytes = 1180;
+    // Simulate a mask change after the preparing thread sampled its environment.
+    p.hardware.cpus.push_back(-1);
+    auto changed = tune();
+    check(changed.cache == CacheStatus::unavailable && changed.skipped == "hardware_changed");
+    options.cache_only = true;
+    check(tune().skipped == "cache_miss");
+}
+
+void rejection() {
+    MatrixRunner axon, bad, good;
+    Candidates c{};
+    c[1] = {&axon, MatrixRunner::run, "axon"};
+    c[2] = {&bad, MatrixRunner::run, "bad"};
+    c[3] = {&good, MatrixRunner::run, "good"};
+    using enum MatrixRunner::Behavior;
+    for (auto [behavior, reason] : {std::pair{incorrect, "incorrect_result"},
+             {fail, "execution_failed"}, {mutate, "input_changed"}, {late_failure, "execution_failed"}}) {
+        bad.behavior = behavior;
+        auto result = calibrate_numeric({}, {}, matrix(), c);
+        check(result.selected != 2 && result.reasons[2] == reason);
+        check(result.compute[3].pairs == 20 && result.peak_bytes == numeric_calibration_bytes(matrix()));
+    }
+    for (auto behavior : {incorrect, fail, mutate, late_failure}) {
+        axon.behavior = behavior;
+        try {
+            calibrate_numeric({}, {}, matrix(), c);
+            check(false);
+        } catch (const NumericError& e) {
+            check(e.status == AXON_INTERNAL);
+        }
+    }
+    axon.calls = 0;
+    check(calibrate_numeric({.calibration_budget_bytes = 0}, {}, matrix(), c).selected == 1);
+    check(!axon.calls);
+}
+
+// Use deterministic synthetic timings only for decision tests. Files hold
+// measurements, and selection must be recomputed on every cache hit.
+void cached() {
+    Temp directory;
+    RuntimeOptions o{.cache_directory = directory.path};
+    RuntimePlan p;
+    MatrixRunner runner;
+    Candidates c{};
+    c[1] = {&runner, MatrixRunner::run, "axon"};
+    c[2] = {&runner, MatrixRunner::run, "OpenBLAS-1", 1024};
+    c[3] = {&runner, MatrixRunner::run, "oneMKL-1", 512};
+    auto tune = [&] { return calibrate_numeric(o, p, matrix(), c); };
+    auto initial = tune();
+    check(initial.cache == CacheStatus::written && initial.compute[2].pairs == 20);
+    runner.calls = 0;
+    auto hit = tune();
+    check(hit.cache == CacheStatus::hit && hit.selected == initial.selected && !runner.calls);
+    check(hit.compute == initial.compute && hit.dispatch == initial.dispatch);
+    auto path = fs::directory_iterator(directory.path)->path();
+    std::ifstream in(path);
+    std::string line1, line2;
+    check(bool(std::getline(in, line1) && std::getline(in, line2)));
+    benchmark::Samples win{100, 110, 95, 110, 12, 20};
+    auto fixture = [&](benchmark::Samples first, benchmark::Samples second) {
+        std::ostringstream out;
+        out << line1 << '\n' << line2 << '\n';
+        for (auto sample : {win, first, win, second}) cache::write_sample(out, sample);
+        const auto digest = cache::checksum(out.view());
+        std::ofstream(path) << out.str() << digest << '\n';
+        return tune();
+    };
+    check(fixture(win, win).selected == 3);  // equal timings, lower memory
+    o.cache_only = true;
+    o.expected_calls = 25;
+    c[2].prepare_ns = c[3].prepare_ns = 126;
+    check(fixture(win, win).selected == 1);
+    o.expected_calls = 26;
+    check(fixture(win, win).selected == 3);
+    o.expected_calls = 0;
+    o.cache_only = false;
+    auto better = win;
+    --better.candidate_median_ns;
+    check(fixture(better, win).selected == 2);
+    auto tail = win;
+    ++tail.candidate_p95_ns;
+    auto wins = win;
+    --wins.wins;
+    auto refused = fixture(tail, wins);
+    check(refused.cache == CacheStatus::hit && refused.selected == 1);
+    check(refused.reasons[2] == "dispatch_threshold" && refused.reasons[3] == "dispatch_threshold");
+    wins.wins = 21;
+    check(fixture(wins, win).cache == CacheStatus::written);
+    std::ofstream(path) << "corrupt";
+    check(tune().cache == CacheStatus::written);
+    c[3].fingerprint += "-new";
+    check(tune().cache == CacheStatus::written);
+    check(tune().cache == CacheStatus::hit);
+    p.hardware.cpu_quota = 1;
+    check(tune().cache == CacheStatus::written);
+    o.retune = true;
+    check(tune().cache == CacheStatus::written);
+    c[2].fingerprint.clear();
+    check(tune().cache == CacheStatus::disabled);
+}
+
+struct Transform {
+    Shape s{};
+    std::array<double, 64> table{};
+    static int run(void* ctx, bool, const void* a, const void* b, void* out) noexcept {
+        const auto& [s, table] = *static_cast<Transform*>(ctx);
+        const auto n = s.n, bins = 2 * (n / 2 + 1);
+        if (b || (a == out) != bool(s.inplace)) return AXON_BAD_LAYOUT;
+        const auto* input = static_cast<const double*>(a);
+        auto* output = static_cast<double*>(out);
+        if (s.op >= AXON_NUMERIC_RFFT) {
+            const bool inverse = s.op == AXON_NUMERIC_IRFFT;
+            return axon_math_rfft_f64_v1(n, table.data(), n, input, inverse ? bins : n,
+                output, inverse ? n : bins, inverse, AXON_MATH_KERNEL_AUTO);
+        }
+        if (!s.inplace) std::copy_n(input, 2 * n, output);
+        return axon_math_fft_f64_v1(n, table.data(), n, output, 2 * n,
+                                    s.op == AXON_NUMERIC_IFFT, AXON_MATH_KERNEL_AUTO);
+    }
+};
+
+void transforms() {
+    Transform fixture;
+    auto& s = fixture.s;
+    s.precision = 64;
+    Candidates c{};
+    c[1] = {&fixture, Transform::run, "axon"};
+    c[3] = {&fixture, Transform::run, "vendor"};
+    for (auto n : {1u, 2u, 64u}) {
+        s.n = n;
+        check(axon_math_fft_prepare_f64_v1(n, fixture.table.data(), n) == AXON_OK);
+        for (auto op : {AXON_NUMERIC_FFT, AXON_NUMERIC_IFFT, AXON_NUMERIC_RFFT, AXON_NUMERIC_IRFFT}) {
+            s.op = op;
+            for (s.inplace = 0; s.inplace <= static_cast<unsigned>(op < AXON_NUMERIC_RFFT); ++s.inplace) {
+                auto result = calibrate_numeric({}, {}, s, c);
+                check(result.compute[3].pairs == 20 && result.reasons[2].empty());
+            }
+        }
+    }
+}
+}  // namespace
+
+int main() {
+    budgets();
+    moved_cpu();
+    aligned_trials();
+    rejection();
+    cached();
+    transforms();
+}

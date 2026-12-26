@@ -35,7 +35,8 @@ struct Fixture {
 int main(int argc, char** argv) {
     check(argc == 2);
     auto worker = load_config(argv[1], "worker");
-    check(worker.transport == Transport::thread && worker.target == "frame-worker" && !worker.peer_cpu);
+    check(worker.transport == Transport::thread && worker.target == "frame-worker" &&
+          !worker.peer_cpu && worker.frame_pool.empty());
     auto local = load_config(argv[1], "local");
     check(local.transport == Transport::grpc_uds && local.crossover_bytes == 262144);
     auto remote = load_config(argv[1], "remote");
@@ -55,6 +56,15 @@ int main(int argc, char** argv) {
     const std::string grpc = root + "{transport: grpc, target: '192.0.2.10:1234', ";
     check(temp.load(root + "{transport: thread, target: worker, peer_cpu: 0}").peer_cpu == 0);
     check(temp.load(grpc + "peer_cpu: 13}").peer_cpu == 13);
+    check(!worker.trace_transfers && temp.load(grpc + "trace_transfers: true}").trace_transfers);
+    const auto pooled = temp.load(grpc + "frame_pool: [{bytes: 1024, initial: 2, limit: 4}, "
+                                         "{bytes: 4096, initial: 0, limit: 1}]}");
+    check(pooled.frame_pool.size() == 2 && pooled.frame_pool[0].bytes == 1024 &&
+          pooled.frame_pool[0].initial == 2 && pooled.frame_pool[0].limit == 4 &&
+          pooled.frame_pool[1].bytes == 4096 && pooled.frame_pool[1].initial == 0);
+    auto slots = temp.load(grpc + "queue_slots: 8, request_slots: 9, local_frame_pool: true, "
+        "frame_pool: [{bytes: 1024, initial: 8, limit: 8}]}");
+    check(slots.queue_slots == 8 && slots.request_slots == 9 && slots.local_frame_pool);
     auto rdma = temp.load(grpc +
         "bulk: {mode: require_rdma, rdma_ipv4: 192.0.2.10, rdma_port: 65535}}");
     check(rdma.rdma_port == 65535 && rdma.mode == bulk_mode::require_rdma);
@@ -123,7 +133,19 @@ int main(int argc, char** argv) {
                                           "interface: lo, name: axon-bulk-";
     check(temp.load(long_prefix + std::string(53, 'x') + "}}").discovery->name.size() == 63);
     reject(long_prefix + std::string(54, 'x') + "}}");
+    for (const auto* pool : {
+         "null", "[]", "{}", "[1]", "[{bytes: 64, limit: 2}]",
+         "[{bytes: 64, initial: 1}]", "[{initial: 1, limit: 2}]",
+         "[{bytes: 64, initial: 0, limit: 1, extra: 1}]",
+         "[{bytes: 64, bytes: 128, initial: 0, limit: 1}]",
+         "[{bytes: 65, initial: 0, limit: 1}]", "[{bytes: 64, initial: -1, limit: 1}]",
+         "[{bytes: 64, initial: 0, limit: 0}]", "[{bytes: 64, initial: 3, limit: 2}]",
+         "[{bytes: 64, initial: 0, limit: 18446744073709551615}]",
+         "[{bytes: 128, initial: 0, limit: 1}, {bytes: 64, initial: 1, limit: 1}]"})
+        reject(grpc + "frame_pool: " + pool + "}");
     for (const auto* extra : {
+         "trace_transfers: sometimes", "queue_slots: 0", "queue_slots: 33", "request_slots: -1", "request_slots: 65537",
+         "local_frame_pool: true", "local_frame_pool: 1", "queue_slots: 1, queue_slots: 1",
          "target: worker", "extra: true", "timeout_ms: 0", "timeout_ms: 60001",
          "peer_cpu: -1", "peer_cpu: 1.5", "peer_cpu: 4294967296", "peer_cpu: [1, 2]",
          "peer_cpu: auto", "peer_cpu: 1, peer_cpu: 2",

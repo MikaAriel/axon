@@ -6,6 +6,15 @@ connections:
     target: frame-worker
     # Optional Linux logical CPU for the dispatch worker. Check its allowed mask first.
     # peer_cpu: 2
+    # Optional preallocated Peer inbox and promise slots.
+    # queue_slots: 8
+    # request_slots: 9
+    # Enable local mode only if the creator also prepares every non-shared frame.
+    # local_frame_pool: true
+    # Optional Peer-only frame pool. List capacities in increasing multiples of 64.
+    # frame_pool:
+    #   - {bytes: 1024, initial: 2, limit: 4}
+    #   - {bytes: 65536, initial: 0, limit: 2}
   local:
     transport: grpc_uds
     # Create an owner-only directory (0700) before starting the listener.

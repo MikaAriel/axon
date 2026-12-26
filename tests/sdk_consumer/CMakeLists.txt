@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.20)
+project(axon_sdk_consumer LANGUAGES CXX)
+find_package(axon CONFIG REQUIRED)
+add_executable(client main.cpp)
+target_link_libraries(client PRIVATE axon::axon)
+target_compile_definitions(client PRIVATE EXPECT_LOCAL=${EXPECT_LOCAL} EXPECT_BULK=0)
+enable_testing()
+add_test(NAME client COMMAND client)

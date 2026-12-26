@@ -1,12 +1,18 @@
 #pragma once
 
+#include "../memory/pool.hpp"
 #include "discovery.hpp"
+#include "features.hpp"
 #include "policy.hpp"
 
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <memory>
 #include <string>
+#include <vector>
+
+namespace axon::memory { class MemoryBudget; }
 
 namespace axon::bulk {
 
@@ -26,10 +32,31 @@ struct Config {
     std::optional<axon::discovery::Service> discovery{};
     // Logical CPU for the Peer's dispatch thread. Omission inherits the creator's mask.
     std::optional<int> peer_cpu{};
+    // Per-Peer storage for non-shared frames. Empty keeps ordinary heap allocation.
+    std::vector<memory::SizeClass> frame_pool{};
+    // Bind acquisition to the Peer constructor thread. Release is unrestricted.
+    bool local_frame_pool = false;
+    // A Peer preallocates its inbox. Previously fixed at 32 messages.
+    std::optional<std::size_t> queue_slots{};
+    // Optional fixed pool of completion states. Holding a future retains a slot.
+    std::size_t request_slots = 0;
+    // Programmatic budgets may be shared by several owners. Frame mappings
+    // use a separate allowance because they can also be shared across processes.
+    std::shared_ptr<memory::MemoryBudget> managed_budget{};
+    std::shared_ptr<memory::MemoryBudget> shm_budget{};
+    bool trace_transfers = false;
 };
 
-// Both functions throw std::invalid_argument for invalid settings.
+// Validation throws std::invalid_argument for invalid settings. LocalPeer
+// accepts only thread endpoints, even in a build that also includes Bulk.
+#ifdef AXON_HAS_LOCAL
+namespace local { void validate(const Config&); }
+#endif
+#ifdef AXON_HAS_BULK
 void validate(const Config&);
 [[nodiscard]] Config load_config(const std::string& path, const std::string& connection);
+#elif defined(AXON_HAS_LOCAL)
+using local::validate;
+#endif
 
 }  // namespace axon::bulk

@@ -1,10 +1,17 @@
 #pragma once
 
+#include "block_ref.hpp"
+
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <memory>
+#include <new>
 #include <span>
 #include <vector>
+
+namespace axon { class Runtime; }
+namespace axon::memory { class Buffer; class MemoryBudget; }
 
 namespace axon::bulk {
 
@@ -24,10 +31,17 @@ public:
     Bytes bytes() const && = delete;
 private:
     struct Storage;
+    struct Timings { std::uint64_t mapping{}, sealing{}; };
+    struct Exhausted final : std::bad_alloc {};
     std::shared_ptr<const Storage> data_;
-    static Frame produce(std::size_t, bool shared, const Producer&);
+    memory::detail::BlockRef pooled_;
+    static Frame produce(std::size_t, bool shared, const Producer&,
+                         const std::shared_ptr<memory::MemoryBudget>& = {}, Timings* = nullptr);
     int descriptor() const noexcept;
     friend class Peer;
+    friend class LocalPeer;
+    friend class axon::Runtime;
+    friend class memory::Buffer;
 };
 
 }  // namespace axon::bulk

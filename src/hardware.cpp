@@ -1,0 +1,247 @@
+#include "hardware_detail.hpp"
+
+#include <axon/task/thread.hpp>
+
+#include <algorithm>
+#include <charconv>
+#include <cmath>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <limits>
+#include <sstream>
+#include <string_view>
+#include <sys/inotify.h>
+#include <sys/utsname.h>
+#include <unistd.h>
+
+#if defined(__i386__) || defined(__x86_64__)
+#include <cpuid.h>
+#elif defined(__arm__) || defined(__aarch64__)
+#include <asm/hwcap.h>
+#include <sys/auxv.h>
+#endif
+
+namespace axon::hardware {
+namespace {
+using std::string_view;
+using std::uint64_t;
+namespace fs = std::filesystem;
+
+void read_isa(Profile& p) {
+#if defined(__i386__) || defined(__x86_64__)
+    p.arch = sizeof(void*) == 8 ? "x86_64" : "x86";
+    __builtin_cpu_init();
+    p.avx2 = __builtin_cpu_supports("avx2");
+    p.avx512f = __builtin_cpu_supports("avx512f");
+    p.bmi1 = __builtin_cpu_supports("bmi");
+    p.bmi2 = __builtin_cpu_supports("bmi2");
+    p.fma = __builtin_cpu_supports("fma");
+    unsigned a, b, c, d;
+    p.hypervisor = __get_cpuid(1, &a, &b, &c, &d) && (c & (1u << 31));
+    // The x86 guest can have a different CPU model from /proc/cpuinfo
+    // under user-mode emulation. Prefer its CPUID brand string.
+    if (__get_cpuid_max(0x80000000, nullptr) >= 0x80000004) {
+        char brand[49]{};
+        for (unsigned i = 0; i < 3; ++i) {
+            unsigned words[4];
+            __cpuid(0x80000002 + i, words[0], words[1], words[2], words[3]);
+            std::memcpy(brand + 16 * i, words, 16);
+        }
+        p.model = brand;
+    }
+#elif defined(__aarch64__)
+    p.arch = "aarch64";
+    const auto caps = getauxval(AT_HWCAP);
+    p.neon = caps & HWCAP_ASIMD;
+#ifdef HWCAP_SVE
+    p.sve = caps & HWCAP_SVE;
+#endif
+#ifdef HWCAP2_SVE2
+    p.sve2 = p.sve && (getauxval(AT_HWCAP2) & HWCAP2_SVE2);
+#endif
+#elif defined(__arm__)
+    p.arch = "arm";
+    p.neon = getauxval(AT_HWCAP) & HWCAP_NEON;
+#else
+    struct utsname info{};
+    p.arch = uname(&info) == 0 ? info.machine : "unknown";
+#endif
+}
+
+std::optional<uint64_t> number(string_view text) {
+    if (text.empty()) return {};
+    uint64_t result;
+    const auto end = text.data() + text.size();
+    auto [next, error] = std::from_chars(text.data(), end, result);
+    if (error != std::errc{} || next != end) return {};
+    return result;
+}
+
+// Use /proc/cpuinfo for display only. On arm64 Linux often supplies just
+// the implementer and part IDs, without a human-readable model name.
+std::string model_name(int cpu) {
+    std::ifstream input("/proc/cpuinfo");
+    std::string line, model, implementer, part;
+    bool selected = false;
+    while (std::getline(input, line)) {
+        const auto colon = line.find(':');
+        const auto start = line.find_first_not_of(" \t", colon + 1);
+        if (colon == line.npos || start == line.npos) continue;
+        auto key = string_view(line).substr(0, colon);
+        key = key.substr(0, key.find_last_not_of(" \t") + 1);
+        auto value = string_view(line).substr(start);
+        if (key == "processor") {
+            if (selected) break;
+            selected = number(value) == static_cast<unsigned>(cpu);
+        }
+        if (!selected) continue;
+        if (key == "model name") model = value;
+        if (key == "CPU implementer") implementer = value;
+        if (key == "CPU part") part = value;
+    }
+#if defined(__arm__) || defined(__aarch64__)
+    // A user-mode emulator may pass through an unrelated host cpuinfo.
+    if (implementer.empty()) return {};
+#endif
+    if (model.empty() && !implementer.empty() && !part.empty())
+        return "implementer " + implementer + " part " + part;
+    return model;
+}
+
+std::string read_line(const fs::path& file) {
+    std::string text;
+    std::getline(std::ifstream(file), text);
+    return text;
+}
+
+std::size_t cache_size(string_view text) {
+    std::size_t scale = 1;
+    if (text.ends_with('K')) scale = 1024;
+    if (text.ends_with('M')) scale = 1024 * 1024;
+    if (scale != 1) text.remove_suffix(1);
+    const auto amount = number(text);
+    if (!amount || *amount > std::numeric_limits<std::size_t>::max() / scale) return 0;
+    return *amount * scale;
+}
+
+void read_cache(Profile& p, int cpu) {
+    const auto root = "/sys/devices/system/cpu/cpu" + std::to_string(cpu) + "/cache";
+    std::error_code ec;
+    for (fs::directory_iterator it(root, ec); !ec && it != fs::directory_iterator(); it.increment(ec)) {
+        const auto& path = it->path();
+        if (!path.filename().native().starts_with("index")) continue;
+        const auto type = read_line(path / "type");
+        if (type != "Data" && type != "Unified") continue;
+        const auto level = read_line(path / "level");
+        const auto size = cache_size(read_line(path / "size"));
+        if (level == "1") {
+            p.l1d_bytes = size;
+            p.line_bytes = cache_size(read_line(path / "coherency_line_size"));
+        } else if (level == "2") p.l2_bytes = size;
+        else if (level == "3") p.l3_bytes = size;
+    }
+}
+
+// mountinfo escapes spaces, tabs, newlines and backslashes in both paths.
+fs::path mount_path(string_view text) {
+    std::string result;
+    while (!text.empty()) {
+        if (text.starts_with('\\')) {
+            auto code = text.substr(1, 3);
+            if (code == "040") result += ' ';
+            else if (code == "011") result += '\t';
+            else if (code == "012") result += '\n';
+            else if (code == "134") result += '\\';
+            else return {};
+            text.remove_prefix(4);
+        } else {
+            result += text.front();
+            text.remove_prefix(1);
+        }
+    }
+    return result;
+}
+
+void read_caps(Profile& p, const fs::path& dir) {
+    const auto memory = number(read_line(dir / "memory.max"));
+    if (memory && (!p.memory_limit || memory < p.memory_limit)) p.memory_limit = memory;
+
+    std::istringstream cpu(read_line(dir / "cpu.max"));
+    std::string quota, period, extra;
+    if (!(cpu >> quota >> period) || (cpu >> extra)) return;
+    const auto us = number(quota);
+    const auto window = number(period);
+    if (us && *us && window && *window) {
+        double limit = static_cast<double>(*us) / *window;
+        if (!p.cpu_quota || limit < *p.cpu_quota) p.cpu_quota = limit;
+    }
+}
+}  // namespace
+
+void detail::read_cgroup_limits(Profile& p, std::istream& membership, std::istream& mountinfo,
+                                int watch_fd) {
+    std::string line;
+    fs::path group;
+    while (std::getline(membership, line)) {
+        if (line.starts_with("0::")) {
+            group = line.substr(3);
+            break;
+        }
+    }
+    if (!group.is_absolute() || group != group.lexically_normal()) return;
+    while (std::getline(mountinfo, line)) {
+        if (line.find(" - cgroup2 ") == line.npos) continue;
+        std::istringstream fields(line);
+        std::string skip, root, mount;
+        if (!(fields >> skip >> skip >> skip >> root >> mount)) continue;
+        const auto base = mount_path(root);
+        const auto point = mount_path(mount);
+        if (!base.is_absolute() || !point.is_absolute()) continue;
+        const auto relative = group.lexically_relative(base);
+        if (relative.empty() || *relative.begin() == "..") continue;
+        // A bind mount can expose only a subtree. Stop at this mount's root
+        // and consider all matching mounts in case another shows more parents.
+        auto dir = relative == "." ? point : point / relative;
+        for (;;) {
+            if (watch_fd >= 0) {
+                // Limit files may be absent at the root or in a delegated group.
+                for (const auto* file : {"cpu.max", "memory.max"})
+                    inotify_add_watch(watch_fd, (dir / file).c_str(),
+                                      IN_MODIFY | IN_DELETE_SELF | IN_MOVE_SELF);
+            }
+            read_caps(p, dir);
+            if (dir == point || dir == dir.root_path()) break;
+            dir = dir.parent_path();
+        }
+    }
+}
+
+std::size_t Profile::worker_limit() const noexcept {
+    const auto count = std::max<std::size_t>(1, cpus.size());
+    if (!cpu_quota || !(*cpu_quota < count)) return count;
+    if (*cpu_quota <= 1) return 1;
+    return static_cast<std::size_t>(std::ceil(*cpu_quota));
+}
+
+Profile detect() {
+    Profile p;
+    read_isa(p);
+    p.cpus = task::allowed_cpus();
+    if (!p.cpus.empty()) {
+        if (p.model.empty()) p.model = model_name(p.cpus.front());
+        read_cache(p, p.cpus.front());
+    }
+    const auto pages = sysconf(_SC_PHYS_PAGES);
+    const auto unit = sysconf(_SC_PAGESIZE);
+    if (pages > 0 && unit > 0 &&
+        static_cast<uint64_t>(pages) <= std::numeric_limits<uint64_t>::max() / unit)
+        p.physical_memory = static_cast<uint64_t>(pages) * unit;
+    std::ifstream membership("/proc/thread-self/cgroup");
+    if (!membership) membership.open("/proc/self/cgroup");
+    std::ifstream mounts("/proc/self/mountinfo");
+    detail::read_cgroup_limits(p, membership, mounts);
+    return p;
+}
+
+}  // namespace axon::hardware

@@ -84,7 +84,7 @@ bool readable(int socket, int stop, Clock::time_point deadline) {
     }
 }
 
-bool stage(int socket, const ShmHandler& handle) {
+bool stage(int socket, const ShmListener::DescriptorHandler& handle) {
     char ticket[ticket_size];
     iovec data{ticket, sizeof(ticket)};
     alignas(cmsghdr) char control[CMSG_SPACE(sizeof(int))]{};
@@ -114,7 +114,7 @@ bool stage(int socket, const ShmHandler& handle) {
         }
     }
     return valid && received.value >= 0 &&
-           handle({ticket, sizeof(ticket)}, std::make_shared<Mapping>(received.value));
+           handle({ticket, sizeof(ticket)}, received.value);
 }
 
 std::size_t sealed_size(int fd) {
@@ -133,7 +133,9 @@ void check_time(Clock::time_point deadline) {
 }
 }  // namespace
 
-Mapping::Mapping(int fd) : size_(sealed_size(fd)) {
+Mapping::Mapping(int fd, std::size_t expected_bytes) : size_(sealed_size(fd)) {
+    if (expected_bytes && size_ != expected_bytes)
+        throw std::invalid_argument("descriptor size does not match reservation");
     address_ = ::mmap(nullptr, size_, PROT_READ, MAP_SHARED, fd, 0);
     if (address_ == MAP_FAILED)
         throw std::system_error(errno, std::generic_category(), "map shared memory");
@@ -147,13 +149,13 @@ std::span<const std::byte> Mapping::bytes() const noexcept {
 
 struct ShmListener::State {
     const std::string path;
-    const ShmHandler handle;
+    const DescriptorHandler handle;
     const Fd server{open_socket()};
     const Fd stop{checked(::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK), "open stop event")};
     struct stat socket_file{};
     std::thread worker;
 
-    State(const std::string& name, ShmHandler handler) : path(name), handle(std::move(handler)) {
+    State(const std::string& name, DescriptorHandler handler) : path(name), handle(std::move(handler)) {
         if (!handle) throw std::invalid_argument("missing shm handler");
         auto addr = address(path);
         checked(::bind(server.value, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)), "bind shm");
@@ -197,7 +199,13 @@ struct ShmListener::State {
     }
 };
 
-ShmListener::ShmListener(const std::string& path, ShmHandler handler)
+ShmListener::ShmListener(const std::string& path, ShmHandler handler) {
+    if (!handler) throw std::invalid_argument("missing shm handler");
+    state_ = std::make_unique<State>(path, [handle = std::move(handler)](std::string_view token, int fd) {
+        return handle(token, std::make_shared<Mapping>(fd));
+    });
+}
+ShmListener::ShmListener(const std::string& path, Ticketed, DescriptorHandler handler)
     : state_(std::make_unique<State>(path, std::move(handler))) {}
 ShmListener::~ShmListener() = default;
 

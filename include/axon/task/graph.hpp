@@ -1,0 +1,70 @@
+#pragma once
+
+#include "../memory/budget.hpp"
+#include "pipeline.hpp"
+
+#include <initializer_list>
+#include <limits>
+
+namespace axon::task {
+
+// References use zero-based indices in the supplied lists, independent of
+// execution order. Exactly one node may have no consumers.
+struct GraphValue {
+    enum class Kind { none, input, node } kind{};
+    std::size_t index{};
+    static constexpr GraphValue input(std::size_t i) { return {Kind::input, i}; }
+    static constexpr GraphValue node(std::size_t i) { return {Kind::node, i}; }
+};
+struct GraphNode {
+    NumericPlan plan;
+    GraphValue a, b{};
+};
+struct GraphFailure {
+    static constexpr auto no_node = std::numeric_limits<std::size_t>::max();
+    status reason;
+    std::size_t node = no_node;
+    int numeric_status = AXON_OK;
+};
+
+// All nodes have one real scalar precision. Complex arrays are interleaved.
+// A copy shares the fixed execution slots and the underlying numeric plans.
+// External FFT tables must outlive all copies, as for NumericPlan.
+class GraphPlan {
+    struct Impl;
+    std::shared_ptr<Impl> impl_;
+public:
+    GraphPlan(std::span<const GraphNode> nodes, unsigned slots,
+              const std::shared_ptr<memory::MemoryBudget>& budget);
+    GraphPlan(std::initializer_list<GraphNode> nodes, unsigned slots,
+              const std::shared_ptr<memory::MemoryBudget>& budget)
+        : GraphPlan(std::span(nodes), slots, budget) {}
+    [[nodiscard]] std::size_t output_bytes() const noexcept;
+    [[nodiscard]] std::size_t workspace_bytes_per_slot() const noexcept;
+    [[nodiscard]] std::span<const std::size_t> input_counts() const noexcept;
+    [[nodiscard]] unsigned precision() const noexcept;
+
+    // No queue wait, re-tuning or heap fallback. On failure discard the output.
+    template<math::Real T>
+    [[nodiscard]] std::expected<void, GraphFailure> execute(context ctx,
+            std::span<const std::span<const T>> inputs, std::span<T> output) const noexcept;
+
+    // Only the final node writes into the endpoint frame. Sending it is
+    // separate, so a slow subscriber cannot monopolize a compute slot.
+    template<math::Real T, class Endpoint>
+    [[nodiscard]] std::expected<bulk::Frame, status> prepare_frame(
+            Endpoint& peer, context ctx, std::span<const std::span<const T>> inputs) const {
+        if (precision() != sizeof(T) * 8) return std::unexpected(status::invalid);
+        return prepare_checked(peer, ctx, output_bytes(),
+            [&](std::span<std::byte> data) -> std::expected<std::size_t, status> {
+                if (reinterpret_cast<std::uintptr_t>(data.data()) % alignof(T))
+                    return std::unexpected(status::invalid);
+                auto count = data.size() / sizeof(T);
+                auto out = ::new (data.data()) T[count];
+                auto result = execute<T>(ctx, inputs, {out, count});
+                if (!result) return std::unexpected(result.error().reason);
+                return data.size();
+            });
+    }
+};
+} // namespace axon::task

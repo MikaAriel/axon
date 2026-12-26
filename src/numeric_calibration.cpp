@@ -1,0 +1,364 @@
+#include "numeric_calibration.hpp"
+#include "numeric_workspace.hpp"
+
+#if defined(__FAST_MATH__) || __FINITE_MATH_ONLY__ > 0
+#error "Numeric calibration requires finite and nonfinite output checks"
+#endif
+#include "paired.hpp"
+#include "runtime_detail.hpp"
+
+#include <algorithm>
+#include <bit>
+#include <cfenv>
+#include <chrono>
+#include <cmath>
+#include <cstdlib>
+#include <limits>
+#include <locale>
+#include <numbers>
+#include <sstream>
+#include <tuple>
+#include <span>
+
+namespace axon::detail {
+namespace {
+using Shape = axon_numeric_options_v1;
+using Candidates = std::array<NumericCandidate, 4>;
+using Clock = std::chrono::steady_clock;
+constexpr unsigned base = AXON_NUMERIC_AXON;
+constexpr std::array<unsigned, 3> challengers{internal_baseline, AXON_NUMERIC_OPENBLAS, AXON_NUMERIC_ONEMKL};
+
+bool faster(const benchmark::Samples& s, Profile profile) {
+    return tuner::faster(s, Profile::embedded) && tuner::faster(s, profile);
+}
+
+void select(NumericCalibration& result, const Candidates& candidates, const RuntimeOptions& o) {
+    const auto profile = o.profile;
+    auto total = [&](unsigned i, std::uint64_t ns) {
+        return o.expected_calls ? static_cast<long double>(ns) * o.expected_calls + candidates[i].prepare_ns :
+                                  static_cast<long double>(ns);
+    };
+    auto rank = [&](unsigned i) {
+        const auto& s = result.dispatch[i];
+        return std::tuple{total(i, s.candidate_median_ns), s.candidate_p95_ns, candidates[i].extra_bytes};
+    };
+    for (unsigned i : challengers) {
+        if (!candidates[i].run || !result.reasons[i].empty()) continue;
+        if (!faster(result.compute[i], profile)) result.reasons[i] = "compute_threshold";
+        else if (!faster(result.dispatch[i], profile)) result.reasons[i] = "dispatch_threshold";
+        else if (o.expected_calls && total(i, result.dispatch[i].candidate_median_ns) >=
+                 total(base, result.dispatch[i].base_median_ns)) result.reasons[i] = "preparation_cost";
+        else {
+            result.reasons[i] = "slower";
+            if (result.selected == base || rank(i) < rank(result.selected)) result.selected = i;
+        }
+    }
+    result.reasons[base] = "reference";
+    result.reasons[result.selected] = "selected";
+}
+
+std::string cache_key(const RuntimeOptions& o, const RuntimePlan& p, const Shape& s,
+                      const Candidates& candidates, NumericAlignment alignment) {
+    if (o.cache_directory.empty()) return {};
+    std::ostringstream out;
+    out.imbue(std::locale::classic());
+    out << "AXON-numeric/3 " << cache::identity(o, p)
+        << s.op << ' ' << s.precision << ' ' << s.kernel << ' ' << s.inplace << ' '
+        << s.m << ' ' << s.n << ' ' << s.k << ' ' << s.lda << ' ' << s.ldb << ' '
+        << s.vendor_threads << ' ' << s.slots << ' ' << bool(s.twiddles) << ' ' << std::fegetround()
+        << ' ' << alignment.a << ' ' << alignment.b << ' ' << alignment.out;
+    for (unsigned i = 0; i < candidates.size(); ++i) {
+        const auto& c = candidates[i];
+        if (!c.run) continue;
+        if (i != base && c.fingerprint.empty()) return {};
+        out << ' ' << i << '=' << cache::checksum(c.fingerprint) << ' ' << c.extra_bytes;
+    }
+    for (auto name : {"MKL_CBWR", "MKL_ENABLE_INSTRUCTIONS"}) {
+        if (const auto* value = std::getenv(name)) out << ' ' << name << '=' << cache::checksum(value);
+    }
+    out << '\n';
+    return out.str();
+}
+
+std::string encode(const std::string& key, const NumericCalibration& result, const Candidates& candidates) {
+    std::ostringstream out;
+    out.imbue(std::locale::classic());
+    out << key;
+    for (unsigned i : challengers) {
+        if (!candidates[i].run) continue;
+        cache::write_sample(out, result.compute[i]);
+        cache::write_sample(out, result.dispatch[i]);
+    }
+    const auto digest = cache::checksum(out.view());
+    out << digest << '\n';
+    return out.str();
+}
+
+bool restore(const std::string& key, const RuntimeOptions& o, const Candidates& candidates,
+             NumericCalibration& result) {
+    const auto text = cache::load(o, key, 640);
+    if (text.empty()) return false;
+    NumericCalibration trial;
+    std::istringstream in(text.substr(key.size()));
+    in.imbue(std::locale::classic());
+    for (unsigned i : challengers) {
+        if (!candidates[i].run) continue;
+        if (!cache::parse(in, trial.compute[i], true) ||
+            !cache::parse(in, trial.dispatch[i], faster(trial.compute[i], o.profile))) return false;
+    }
+    if (encode(key, trial, candidates) != text) return false;
+    result = std::move(trial);
+    result.cache = CacheStatus::hit;
+    return true;
+}
+
+// Small signed dyadic values make the products and sums exact through
+// 2^18 terms even in float. A and B use different sequences and all row
+// padding is populated to catch accidental packed addressing.
+template<class T>
+long double matrix_reference(const Shape& s, std::span<T> a, std::span<T> b,
+                             std::span<T> expected) {
+    std::uint32_t state = 17;
+    auto next = [&] {
+        state = 1664525u * state + 1013904223u;
+        return (static_cast<int>(state >> 28) - 8) / T{8};
+    };
+    std::ranges::generate(a, next);
+    std::ranges::generate(b, next);
+    for (std::size_t i = 0; i < s.m; ++i) {
+        benchmark::detail::TrialWindow::check();
+        for (std::size_t j = 0; j < s.n; ++j) {
+            long double sum = 0;
+            for (std::size_t k = 0; k < s.k; ++k)
+                sum += static_cast<long double>(a[i * s.lda + k]) * b[k * s.ldb + j];
+            expected[i * s.n + j] = static_cast<T>(sum);
+        }
+    }
+    if (s.k <= (1ULL << (std::numeric_limits<T>::digits - 6))) return 0;
+    return std::numeric_limits<T>::epsilon() * s.k * std::bit_width(s.k);
+}
+
+// A few nonzero samples give an independent O(n) direct DFT for every
+// output, including arbitrary complex frequencies in the half spectrum.
+template<class T>
+long double fft_reference(const Shape& s, std::span<T> a, std::span<T> expected) {
+    const bool real_input = s.op == AXON_NUMERIC_RFFT;
+    const bool real_output = s.op == AXON_NUMERIC_IRFFT;
+    const bool inverse = real_output || s.op == AXON_NUMERIC_IFFT;
+    const auto n = static_cast<std::size_t>(s.n);
+    const auto inputs = real_output ? n / 2 + 1 : n;
+    const auto outputs = real_input ? n / 2 + 1 : n;
+    const auto scale = inverse ? 1.0L / n : 1.0L;
+    std::ranges::fill(a, T{});
+    // Distinct for all lengths, including n == 1 and n == 2.
+    const std::size_t taps = std::min<std::size_t>(4, inputs);
+    auto index = [=](std::size_t t) { return t * (inputs - 1) / std::max<std::size_t>(1, taps - 1); };
+    for (std::size_t t = 0; t < taps; ++t) {
+        const auto q = index(t);
+        a[real_input ? q : 2 * q] = t % 2 ? T{-0.75} : T{0.5};
+        if (!real_input && !(real_output && (q == 0 || q == n / 2)))
+            a[2 * q + 1] = (t + 1) / T{8};
+    }
+    if (expected.empty()) return 0; // regenerate sparse input outside the timer
+    for (std::size_t j = 0; j < outputs; ++j) {
+        if (!(j % 256)) benchmark::detail::TrialWindow::check();
+        long double re = 0, im = 0;
+        for (std::size_t t = 0; t < taps; ++t) {
+            const auto q = index(t);
+            const auto angle = (inverse ? 2 : -2) * std::numbers::pi_v<long double> * ((j * q) % n) / n;
+            const auto c = std::cos(angle), sn = std::sin(angle);
+            const auto x = a[real_input ? q : 2 * q], y = real_input ? T{} : a[2 * q + 1];
+            const auto mult = real_output && q && q != n / 2 ? 2 : 1;
+            re += mult * (x * c - y * sn);
+            im += x * sn + y * c;
+        }
+        expected[real_output ? j : 2 * j] = static_cast<T>(re * scale);
+        if (!real_output) expected[2 * j + 1] = static_cast<T>(im * scale);
+    }
+    return std::numeric_limits<T>::epsilon() * 32 * std::bit_width(n) * scale;
+}
+
+template<class T>
+std::uint64_t digest(std::span<T> values) {
+    if (values.empty()) return 0;
+    return cache::checksum({reinterpret_cast<const char*>(values.data()), values.size() * sizeof(T)});
+}
+
+enum class Failure { incorrect, execution, input_changed };
+
+template<class T>
+bool measure(const Shape& s, const RuntimeOptions& options, const Candidates& candidates, NumericCalibration& result,
+             NumericAlignment alignment) {
+    const WorkspaceLayout layout(s, alignment);
+    NumericStorage scratch(layout.scratch_bytes, options.managed_budget);
+    auto* data = static_cast<T*>(scratch.data());
+    std::span<T> a(data + layout.a_offset, layout.a), b(data + layout.b_offset, layout.b);
+    std::span<T> out(data + layout.out_offset, layout.out), expected(out.data() + layout.out, layout.out);
+    const auto profile = options.profile;
+    result.peak_bytes = layout.bytes;
+    const bool matrix = s.op == AXON_NUMERIC_MATMUL;
+    auto initialize = [&] {
+        return matrix ? matrix_reference(s, a, b, expected) : fft_reference(s, s.inplace ? out : a, expected);
+    };
+    const auto tolerance = initialize();
+    const auto a_hash = digest(a), b_hash = digest(b);
+    const auto batch = s.inplace ? 1 : std::clamp<std::size_t>(
+        32768 / s.n / (matrix ? s.m : 1) / (matrix ? s.k : std::bit_width(s.n)), 1, 256);
+    auto sample = [&](const NumericCandidate& candidate, bool validate, std::size_t count) {
+        if (s.inplace) fft_reference(s, out, std::span<T>{});
+        else std::ranges::fill(out, std::numeric_limits<T>::quiet_NaN());
+        const T* input = s.inplace ? out.data() : a.data();
+        const T* rhs = matrix ? b.data() : nullptr;
+        const auto start = Clock::now();
+        for (std::size_t i = 0; i < count; ++i)
+            if (candidate.run(candidate.context, validate, input, rhs, out.data()) != AXON_OK)
+                throw Failure::execution;
+        const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start);
+        for (std::size_t i = 0; i < out.size(); ++i)
+            if (!std::isfinite(out[i]) || std::abs(expected[i] - out[i]) > tolerance)
+                throw Failure::incorrect;
+        return ns.count();
+    };
+    auto check_input = [&] {
+        if (a_hash != digest(a) || b_hash != digest(b)) throw Failure::input_changed;
+    };
+    // Do not fall back to an AXON implementation that failed the independent check.
+    auto reference = [&](bool validate, std::size_t count, bool initial = false) {
+        try {
+            const auto ns = sample(candidates[base], validate, count);
+            if (initial) check_input();
+            return ns;
+        } catch (Failure) {
+            throw NumericError(AXON_INTERNAL, "AXON numeric reference check failed");
+        }
+    };
+    reference(true, 1, true);
+    bool complete = true;
+    for (unsigned i : challengers) {
+        if (!candidates[i].run) continue;
+        auto compare = [&](bool validate) {
+            auto measured = benchmark::detail::compare(batch, [&](bool tuned, unsigned) {
+                return tuned ? sample(candidates[i], validate, batch) : reference(validate, batch);
+            });
+            check_input();
+            return measured;
+        };
+        try {
+            sample(candidates[i], true, 1);
+            check_input();
+            result.compute[i] = compare(false);
+            if (faster(result.compute[i], profile)) result.dispatch[i] = compare(true);
+        } catch (Failure failure) {
+            complete = false;
+            result.reasons[i] = failure == Failure::incorrect ? "incorrect_result" :
+                failure == Failure::input_changed ? "input_changed" : "execution_failed";
+            // Isolate the next candidate from a misbehaving library.
+            if (a_hash != digest(a) || b_hash != digest(b)) initialize();
+        }
+    }
+    return complete;
+}
+}  // namespace
+
+bool same_numeric_hardware(const hardware::Profile& a, const hardware::Profile& b) noexcept {
+    return a.cpus == b.cpus && a.cpu_quota == b.cpu_quota && a.memory_limit == b.memory_limit &&
+           a.model == b.model && a.physical_memory == b.physical_memory &&
+           a.line_bytes == b.line_bytes && a.l1d_bytes == b.l1d_bytes && a.l2_bytes == b.l2_bytes &&
+           a.l3_bytes == b.l3_bytes && a.avx2 == b.avx2 && a.fma == b.fma && a.bmi1 == b.bmi1 &&
+           a.bmi2 == b.bmi2 && a.avx512f == b.avx512f && a.neon == b.neon && a.sve == b.sve &&
+           a.sve2 == b.sve2;
+}
+
+std::size_t numeric_calibration_bytes(const Shape& s, NumericAlignment alignment) noexcept {
+    return WorkspaceLayout(s, alignment).bytes;
+}
+
+bool fits_numeric_budget(const RuntimeOptions& o, const RuntimePlan& p, const Shape& s, NumericAlignment alignment) noexcept {
+    const auto bytes = numeric_calibration_bytes(s, alignment);
+    const auto& h = p.hardware;
+    return bytes != SIZE_MAX && bytes <= o.calibration_budget_bytes &&
+        (!h.physical_memory || bytes <= h.physical_memory) &&
+        (!h.memory_limit || bytes <= *h.memory_limit);
+}
+
+namespace {
+std::string hint_key(const RuntimeOptions& o, const RuntimePlan& p, const Shape& s,
+                     const NumericCandidate& own, NumericAlignment alignment) {
+    Candidates candidates{};
+    candidates[base] = own;
+    return "AXON-provider-index/2 " + cache_key(o, p, s, candidates, alignment);
+}
+
+std::string encode_hint(const std::string& key, unsigned mask, const std::string& full) {
+    const auto body = key + std::to_string(mask) + "\n" + full;
+    return body + std::to_string(cache::checksum(body)) + "\n";
+}
+}
+
+unsigned cached_providers(const RuntimeOptions& o, const RuntimePlan& p, const Shape& s,
+                          const NumericCandidate& own, NumericAlignment alignment) {
+    if (o.cache_directory.empty()) return 0;
+    const auto key = hint_key(o, p, s, own, alignment);
+    const auto record = cache::load(o, key, key.size() + 256);
+    if (record.size() <= key.size() + 3 || record.back() != '\n') return 0;
+    const auto end = record.rfind('\n', record.size() - 2);
+    if (end == std::string::npos || end < key.size() + 2) return 0;
+    const auto full = record.substr(key.size() + 2, end - key.size() - 1);
+    for (unsigned mask : {1u, 2u, 3u}) {
+        if (record != encode_hint(key, mask, full)) continue;
+        Candidates candidates{};
+        if (mask & 1) candidates[2] = own;
+        if (mask & 2) candidates[3] = own;
+        NumericCalibration trial;
+        if (restore(full, o, candidates, trial)) return mask;
+    }
+    return 0;
+}
+
+void remember_providers(const RuntimeOptions& o, const RuntimePlan& p, const Shape& s,
+                        const Candidates& candidates, NumericAlignment alignment) {
+    const auto key = hint_key(o, p, s, candidates[base], alignment);
+    const unsigned mask = (candidates[2].run ? 1u : 0u) | (candidates[3].run ? 2u : 0u);
+    cache::save(o, key, encode_hint(key, mask, cache_key(o, p, s, candidates, alignment)));
+}
+
+NumericCalibration calibrate_numeric(const RuntimeOptions& o, const RuntimePlan& p, const Shape& s,
+                                     const Candidates& candidates, NumericAlignment alignment) {
+    NumericCalibration result;
+    if (!fits_numeric_budget(o, p, s, alignment) || !candidates[base].run) {
+        for (unsigned i : challengers)
+            if (candidates[i].run) result.reasons[i] = "calibration_budget";
+        return result;
+    }
+    const auto key = cache_key(o, p, s, candidates, alignment);
+    if (key.empty() || o.retune || !restore(key, o, candidates, result)) {
+        if (o.cache_only || (o.expected_calls && o.expected_calls < 20)) {
+            result.skipped = o.cache_only ? "cache_miss" : "short_lifetime";
+            return result;
+        }
+        benchmark::detail::TrialWindow window(o.prepare_budget_us);
+        bool complete;
+        try {
+            window.check();
+            complete = s.precision == 32 ? measure<float>(s, o, candidates, result, alignment) :
+                                           measure<double>(s, o, candidates, result, alignment);
+            window.check();
+        } catch (benchmark::detail::Timeout) {
+            result = {};
+            result.skipped = "time_budget";
+            return result;
+        }
+        if (!key.empty() && complete) {
+            if (!p.hardware.cpus.empty() && !same_numeric_hardware(p.hardware, hardware::detect())) {
+                result.skipped = "hardware_changed";
+                result.cache = CacheStatus::unavailable;
+                return result;
+            }
+            result.cache = cache::save(o, key, encode(key, result, candidates)) ?
+                           CacheStatus::written : CacheStatus::unavailable;
+        }
+    }
+    select(result, candidates, o);
+    return result;
+}
+}  // namespace axon::detail

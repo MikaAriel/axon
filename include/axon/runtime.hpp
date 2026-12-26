@@ -1,0 +1,152 @@
+#pragma once
+
+#include "benchmark.hpp"
+#include "hardware.hpp"
+#include "memory/pool.hpp"
+#include "memory/budget.hpp"
+#include "runtime.h"
+#include "numeric.hpp"
+#include "net/config.hpp"
+
+#include <array>
+#include <memory>
+#include <span>
+#include <vector>
+#include <filesystem>
+#include <expected>
+#include <optional>
+
+namespace axon {
+
+enum class Optimization { automatic, manual };
+enum class Profile { balanced, embedded, latency, throughput };
+enum class Workload { frames, thread };
+enum class PoolPolicy { automatic, required };
+enum class Parallel { automatic, serial, tbb };
+enum class CacheStatus { disabled, hit, written, unavailable };
+
+struct RuntimeOptions {
+    Optimization optimization = Optimization::automatic;
+    std::size_t memory_budget = 0;  // opt in to pooling, payload bytes per runtime or Peer
+    Profile profile = Profile::balanced;
+    std::size_t columns = 256;  // representative contiguous i64 row
+    std::size_t frame_bytes = 1024;  // representative size and maximum pooled request
+    std::size_t simultaneous = 1;
+    Workload workload = Workload::frames;
+    bool tune_affinity = false;  // thread only, never pins the calling thread
+    bool local_frame_pool = false;  // only the creating thread will prepare frames
+    bool tune_requests = false;  // opt in to a bounded outstanding future count
+    std::filesystem::path cache_directory{};  // existing private directory, empty disables I/O
+    bool retune = false;
+    PoolPolicy pool_policy = PoolPolicy::automatic;
+    std::size_t calibration_budget_bytes = 4 * 1024 * 1024;
+    Parallel backend = Parallel::automatic;
+    std::size_t max_threads = 0;  // 0 follows hardware limits
+    std::vector<NumericOptions> numeric{}; // prepared at initialize()
+    std::vector<axon_shape_v1> shapes{}; // at most 8. Empty uses standard presets.
+    std::shared_ptr<memory::MemoryBudget> managed_budget{};
+    std::uint64_t expected_calls{}, prepare_budget_us{}; // 0 means unspecified
+    bool cache_only{}, tune_kernels{};
+    std::size_t mixed_fft_points{}; // optional thread affinity calibration
+    // Skip i64 benchmarks and oneTBB setup. Integer calls remain usable serially.
+    bool numeric_only{};
+};
+
+using MathShape = axon_shape_v1;
+using MathJob = axon_math_job_v1;
+struct BatchResult {
+    std::int32_t status;
+    unsigned threads; // requested partitions for this invocation, 0 if rejected
+};
+inline constexpr std::array<unsigned, 5> positive_percent{0, 5, 50, 85, 100};
+inline constexpr std::size_t max_shapes = 8;
+
+struct ShapePlan {
+    MathShape shape{};
+    math::Kernel kernel{}, candidate{};
+    std::size_t workspace_bytes{};
+    bool skipped{}; // calibration payload exceeds its budget
+    unsigned threads = 1;
+    std::array<benchmark::Samples, positive_percent.size()> distributions{};
+    std::array<benchmark::Samples, 2> parallel{}; // serial vs 2 and 4
+    std::array<benchmark::Samples, 2> dispatch{}; // confirm full-call latency
+};
+
+struct RuntimePlan {
+    hardware::Profile hardware;
+    math::Kernel kernel = math::Kernel::baseline;
+    math::Kernel candidate = math::Kernel::baseline;
+    std::optional<memory::SizeClass> pool;
+    std::optional<int> peer_cpu;
+    std::size_t request_slots{};
+    // pairs == 0 means the comparison was not run.
+    benchmark::Samples math_samples, frame_samples, request_samples, affinity_samples;
+    CacheStatus cache = CacheStatus::disabled;
+    // Planned frame and request storage. For actual reservations see budget_stats().
+    std::size_t calibration_peak_bytes{}, reserved_payload_bytes{};
+    bool math_skipped{}, frame_skipped{}, request_skipped{}, affinity_skipped{};
+    std::array<ShapePlan, max_shapes> shapes{};
+    std::size_t shape_count{};
+    std::size_t thread_limit = 1;
+    std::string tbb_version;
+    std::vector<NumericPlan> numeric;
+    bool calibration_incomplete{};
+    std::optional<int> compute_cpu;
+};
+
+namespace detail { class Executor; }
+
+namespace tuner {
+// Pure decision rule. The current implementation wins ambiguous comparisons.
+[[nodiscard]] bool faster(const benchmark::Samples&, Profile) noexcept;
+}  // namespace tuner
+
+// Initialize before sharing. Decisions and storage are private to this instance.
+// No process globals, background measurements or changes to the calling mask.
+class Runtime {
+    RuntimeOptions options_;
+    std::optional<RuntimePlan> plan_;
+    std::optional<memory::Pool> pool_;
+    std::shared_ptr<detail::Executor> executor_;
+    std::shared_ptr<detail::NumericFiles> numeric_files_;
+public:
+    explicit Runtime(RuntimeOptions options = {});
+    const RuntimePlan& initialize();
+    [[nodiscard]] const RuntimePlan& plan() const;
+    [[nodiscard]] NumericPlan prepare_numeric(NumericOptions) const;
+    [[nodiscard]] NumericPlan prepare_numeric(NumericOptions, NumericAlignment) const;
+    // Inspect the array layout and alignment without retaining pointers or
+    // reading user data. All calibration uses independent synthetic buffers.
+    template<math::Real T>
+    [[nodiscard]] NumericPlan prepare_matmul(math::MatrixView<T> a, math::MatrixView<T> b,
+                                           std::type_identity_t<std::span<T>> out) const;
+    template<math::Real T>
+    [[nodiscard]] NumericPlan prepare_gemv(math::MatrixView<T> a, std::type_identity_t<std::span<const T>> x,
+                                         std::type_identity_t<std::span<T>> y) const {
+        return prepare_matmul(a, math::MatrixView<T>{x, x.size(), 1}, y);
+    }
+    [[nodiscard]] ShapePlan selection(const MathShape&) const;
+    // Independent matrices only. All views and cross-job aliases are checked
+    // before execution. Keep every buffer and descriptor alive until return.
+    [[nodiscard]] std::int32_t fill_forward_batch(std::span<const MathJob>) const;
+    [[nodiscard]] BatchResult run_batch(std::span<const MathJob>) const;
+    // Recheck cgroup/affinity after a limits change. A stale executor stays
+    // serial until a new runtime is initialized.
+    [[nodiscard]] bool refresh_limits() const;
+    [[nodiscard]] std::int32_t fill_forward(const axon_i64_view_v1*, const std::int64_t* seed,
+        std::uint64_t seed_count, std::int64_t* output, std::uint64_t output_count) const;
+    // Local frame workload. The selected fixed pool never overflows to the heap.
+    [[nodiscard]] std::expected<bulk::Frame, status> try_frame(
+        std::size_t bytes, const bulk::Producer& fill) const;
+    [[nodiscard]] std::optional<memory::PoolStats> pool_stats() const;
+    [[nodiscard]] auto managed_budget() const noexcept { return options_.managed_budget; }
+    [[nodiscard]] std::optional<memory::BudgetStats> budget_stats() const {
+        if (!options_.managed_budget) return {};
+        return options_.managed_budget->stats();
+    }
+    // Thread workload only. Preserve explicit user settings. Reject a mismatch.
+    void apply(bulk::Config&) const;
+    [[nodiscard]] bulk::Config thread_config(std::string target) const;
+};
+
+}  // namespace axon

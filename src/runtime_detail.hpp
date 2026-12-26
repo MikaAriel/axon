@@ -1,0 +1,31 @@
+#pragma once
+
+#include <axon/runtime.hpp>
+
+#include <iosfwd>
+#include <string_view>
+
+namespace axon::detail {
+namespace cache {
+// Only store measurements. Verify the identity, sample invariants and
+// canonical encoding before allowing a cached sample to reach the tuner.
+std::uint64_t checksum(std::string_view);
+std::string identity(const RuntimeOptions&, const RuntimePlan&);
+std::string load(const RuntimeOptions&, std::string_view key, std::size_t capacity);
+bool save(const RuntimeOptions&, std::string_view key, std::string_view text);
+void write_sample(std::ostream&, const benchmark::Samples&);
+bool parse(std::istream&, benchmark::Samples&, bool expected);
+}  // namespace cache
+
+bool load_samples(const RuntimeOptions&, RuntimePlan&);
+bool save_samples(const RuntimeOptions&, const RuntimePlan&);
+std::shared_ptr<Executor> prepare_shapes(const RuntimeOptions&, RuntimePlan&);
+void configure_shapes(const RuntimeOptions&, RuntimePlan&);
+void tune_shapes(const RuntimeOptions&, RuntimePlan&, Executor*, bool cached);
+math::Kernel select_kernel(const RuntimePlan&, const axon_i64_view_v1&, bool seeded) noexcept;
+
+#ifdef AXON_RUNTIME_PEER
+enum class PeerTrial { frames, requests, affinity };
+benchmark::Samples measure_peer(const RuntimeOptions&, const RuntimePlan&, PeerTrial);
+#endif
+}  // namespace axon::detail

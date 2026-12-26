@@ -33,6 +33,9 @@ class channel {
     std::condition_variable_any ready_;
 
 public:
+    // Bytes of fixed queue storage per element, excluding its referenced data.
+    static constexpr std::size_t slot_bytes = sizeof(slot);
+
     channel(std::size_t capacity, std::size_t byte_budget)
         : slots_(capacity), budget_(byte_budget) {
         if (!capacity) throw std::invalid_argument("empty channel capacity");

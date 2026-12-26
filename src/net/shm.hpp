@@ -13,7 +13,7 @@ namespace axon::bulk::detail {
 // Borrows the descriptor only during construction. The last view unmaps it.
 class Mapping {
 public:
-    explicit Mapping(int sealed_fd);
+    explicit Mapping(int sealed_fd, std::size_t expected_bytes = 0);
     ~Mapping();
     Mapping(const Mapping&) = delete;
     Mapping& operator=(const Mapping&) = delete;
@@ -32,6 +32,11 @@ using ShmHandler = std::function<bool(std::string_view token, SharedView)>;
 class ShmListener {
 public:
     ShmListener(const std::string& path, ShmHandler handler);
+    // A ticketed server first verifies the slot under its reservation lock,
+    // then constructs Mapping(fd, slot.size) before this callback returns.
+    struct Ticketed {};
+    using DescriptorHandler = std::function<bool(std::string_view token, int borrowed_fd)>;
+    ShmListener(const std::string& path, Ticketed, DescriptorHandler handler);
     ~ShmListener();
 
 private:

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "features.hpp"
+
 #include <functional>
 #include <memory>
 #include <optional>
@@ -11,6 +13,7 @@ struct Service {
     std::string interface;
     std::string service = "_axon-bulk._tcp.local.";
 };
+#ifdef AXON_HAS_BULK
 void validate_service(const Service&);
 
 // Only address candidates are supplied by discovery. A consumer must still
@@ -36,4 +39,5 @@ private:
     struct State;
     std::unique_ptr<State> state_;
 };
+#endif
 }  // namespace axon::discovery

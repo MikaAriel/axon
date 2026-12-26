@@ -1,5 +1,6 @@
 #pragma once
 
+#include "constraints.hpp"
 #include "rdma.hpp"
 #include "shm.hpp"
 #include "bulk.grpc.pb.h"
@@ -19,8 +20,6 @@
 namespace axon::bulk::detail {
 constexpr int wire_overhead = 4096;
 constexpr std::size_t ticket_size = 32;
-constexpr std::size_t max_pending = 32;
-constexpr std::size_t pending_bytes = 64U * 1024 * 1024;
 
 inline std::string address(const Config& config, const Credentials& tls, bool listen) {
     if (config.transport == Transport::grpc) {

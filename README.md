@@ -2,7 +2,11 @@
 
 Linux C++23에서 한 프로세스의 작업 스레드, 같은 VM의 별도 프로세스, 다른 VM의 서비스에 같은 [Peer API](include/axon/net/peer.hpp)로 바이트 배열을 보낸다. 시제품은 전용 [Bulk v1 프로토콜](proto/bulk.proto)을 사용한다.
 
+Linux 보드용 [빌드·설치와 메모리 예산](docs/embedded-runtime.ko.md), [수치 커널과 ISA 진단](docs/numeric-kernels.ko.md), [직접 출력·로컬 작업자·실험용 SHM](docs/local-pipeline.ko.md)을 지원한다. 기존 C v1과 함께 런타임 옵션·통계·버퍼 대여용 v2를 제공한다.
+
 ## 애플리케이션에서 사용하기
+
+[버퍼를 재사용하는 GEMV 및 로컬 작업자 예제](docs/local-pipeline.ko.md)에서 `thread_config`, `prepare_gemv`, `GraphPlan`, `SlotHub`의 용도와 예산을 확인할 수 있다.
 
 여러 모듈을 함께 쓰는 서비스는 [통합 헤더](include/axon/axon.hpp) 하나를 포함한다. [실행 예제](tests/public_api_test.cpp)는 수학 연산의 결과를 채널에 넣고 작업 스레드로 전달한다.
 
@@ -23,9 +27,16 @@ target_link_libraries(my_service PRIVATE axon::axon)
 |---|---|---|
 | [`<axon/core.hpp>`](include/axon/core.hpp) | `axon::core` | 기한과 취소를 담는 `context`, 오류와 `result<T>` |
 | [`<axon/task.hpp>`](include/axon/task.hpp) | `axon::task` | 메시지 채널과 CPU를 지정할 수 있는 작업 스레드 |
-| [`<axon/memory.hpp>`](include/axon/memory.hpp) | `axon::memory` | `bulk::Frame`과 읽기 전용 `bulk::Bytes` |
+| [`<axon/memory.hpp>`](include/axon/memory.hpp) | `axon::memory` | `memory::Pool`, `memory::Arena`, `bulk::Frame`과 읽기 전용 `bulk::Bytes` |
 | [`<axon/memory.h>`](include/axon/memory.h) | `axon::memory_c` | C와 Python에서 봉인된 Linux memfd 생성 |
-| [`<axon/math.hpp>`](include/axon/math.hpp) | `axon::math` | 정수 배열 전방 채움. C에서는 `<axon/math.h>` 사용 |
+| [`<axon/math.hpp>`](include/axon/math.hpp) | `axon::math` | 정수 전방 채움, [실수 행렬곱과 복소수·실수 FFT 및 역변환](benchmarks/numeric.ko.md). C에서는 `<axon/math.h>` 사용 |
+| [`<axon/numeric.hpp>`](include/axon/numeric.hpp) | `axon::runtime` | [OpenBLAS·oneMKL·자체 구현 선택과 실행 계획](benchmarks/providers.ko.md). C에서는 `<axon/numeric.h>` 사용 |
+| [`<axon/counters.hpp>`](include/axon/counters.hpp) | `axon::hardware` | Linux CPU 성능 카운터 6종과 실행 시간 측정 |
+| [`<axon/hardware.hpp>`](include/axon/hardware.hpp) | `axon::hardware` | 허용 CPU, 명령어, 캐시와 cgroup v2 상한 조회 |
+| [`<axon/runtime.hpp>`](include/axon/runtime.hpp) | `axon::runtime` | 실행 환경에 맞춘 수학 연산·메모리 풀·스레드 설정과 [벤치마크](include/axon/benchmark.hpp) |
+| `<axon/task/graph.hpp>` | `axon::runtime` | 고정 연산 순서와 풀의 중간 버퍼 재사용 |
+| `<axon/net/local.hpp>` | `axon::local` | gRPC 없이 프로세스 내부 작업자 사용 |
+| `<axon/net/slot_hub.hpp>` | `axon::shm_slots` | 신뢰하는 로컬 연결에 구독자별 전달과 ACK 처리 |
 | [`<axon/net.hpp>`](include/axon/net.hpp) | `axon::net` | 경로 선택, YAML 설정, 서비스 탐색, `bulk::Peer`와 `bulk::Server` |
 
 `-DAXON_WITH_BULK=OFF`로 구성하면 `axon::axon`과 통합 헤더에서 네트워크가 빠진다. 나머지 모듈은 gRPC 없이 사용할 수 있다. 기존 `axon::bulk` 타깃과 `<axon/bulk.hpp>`, `<axon/channel.hpp>`, `<axon/policy.hpp>`, `<axon/config.hpp>`, `<axon/discovery.hpp>` 경로도 유지한다.
@@ -45,6 +56,133 @@ cmake --build build-board --target axon_memory_bench --parallel 1
 [측정 도구](tests/memory_bench.cpp)에 접두부 64바이트를 포함한 프레임 크기를 KiB로 넘긴다. 매번 새 프로세스에서 크기 하나를 측정한다. 3회 예열 후 30회 동안 봉인 함수의 실행 시간(ns), 호출 중 경미한 페이지 폴트 수, 송신 프로세스의 누적 최대 RSS(KiB)를 CSV로 출력한다. 호출 후 별도 매핑 없이 전체 바이트를 읽어 대조한다. 파일 자체와 수신자의 메모리는 이 RSS만으로 알 수 없다.
 
 공유 라이브러리 두 개만 필요하면 빌드 명령에 `--target axon_memory_c axon_math`를 추가한다. 채널은 임의의 양수 용량을 지원하며 마지막 슬롯 다음에 인덱스를 0으로 되돌린다. 대기 중인 메시지의 바이트 예산은 슬롯 수와 따로 지정한다.
+
+## 실행 환경에 맞춰 자동 설정하기
+
+기본 설정에서 빌드와 실행 모두 oneTBB를 자동으로 확인한다. 병렬 비교는 독립 행렬을 한꺼번에 전달하는 `Runtime::fill_forward_batch`에 적용된다. 단건 호출과 통신 큐는 기존 순서를 유지한다. [입력별 보정, 고정 풀, 배치 API와 C 브리지](benchmarks/dispatch.ko.md)에 실행 예제와 예산 범위를 정리했다.
+
+[axon_profile](tools/profile.cpp)은 위의 경량 빌드에 포함된다. 첫 명령은 환경만 조회한다. 다음 두 명령은 같은 조건에서 각각 최초 측정과 저장값 재사용을 확인한다.
+
+```bash
+./build-board/axon_profile --inspect
+cache_dir=$(mktemp -d)
+for i in 1 2; do
+    ./build-board/axon_profile --profile embedded --columns 256 \
+        --frame-bytes 1024 --simultaneous 8 --memory-budget 8192 --cache-dir "$cache_dir"
+done
+```
+
+애플리케이션에서는 초기화한 `Runtime`을 통해 선택한 구현을 사용한다. 기존 C 함수와 별도로 생성한 Peer의 설정은 그대로 유지된다. [프로필 선택 조건과 실측 결과](benchmarks/runtime.ko.md)에 CPU 제한, 메모리 예산, 캐시 무효화와 ARM 검사 범위를 정리했다.
+
+```cpp
+#include <axon/axon.hpp>
+#include <cstddef>
+
+int main() {
+    axon::Runtime runtime({
+        .memory_budget = 8192,
+        .profile = axon::Profile::embedded,
+        .columns = 256,
+        .frame_bytes = 1024,
+        .simultaneous = 8
+    });
+    const auto& plan = runtime.initialize();
+    auto frame = runtime.try_frame(1024, [](auto out) { out.front() = std::byte{42}; });
+    return frame && axon::math::supported(plan.kernel) ? 0 : 1;
+}
+```
+
+Bulk 빌드에서는 [별도 런타임 YAML](runtime.example.yaml)도 지원한다. 스레드 통신을 쓰면 아래처럼 `apply`를 Peer 생성 전에 호출한다. 수동 `peer_cpu`, `request_slots` 또는 `frame_pool`이 있으면 수동 설정을 유지한다. `thread` 전용이며 네트워크나 공유 메모리 전환 기준은 바꾸지 않는다.
+
+```cpp
+#include <axon/axon.hpp>
+
+int main() {
+    auto options = axon::load_runtime_options("runtime.example.yaml");
+    options.workload = axon::Workload::thread;
+    options.tune_affinity = true;
+    axon::Runtime runtime(options);
+    runtime.initialize();
+    axon::bulk::Config config;
+    config.target = "worker";
+    config.max_bytes = config.inline_bytes = options.frame_bytes;
+    runtime.apply(config);
+    axon::bulk::Peer peer(config, [](axon::context, axon::bulk::Bytes b) { return b.size(); });
+}
+```
+
+## 버퍼와 객체를 미리 확보하기
+
+[`memory::Pool`](include/axon/memory/pool.hpp)은 크기별로 정한 개수만큼 시작할 때 메모리를 확보하고 페이지에 0을 쓴다. 아래 예제는 8 KiB로 시작해 최대 136 KiB까지 본문을 확보한다. 블록 시작 주소는 64바이트 정렬이며, 관리 정보는 본문과 별도로 저장한다. C++ `Frame`과 `Config`의 레이아웃이 바뀌었으므로 사용하는 C++ 프로그램도 함께 다시 빌드한다.
+
+```cpp
+#include <axon/memory.hpp>
+#include <cstdint>
+#include <utility>
+#include <vector>
+
+int main() {
+    axon::memory::Pool pool{
+        {1024, 8, 8},   // 1 KiB 블록 8개 고정
+        {65536, 0, 2}   // 필요할 때 하나씩 최대 2개
+    };
+    auto made = pool.try_frame(480, [](auto dst) { dst.front() = std::byte{42}; });
+    auto item = pool.try_make<std::uint64_t>(7);
+    if (auto scratch = pool.try_acquire(4096)) {
+        axon::memory::Arena arena(std::move(*scratch));
+        std::pmr::vector<int> indices(arena.resource());
+        indices.resize(100);
+    }
+    return made && item ? 0 : 1;
+}
+```
+
+- 각 항목은 `{bytes, initial, limit}` 순서다. 크기는 오름차순인 64의 양의 배수다. `0 ≤ initial ≤ limit`이고 `limit`은 양수다. 해당 크기가 모두 사용 중이면 `status::busy`를 반환한다. 더 큰 블록을 빌리거나 설정 밖에서 추가 할당하지 않는다. 잘못된 크기는 `invalid`, 확장 중 메모리 확보 실패는 `internal`이다.
+- `try_acquire`는 가장 작은 적합한 등급에서 최근 반납된 블록을 먼저 빌린다. `Buffer::bytes()`로 요청한 길이만큼 0으로 초기화된 뷰를 얻는다. `std::move(buffer).freeze()`로 복사 없이 읽기 전용 `Frame`으로 전환하면 기존 쓰기 뷰는 폐기한다. 마지막 프레임이 사라져야 재사용할 수 있다. `try_frame` 콜백은 잠금 밖에서 실행되고 예외가 발생하면 블록이 반납된다.
+- `try_make<T>`는 객체를 블록 안에 생성하고 마지막 단독 소유자가 사라질 때 소멸자를 실행한다. 정렬 요구량이 64바이트 이하이고 소멸자가 예외를 던지지 않는 타입을 쓴다. 객체 내부의 추가 할당은 별도로 관리한다.
+- [`Arena`](include/axon/memory/arena.hpp)는 빌린 범위에서 요청 단위로 임시 메모리를 나눠 준다. 범위를 넘으면 `std::bad_alloc`이 발생한다. 컨테이너와 뷰의 사용을 모두 끝낸 뒤 `reset()`으로 공간을 재사용할 수 있다. 이 호출은 내용을 지우거나 객체를 소멸시키지 않는다. 아레나가 소멸할 때 블록을 반납한다.
+- 풀을 복사하면 같은 용량을 공유한다. 작업 스레드마다 독립된 `thread_local` 풀을 두면 최대 용량도 스레드 수만큼 늘어난다. 기본 공유 풀에서는 마지막 참조를 놓을 때 원래 풀에 직접 반납한다. 풀 핸들이나 생성 스레드가 먼저 사라져도 대여 중인 데이터는 유지된다.
+- `pool.stats()`의 `limit_bytes`, `reserved_bytes`, `in_use_bytes`, `peak_bytes`는 블록의 전체 본문 용량을 센다. `in_use_blocks`는 사용 중인 블록 수다. `hits`는 기존 빈 블록을 얻은 횟수, `growths`는 확장 횟수, `misses`는 고갈·확장 실패 횟수다. 이 통계에는 관리 정보, 시스템 할당기의 여유 공간과 통신 라이브러리의 할당이 포함되지 않는다.
+
+### Peer에서 사용하기
+
+[`bulk.example.yaml`](bulk.example.yaml)의 `worker` 항목에 다음 설정을 추가하거나 C++에서 `config.frame_pool = {{1024, 8, 8}, {65536, 0, 2}};`로 지정한다.
+
+```yaml
+frame_pool:
+  - {bytes: 1024, initial: 8, limit: 8}
+  - {bytes: 65536, initial: 0, limit: 2}
+```
+
+설정은 `Peer`별로 독립적이다. 생략하면 기존 할당 방식을 유지한다. `Server`에는 지정할 수 없다. `peer.try_prepare(size, fill)`로 고갈을 확인하고 `peer.frame_pool_stats()`로 사용량을 조회한다. 기존 `prepare`는 요청이 잘못되면 `std::invalid_argument`, 풀이 고갈되거나 확장에 실패하면 `std::bad_alloc`을 던진다. 활성화한 풀은 준비 단계에서 일반 프레임만 담당한다. 별도로 생성해 넘긴 프레임, 봉인된 memfd, `ask`의 응답 저장소와 gRPC 내부 메모리는 이 상한 밖이다.
+
+[실측 결과와 재현 명령](benchmarks/pool.ko.md)에는 프레임 생성·복사와 실제 스레드 간 왕복을 구분했다.
+
+### 스레드별 풀과 요청 저장소
+
+여러 송신 스레드가 Peer 하나를 공유한다면 각 송신 스레드에 다음과 같은 전용 풀을 둘 수 있다. `try_frame`이 성공하면 `std::move(*frame)`을 `Peer::ask`나 `send`로 넘긴다. 프레임을 직접 만들 때는 해당 전송 방식이 일반 프레임을 허용하는지 확인한다.
+
+```cpp
+thread_local auto pool = axon::memory::Pool::local({{1024, 8, 8}});
+auto frame = pool.try_frame(512, [](auto out) { out.front() = std::byte{42}; });
+```
+
+`Pool::local`은 생성 스레드에서만 대여한다. 마지막 참조를 놓는 스레드는 블록을 원래 풀의 목록에 원자적으로 등록한다. 다음 대여나 `stats()`가 한 번에 수거한다. `remote_returns`는 다른 스레드에서 반납한 블록 수, `return_batches`는 그 블록을 포함한 수거 횟수다. [반납 측정](benchmarks/local-pool.ko.md)에 경합과 수명 검사가 있다.
+
+단일 송신자가 Peer를 생성하고 `prepare`를 호출한다면 `worker` 연결에 아래처럼 설정한다. 기본값은 공유 모드, 큐 32칸, 요청 풀 비활성화다. 적용 시 C++ 프로그램을 함께 재빌드한다.
+
+```yaml
+queue_slots: 8
+request_slots: 9
+local_frame_pool: true
+frame_pool:
+  - {bytes: 1024, initial: 8, limit: 8}
+```
+
+- `queue_slots`는 생성 시 확보할 FIFO 칸 수로 1~32다. 큐의 기존 64 MiB 본문 상한도 유지한다. `local_frame_pool`을 켜면 Peer를 만든 스레드 외의 일반 프레임 대여 요청은 `status::invalid`로 거절한다.
+- `request_slots`는 0~65,536이다. 0이면 기존 할당기를 사용한다. 양수이면 칸당 256 B에 `std::promise`와 결과의 공유 상태를 담으며 `peer.request_pool_stats()`로 사용량을 확인한다. 이 예에서 프레임과 요청 풀의 예약 본문 합계는 10,496 B다. 큐와 풀 관리 정보는 별도다.
+- `future`와 `shared_future`는 마지막 참조까지 칸을 보유한다. 응답을 받은 직후 작업 스레드도 잠시 참조를 보유할 수 있어 동시 요청 수보다 한 칸 더 두는 편이 좋다. 응답 대기 객체를 장기 보관할 때는 그 수만큼 추가 여유가 필요하다. `send`는 요청 칸을 쓰지 않는다. 큐나 요청 풀 고갈 시 `ask`는 `busy`와 `not_sent`를 반환하고 입력 프레임을 보존한다. 표준 라이브러리의 공유 상태가 한 칸에 들어가지 않으면 `internal`을 반환한다.
+- [자동 설정](benchmarks/runtime.ko.md)에서는 `local_frame_pool`과 `tune_requests`로 각각 전용 프레임 풀 비교와 요청 풀 비교를 켠다. [요청별 할당 검사 및 왕복 시간](benchmarks/requests.ko.md), [CPU 카운터와 캐시 모형](benchmarks/counters.ko.md), [ARM NEON 실행 추적](benchmarks/neon.ko.md)을 참고한다.
 
 ## 작업 스레드의 CPU 지정
 
@@ -81,7 +219,7 @@ ctest --test-dir build-memory -R '^memory(_io)?$' --output-on-failure
 
 [AXON Math](include/axon/math.h)는 열마다 마지막 양수를 이어 채운다. 최초 양수 이전에는 양수인 기준값을 사용하고 없으면 0을 쓴다. 기준 벡터는 출력 행에 포함되지 않는다. 전송 계층 없이 빌드할 수 있다.
 
-열 간격이 8바이트이면 행마다 연속된 열을 묶어 처리하도록 컴파일러가 최적화한다. GCC·Clang의 x86-64 빌드는 실행 시 CPU가 지원하면 AVX2 함수를 사용한다. ARM과 기본 x86-64 경로는 대상 CPU에 맞춰 같은 C++ 루프를 컴파일한다. 전체 라이브러리에 `-mavx2`를 지정할 필요가 없다. 다른 열 간격은 별도 복사 없이 원래 간격대로 읽는다.
+열 간격이 8바이트이면 행마다 연속된 열을 묶어 처리하도록 컴파일러가 최적화한다. GCC·Clang의 x86-64 빌드는 실행 시 CPU가 지원하면 AVX2 함수를 사용한다. ARM과 기본 x86-64 경로는 대상 CPU에 맞춰 같은 C++ 루프를 컴파일한다. 전체 라이브러리에 `-mavx2`를 지정할 필요가 없다. 다른 열 간격은 별도 복사 없이 원래 간격대로 읽는다. [C++ 커널 API](include/axon/math/kernel.hpp)는 ARM64와 일부 ARMv7 빌드에서 NEON도 제공한다. `math::supported`로 확인한다. `runtime.fill_forward(...)`는 기존 C 함수와 같은 인자를 받아 해당 런타임의 커널로 처리한다. 지원하지 않는 명령어를 명시적으로 선택하면 출력을 쓰지 않고 `AXON_INTERNAL`을 반환한다.
 
 ```bash
 cmake -S . -B build-math -DCMAKE_BUILD_TYPE=Release -DAXON_WITH_BULK=OFF

@@ -1,37 +1,26 @@
 #include <axon/net/peer.hpp>
 #include <axon/task.hpp>
 
+#include "net/work_queue.hpp"
 #include "net/transport.hpp"
 
 #include <algorithm>
 #include <atomic>
 #include <condition_variable>
 #include <mutex>
+#include <new>
+#include <stdexcept>
 #include <thread>
+#include <utility>
 
 namespace axon::bulk {
 namespace {
 using namespace std::chrono;
 using net::route;
 using net::sharing;
-using Completion = std::promise<result<Receipt>>;
-struct Link;
-struct Work {
-    context ctx;
-    Frame frame;
-    route path;
-    std::optional<Completion> completion;
-    std::shared_ptr<const Link> link;
-};
-
-std::unexpected<failure> reject(status why, delivery state = delivery::not_sent) {
-    return std::unexpected(failure{why, state});
-}
-std::optional<status> interrupted(context ctx) {
-    if (ctx.stop.stop_requested()) return status::cancelled;
-    if (clock::now() >= ctx.deadline) return status::expired;
-    return {};
-}
+using detail::Completion;
+using detail::interrupted;
+using detail::reject;
 status reason(const grpc::Status& rpc) {
     switch (rpc.error_code()) {
         case grpc::StatusCode::DEADLINE_EXCEEDED: return status::expired;
@@ -115,13 +104,18 @@ struct Link {
         return rpc.ok() && probe.generation() == caps.generation();
     }
 };
+using Queue = detail::WorkQueue<Link>;
+using Work = Queue::Work;
 }  // namespace
+
+std::size_t detail::queue_storage_bytes(std::size_t slots) {
+    return Queue::bytes(slots);
+}
 
 struct Peer::State {
     Config config;
     Handler local;
-    task::channel<Work> inbox{detail::max_pending, detail::pending_bytes};
-    std::atomic<std::size_t> failures{0};
+    Queue queue;
     std::mutex mutex;
     std::condition_variable_any changed;
     std::shared_ptr<const Link> active;
@@ -133,13 +127,15 @@ struct Peer::State {
     std::jthread monitor;
 
     State(Config cfg, Handler handler, const Credentials& tls)
-        : config(std::move(cfg)), local(std::move(handler)) {
-        validate(config);
+        : config((validate(cfg), std::move(cfg))), local(std::move(handler)),
+          queue(config) {
         // Reject a misplaced CPU before opening connections or browsing DNS.
         // The dispatch worker verifies its own inherited mask again at startup.
         if (config.peer_cpu) task::detail::current_mask(config.peer_cpu);
         if (static_cast<bool>(local) != (config.transport == Transport::thread))
             throw std::invalid_argument("supply a local handler only for thread transport");
+        config.local_frame_pool = false;
+        config.frame_pool.clear();  // Keep pool metadata out of subsequent Link copies.
         if (!config.target.empty()) {
             active = std::make_shared<Link>(config, tls);
             return;
@@ -204,51 +200,59 @@ struct Peer::State {
             closed = true;
             active.reset();
         }
-        inbox.close();
+        queue.inbox.close();
         changed.notify_all();
         monitor.request_stop();
         watcher.reset();
     }
 
-    result<void> submit(context ctx, Frame&& frame, std::optional<Completion> completion) {
+    result<void> submit(context ctx, Frame&& frame, Pending* pending) {
         ctx.deadline = std::min(ctx.deadline, clock::now() + milliseconds(config.timeout_ms));
         if (auto error = interrupted(ctx)) return reject(*error);
         const auto bytes = frame.bytes().size();
+        std::optional<Completion> completion;
+        if (pending && !queue.prepare_completion(completion, config))
+            return detail::reject(status::busy);
         std::lock_guard guard(mutex);
         if (closed) return reject(status::closed);
         if (!active) return reject(status::unavailable);
         const auto selected = active->path(bytes);
         if (selected == route::reject) return reject(status::invalid);
-        Work work{ctx, std::move(frame), selected, std::move(completion), active};
-        if (auto sent = inbox.try_send(std::move(work), bytes); !sent) {
-            frame = std::move(work.frame);
-            return reject(sent.error());
-        }
-        return {};
+        return queue.post(ctx, std::move(frame), selected, pending, active, std::move(completion));
     }
 
     result<Receipt> dispatch(const Work& work) {
-        const auto& [ctx, frame, selected, completion, link] = work;
+        const auto& ctx = work.ctx;
+        const auto& frame = work.frame;
+        const auto selected = work.path;
+        const auto& link = work.link;
         const auto& config = link->config;
         const auto& stub = link->stub;
         const auto& caps = link->caps;
         auto bytes = frame.bytes();
+        if (local) return detail::dispatch_local(local, ctx, bytes);
         if (auto error = interrupted(ctx)) return reject(*error);
         delivery state = delivery::not_sent;
         try {
-            if (local) {
-                state = delivery::uncertain;
-                auto reply = local(ctx, bytes);
-                if (auto error = interrupted(ctx)) return reject(*error, delivery::replied);
-                return Receipt{selected, bytes.size(), reply};
-            }
             v1::Envelope envelope;
             envelope.set_generation(caps.generation());
             const auto path = selected == route::shared ? v1::SHM :
                               selected == route::rdma ? v1::RDMA : v1::INLINE;
+            memory::Reservation staging;
             if (path == v1::INLINE) {
                 envelope.set_inline_data(bytes.data(), bytes.size());
+                if (queue.tracing) {
+                    if (selected == route::inline_uds) ++queue.trace.inline_uds;
+                    else ++queue.trace.inline_rpc;
+                    queue.trace.copy_bytes += bytes.size();
+                }
             } else {
+                // Copying an existing heap frame to a new memfd also consumes
+                // the sender's SHM allowance until transfer has completed.
+                if (path == v1::SHM && frame.descriptor() < 0 && config.shm_budget) {
+                    try { staging = config.shm_budget->reserve(bytes.size()); }
+                    catch (const std::bad_alloc&) { return reject(status::busy); }
+                }
                 v1::Reservation reserve;
                 reserve.set_generation(caps.generation());
                 reserve.set_path(path);
@@ -259,12 +263,19 @@ struct Peer::State {
                 if (ticket.token().size() != detail::ticket_size) return reject(status::invalid);
                 if (auto error = interrupted(ctx)) return reject(*error);
                 state = delivery::uncertain;
-                if (path == v1::RDMA)
+                if (path == v1::RDMA) {
+                    if (queue.tracing) ++queue.trace.rdma;
                     detail::send_rdma(config.rdma_ipv4, config.rdma_port, ticket.token(), bytes, ctx.deadline);
-                else if (frame.descriptor() >= 0)
+                } else if (frame.descriptor() >= 0) {
+                    if (queue.tracing) ++queue.trace.shm_direct;
                     detail::send_shm_fd(config.target + ".shm", ticket.token(), frame.descriptor(), ctx.deadline);
-                else
+                } else {
                     detail::send_shm(config.target + ".shm", ticket.token(), bytes, ctx.deadline);
+                    if (queue.tracing) {
+                        ++queue.trace.shm_copied;
+                        queue.trace.copy_bytes += bytes.size();
+                    }
+                }
                 envelope.set_token(ticket.token());
             }
             if (auto error = interrupted(ctx)) return reject(*error, state);
@@ -275,25 +286,18 @@ struct Peer::State {
             if (ack.path() != path || ack.size() != bytes.size()) return reject(status::invalid, state);
             return Receipt{selected, ack.size(), ack.reply()};
         } catch (...) {
-            return reject(interrupted(ctx).value_or(local ? status::internal : status::unavailable), state);
+            return reject(interrupted(ctx).value_or(status::unavailable), state);
         }
     }
 
     void run() {
-        for (;;) {
-            auto next = inbox.receive({clock::now() + hours(1)});
-            if (!next) {
-                if (next.error() == status::closed) return;
-                continue;
-            }
-            auto result = dispatch(*next);
-            if (!result && result.error().reason == status::unavailable && config.target.empty()) {
+        queue.run([this](const Work& work) { return dispatch(work); },
+                  [this](const Work& work, failure error) {
+            if (error.reason == status::unavailable && config.target.empty()) {
                 std::unique_lock guard(mutex);
-                if (active == next->link) invalidate(std::move(guard));
+                if (active == work.link) invalidate(std::move(guard));
             }
-            if (next->completion) next->completion->set_value(std::move(result));
-            else if (!result) ++failures;
-        }
+        });
     }
 };
 
@@ -316,21 +320,49 @@ net::route Peer::path_for(std::size_t size) const noexcept {
     std::lock_guard guard(state_->mutex);
     return state_->active ? state_->active->path(size) : route::reject;
 }
+std::expected<Frame, status> Peer::try_prepare(std::size_t size, const Producer& fill) const try {
+    const auto path = path_for(size);
+    if (!fill || path == net::route::reject) return std::unexpected(status::invalid);
+    if (state_->queue.pool && path != net::route::shared) return state_->queue.pool->try_frame(size, fill);
+    const bool shared = path == net::route::shared;
+    const bool trace = shared && state_->queue.tracing;
+    const auto start = trace ? clock::now() : clock::time_point{};
+    Frame::Timings timings;
+    auto frame = Frame::produce(size, shared, fill,
+        shared ? state_->config.shm_budget : state_->config.managed_budget, trace ? &timings : nullptr);
+    if (trace) {
+        ++state_->queue.trace.prepared_shm;
+        state_->queue.trace.shm_mapping_ns += timings.mapping;
+        state_->queue.trace.shm_seal_ns += timings.sealing;
+        state_->queue.trace.shm_prepare_ns += detail::TransferTrace::elapsed(start);
+    }
+    return frame;
+} catch (const Frame::Exhausted&) { return std::unexpected(status::busy); }
 Frame Peer::prepare(std::size_t size, const Producer& fill) const {
-    auto path = path_for(size);
-    if (path == net::route::reject) throw std::invalid_argument("no permitted path for frame size");
-    return Frame::produce(size, path == net::route::shared, fill);
+    auto frame = try_prepare(size, fill);
+    if (frame) return std::move(*frame);
+    if (frame.error() == status::invalid) throw std::invalid_argument("invalid frame request");
+    throw std::bad_alloc{};
+}
+std::optional<memory::PoolStats> Peer::frame_pool_stats() const {
+    if (!state_->queue.pool) return std::nullopt;
+    return state_->queue.pool->stats();
+}
+std::optional<memory::PoolStats> Peer::request_pool_stats() const {
+    if (!state_->queue.requests) return std::nullopt;
+    return state_->queue.requests->stats();
 }
 result<void> Peer::send(context ctx, Frame&& frame) {
-    return state_->submit(ctx, std::move(frame), std::nullopt);
+    return state_->submit(ctx, std::move(frame), nullptr);
 }
 result<Pending> Peer::ask(context ctx, Frame&& frame) {
-    Completion completion;
-    auto pending = completion.get_future();
-    auto submitted = state_->submit(ctx, std::move(frame), std::move(completion));
+    Pending pending;
+    auto submitted = state_->submit(ctx, std::move(frame), &pending);
     if (!submitted) return std::unexpected(submitted.error());
     return pending;
 }
-std::size_t Peer::failed_sends() const noexcept { return state_->failures.load(); }
+std::size_t Peer::failed_sends() const noexcept { return state_->queue.failures.load(); }
+TransferStats Peer::diagnostics() const noexcept { return state_->queue.trace.snapshot(); }
+bool Peer::on_worker_thread() const noexcept { return worker_.get_id() == std::this_thread::get_id(); }
 void Peer::close() { state_->close(); }
 }  // namespace axon::bulk
