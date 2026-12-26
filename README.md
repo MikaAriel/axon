@@ -101,6 +101,8 @@ flowchart TB
 | 여러 계산을 이어 실행 | [`GraphPlan` · `ArrayGraphPlan`](include/axon/task/graph.hpp) | 전자는 이미 준비한 CPU 계획을 연결하고, 후자는 연산 명세와 예제 배열로 노드별 계획을 만듭니다. 배열 그래프는 각 노드 완료 후 다음 노드를 실행합니다. |
 | 호출자가 계산하고 결과만 보내기 | [`NumericPipeline::submit`](include/axon/task/pipeline.hpp) | 호출자가 전송 프레임에 직접 계산한 뒤 응답 대기 핸들을 받습니다. 핸들을 버려도 수락된 작업의 점유량은 완료까지 유지됩니다. |
 | 입력을 보내 별도 스레드에서 계산 | [`NumericWorker`](include/axon/task/numeric_worker.hpp) | 로컬 작업자가 입력 프레임을 읽고 계산합니다. 출력 뷰는 결과 콜백 안에서만 유효합니다. |
+| 짧은 계산을 일정한 주기로 실행하기 | [`PeriodicTimer`](docs/rt-slots.ko.md#한-스레드에서-주기-실행) | 최초 예정 시각을 기준으로 대기하고 놓친 주기 수와 현재 마감을 돌려줍니다. 준비한 계산을 같은 스레드에서 실행할 수 있습니다. |
+| 주 연산이 늦을 때 예비 계산의 결과 사용하기 | [`FirstResult<T>`](docs/rt-slots.ko.md#늦은-계산에-예비-스레드-사용) | 같은 입력을 재계산할 수 있는 작업에 사용합니다. 먼저 게시한 결과의 주소를 공유하며 버퍼는 모든 접근이 끝난 뒤 돌려줍니다. |
 | 제어 루프에서 작은 요청만 주고받기 | [`SlotWorker`](docs/rt-slots.ko.md) | 한 생산자와 한 작업자가 고정 슬롯을 공유합니다. 큰 배열은 호출자가 유지하고 인덱스만 넘깁니다. 취소한 요청도 `try_take()`로 완료를 회수해야 슬롯을 다시 쓸 수 있습니다. |
 | 여러 로컬 구독자에게 같은 데이터 전달 | [`SlotHub`](docs/local-pipeline.ko.md#여러-작업자에게-보내기) | 수락한 구독자마다 전용 공유 매핑에 한 번 복사합니다. `publish`가 끝나면 구독자별 응답과 거절 여부를 확인합니다. |
 
@@ -631,7 +633,7 @@ AXON_RDMA_SMOKE_IPV4=10.77.0.1 AXON_RDMA_SMOKE_PORT=48541 AXON_RDMA_GRPC_PORT=48
 | 보드에 설치하고 자원 한도 정하기 | [설치와 메모리 예산](docs/embedded-runtime.ko.md) · [CPU 자동 설정](benchmarks/runtime.ko.md) · [런타임 YAML](runtime.example.yaml) |
 | 연산 계획과 라이브러리 선택하기 | [배열과 그래프](docs/arrays.ko.md) · [OpenBLAS·oneMKL](benchmarks/providers.ko.md) · [oneTBB와 배치 처리](benchmarks/dispatch.ko.md) |
 | GPU로 전송하고 결과 받기 | [고정 메모리와 CUDA](docs/cuda-engine.ko.md) · [GEMV → RFFT 예제](tests/array_bench.cpp) |
-| 작업 기한과 코어 배치 확인하기 | [실행 정책과 메모리 잠금](docs/execution.ko.md) · [슬롯과 CPU 격리 진단](docs/rt-slots.ko.md) |
+| 작업 기한과 코어 배치 확인하기 | [실행 정책과 메모리 잠금](docs/execution.ko.md) · [슬롯과 CPU 격리 진단](docs/rt-slots.ko.md) · [KVM 시험의 물리 코어 중복 검사](docs/rt-slots.ko.md#kvm-시험의-물리-코어-중복-검사) |
 | 다른 스레드나 프로세스에 넘기기 | [로컬 작업자와 공유 슬롯](docs/local-pipeline.ko.md) · [Peer API](include/axon/net/peer.hpp) · [Bulk 설정](bulk.example.yaml) |
 | C 코드와 연결하기 | [배열 ABI](include/axon/array.h) · [수치 ABI](include/axon/numeric.h) · [메모리 ABI](include/axon/memory.h) · [런타임 ABI](include/axon/runtime.h) |
 

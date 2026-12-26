@@ -140,7 +140,8 @@ endif()
 string(APPEND runtime_build "|${math_id}|${AXON_WITH_TBB}|${TBB_VERSION}|${AXON_WITH_LOCAL}|${AXON_ONEMKL_THREADED}")
 string(APPEND runtime_build "|${AXON_WITH_CUDA}")
 foreach(input CMakeLists.txt src/array.cpp src/array_graph.cpp src/array_calibration.inc src/cuda_engine.hpp include/axon/array.h include/axon/array.hpp
-              cmake/CudaEngine.cmake src/cuda_engine.cpp src/isolation.cpp include/axon/task/slot_worker.hpp
+              cmake/CudaEngine.cmake src/cuda_engine.cpp src/isolation.cpp
+              include/axon/task/isolation.hpp include/axon/task/slot_worker.hpp
               src/placement.hpp src/resources.cpp include/axon/resources.hpp include/axon/task/realtime.hpp include/axon/task/in_flight.hpp
               cmake/Local.cmake src/local.cpp include/axon/net/local.hpp src/net/constraints.hpp src/net/work_queue.hpp src/net/spsc_inbox.hpp
               include/axon/memory/budget.hpp include/axon/hardware.hpp include/axon/net/config.hpp
@@ -194,7 +195,7 @@ if(AXON_WITH_POSTGRESQL)
 endif()
 
 if(BUILD_TESTING AND CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
-    set(runtime_tests array slot_worker resources graph budget managed_runtime hardware kernel calibration numeric_calibration numeric_runtime runtime runtime_allocations batch counters local_pool completion)
+    set(runtime_tests array slot_worker periodic resources graph budget managed_runtime hardware kernel calibration numeric_calibration numeric_runtime runtime runtime_allocations batch counters local_pool completion)
     if(AXON_WITH_BULK)
         list(APPEND runtime_tests runtime_config request_pool)
     endif()
@@ -334,6 +335,7 @@ if(NOT AXON_WITH_BULK)
     target_link_libraries(axon_all INTERFACE axon_memory)
     target_compile_definitions(axon_all INTERFACE AXON_NO_BULK=1)
     include(cmake/Board.cmake)
+    include(cmake/FeatureTests.cmake)
     return()
 endif()
 option(AXON_WITH_RDMA "Enable rdma-core rsockets for a trusted isolated fabric" OFF)
@@ -451,3 +453,4 @@ if(BUILD_TESTING AND CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
         $<TARGET_FILE:integration> ${CMAKE_CURRENT_SOURCE_DIR}/bulk.example.yaml)
     set_tests_properties(shm rdma protocol integration PROPERTIES TIMEOUT 60)
 endif()
+include(cmake/FeatureTests.cmake)

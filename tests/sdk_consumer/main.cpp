@@ -28,6 +28,9 @@ bool roundtrip(const axon::bulk::Config& cfg) {
 #endif
 
 int main() {
+    axon::task::PeriodicTimer timer(axon::clock::now(), std::chrono::milliseconds(1));
+    const auto release = timer.wait();
+    if (!release || timer.next_release() != release->deadline) return 10;
     axon::RuntimeOptions options;
     options.optimization = axon::Optimization::manual;
     options.backend = axon::Parallel::serial;

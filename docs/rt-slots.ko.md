@@ -1,4 +1,68 @@
-# 고정 슬롯 작업자와 CPU 격리 진단
+# 주기 실행, 고정 슬롯 작업자와 CPU 격리 진단
+
+## 한 스레드에서 주기 실행
+
+짧은 계산을 끝낼 때까지 호출자가 기다린다면 같은 스레드에서 준비된 계획을 실행할 수 있다. [PeriodicTimer](../include/axon/task/periodic.hpp)는 Linux의 단조 시계로 최초 예정 시각에서 매 주기를 계산한다. 대기에 동적 메모리 할당이 없으며 스케줄러, CPU 배치, 메모리 잠금은 호출자가 설정한다.
+
+```cpp
+#include <axon/task.hpp>
+#include <chrono>
+#include <cstdint>
+#include <system_error>
+
+// execute는 미리 준비해 둔 작업을 실행하고 성공 여부를 반환한다.
+std::uint64_t measure(auto execute, std::uint64_t periods) {
+    using namespace std::chrono_literals;
+    using Clock = axon::clock;
+    axon::task::PeriodicTimer timer(Clock::now() + 2ms, 1ms);
+    std::uint64_t missed = 0;
+    while (periods) {
+        auto tick = timer.wait();
+        if (!tick) throw std::system_error(tick.error(), std::generic_category());
+        if (tick->skipped >= periods) return missed + periods;
+        missed += tick->skipped;
+        periods -= tick->skipped + 1;
+        if (Clock::now() >= tick->deadline || !execute() || Clock::now() >= tick->deadline)
+            ++missed;
+    }
+    return missed;
+}
+```
+
+여러 주기가 지났으면 가장 최근 주기만 돌려준다. `skipped`는 그 전에 놓친 주기 수다. 예를 들어 최초 예정 시각보다 2.4ms 늦게 깨면 2건을 건너뛰고 다음 마감까지 0.6ms가 남는다. 늦게 끝난 작업도 원래 시간표를 바꾸지 않는다. 누락된 입력을 모두 처리해야 하는 시스템은 별도의 대기열과 초과 처리 정책을 둔다.
+
+세 번째 인수 `spin_guard`는 0 이상, 한 주기 미만이다. 기본값 0에서는 예정 시각까지 절대시각 대기만 한다. 예를 들어 100µs를 주면 100µs 일찍 대기에서 복귀하도록 요청하고 예정 시각까지 CPU를 사용한다. `resumed`는 수면 복귀 또는 이미 대기 구간을 지난 진입 시각이고 `woke`는 최종 대기 종료 시각이다. 전력과 CPU 여유를 확인하고 [같은 부하에서 측정](../benchmarks/periodic-rt.ko.md)한 뒤 설정한다. 타이머는 실행 중인 연산을 중단하지 않는다.
+
+## 늦은 계산에 예비 스레드 사용
+
+같은 입력으로 몇 번 계산해도 부작용이 없는 연산에는 [`FirstResult<T>`](../include/axon/task/first_result.hpp)를 사용할 수 있다. 이 객체는 완성된 결과 중 하나의 주소만 게시한다. 스레드를 생성하거나 계산을 취소하지 않는다. 외부 장치 쓰기, 주문, 전송 같은 부작용은 결과를 읽는 한 곳에서만 처리한다.
+
+```cpp
+#include <axon/task.hpp>
+#include <array>
+
+using Vector = std::array<float, 256>;
+struct Release {
+    Vector primary{}, backup{};
+    axon::task::FirstResult<Vector> result;
+};
+
+// 두 스레드가 같은 주기의 입력을 읽고 각자 자신의 출력 공간에 쓴다.
+void attempt(Release& job, bool backup, auto compute) {
+    if (job.result.get()) return;
+    auto& out = backup ? job.backup : job.primary;
+    if (compute(out)) (void)job.result.try_publish(out);
+}
+```
+
+- 두 스레드가 같은 주기 번호와 최초 예정 시각을 공유한다. 예비 스레드는 예를 들어 250µs 뒤 스스로 깨어난다. 주 스레드가 늦더라도 예비 실행을 깨울 필요가 없다. 두 실행의 마감은 모두 원래 예정 시각 + 1ms다.
+- `get()`은 게시 전에는 `nullptr`, 이후에는 승자의 `const T*`를 돌려준다. 확인과 계산 사이에도 다른 스레드가 게시할 수 있다. `try_publish()`가 참을 돌려준 쪽만 게시에 성공했다. 출력 벡터는 복사하지 않는다.
+- 주소가 바뀌지 않는 별도 출력 버퍼를 준비한다. 임시 객체를 넘길 수 없다. 공개한 값은 읽는 동안 수정하지 않는다. 소유자는 두 계산과 모든 읽기가 끝난 뒤에만 결과 객체와 버퍼를 재사용한다. 결과를 먼저 읽었어도 늦은 계산은 진행 중일 수 있다.
+- [시험 예제](../tests/periodic_recovery_bench.cpp)는 두 작업자의 완료 위치와 수집기의 반환 위치를 비교해 슬롯을 순환 재사용한다. 건너뛴 주기도 완료 위치에 반영한다. 공간이 부족하면 미회수 슬롯을 덮어쓰지 않고 `exhausted`를 기록한다. 이 예제의 수집기는 검증용이며 실제 제어 출력을 담당하지 않는다.
+
+기본 실행은 단일 스레드다. 전력과 여유 코어가 제한되는 보드에서는 [비교 측정과 적용 한계](../benchmarks/periodic-recovery.ko.md)를 먼저 확인한다.
+
+## 고정 슬롯을 통한 작업 위임
 
 [SlotWorker](../include/axon/task/slot_worker.hpp)는 한 생산자가 한 작업자에게 짧은 요청을 넘기고, 같은 생산자가 순서대로 완료를 회수한다. 1회 제출마다 프레임이나 요청 풀을 대여할 필요가 없다. 인터페이스는 C++23이고 `axon::runtime`에 연결한다. Local, Bulk, CUDA는 선택 사항이다.
 
@@ -53,6 +117,7 @@ int main() {
 ```sh
 axon_rt_profile
 axon_rt_profile --rt-cpu 2 --helper-cpu 4 --pci-device 0000:41:00.0
+axon_rt_profile --rt-cpu 2 --helper-cpu 3 --net-device data0
 ```
 
 인수가 없으면 첫 허용 CPU를 조회한다. 예시 ID는 실제 환경에 맞춘다. [진단 코드](../src/isolation.cpp)는 CPU 마스크, 스케줄러, IRQ 또는 시스템 한도를 변경하지 않는다.
@@ -63,6 +128,43 @@ axon_rt_profile --rt-cpu 2 --helper-cpu 4 --pci-device 0000:41:00.0
 - `l3_cat_way_mask`, `l3_cat_min_bits`, `mba_min_bandwidth`, `mba_bandwidth_granularity`는 이미 마운트된 Linux resctrl에서 읽은 캐시 및 대역폭 제어 정보다. 읽을 수 없으면 `null`이다. AXON은 마운트하거나 시스템 할당 정책을 바꾸지 않는다.
 - `cap_sys_nice`, `cap_ipc_lock`, 소프트 한도 `rtprio`, `rttime_us`, `memlock_bytes`, 현재 `locked_bytes`와 커널의 `sched_rt_period_us`, `sched_rt_runtime_us`는 준비 조건을 점검하기 위한 값이다. 실제 성공 여부는 작업자 초기화에서 확인한다. 조회할 수 없는 값은 JSON `null`, 무제한 소프트 한도는 `"unlimited"`로 표시한다.
 - `worker_cpu`는 생성 스레드의 허용 마스크 안에서 고른다. GPU 보조 작업자를 만든 후 생산자 코어를 좁혀야 서로 다른 코어를 사용할 수 있다. 이 옵션은 다른 작업자와의 CPU 충돌을 자동 예약하지 않는다. 앱이 런타임별 CPU 배치를 조정해야 한다.
+
+## KVM 시험의 물리 코어 중복 검사
+
+게스트에서 서로 다른 CPU 번호를 선택해도 호스트에서 같은 물리 코어를 쓸 수 있다. [VM 213 시험](../benchmarks/host-isolation.ko.md#통신용-vcpu의-실제-배치)에서는 통신용 vCPU 0·1에 호스트 CPU 14와 63을 함께 허용했더니 123개 표본에서 모두 마지막 실행 CPU가 14였다.
+
+고정 배치가 필요한 시험에서는 **VM을 실행 중인 Linux 호스트**에서 [rt_vm.py](../tools/rt_vm.py)를 사용한다. 같은 디렉터리의 `rt_network.py`에서 CPU 목록 파서를 가져온다. Proxmox의 VM ID 또는 QEMU의 프로세스 ID를 지정한다. 아래 `axon-rt-lab`은 같은 VM으로 연결되는 SSH 별칭의 예다.
+
+```bash
+# 현재 배치만 읽는다.
+python3 tools/rt_vm.py --vmid 213 --vcpus 4
+
+# 사전 검사에 통과하면 게스트에서 시험을 실행한다.
+python3 tools/rt_vm.py --vmid 213 --vcpus 4 -- \
+  ssh axon-rt-lab 'cd axon && build/axon_periodic_recovery_bench --cpu 2 --collector-cpu 0 --backup-cpu 3 --backup-us 50 --guard-us 100 --iterations 30000 --strict'
+```
+
+- `--vcpus`에는 통신·수집용을 포함한 **전체 개수**를 지정한다. 각 `CPU N/KVM` 스레드의 `Cpus_allowed_list`가 하나의 논리 CPU로 고정돼야 한다. 두 vCPU가 같은 논리 CPU를 쓰거나 `thread_siblings_list`가 겹쳐도 거부한다. 마지막 CPU 번호는 잠든 스레드에서 오래된 값일 수 있어 진단용으로만 기록한다.
+- 명령 실행 전, 실행 중 약 100ms마다, 종료 직후에 배치와 스레드의 신원을 확인한다. 시작 전에 실패하면 명령을 실행하지 않는다. 실행 중 문제가 생기면 최초 실패를 보존하고 시험 명령이 정리 작업까지 마치도록 기다린다. 실행 결과는 **도구 종료 코드가 0일 때만** 유효하다.
+- 단독 조회는 JSON을 표준 출력에 기록한다. 명령을 감싸면 명령의 출력을 그대로 전달하고 판정 JSON을 표준 오류에 남긴다. 배치 거부는 `rejected`와 코드 1, 정보 부족은 `unverified`와 코드 2다. 실행한 명령 자체가 실패하면 그 종료 코드를 돌려준다. `--strict`는 게스트의 기한 누락과 슬롯 부족도 검사한다.
+- 이 검사는 선택한 VM 안의 vCPU끼리 물리 코어가 겹치는지 확인한다. 다른 VM, IRQ, QEMU의 보조 스레드, 표본 사이에 시작하고 끝난 변경까지 배제하지는 않는다. 호스트의 어피니티는 변경하지 않는다. 자유 배치와 고정 배치를 비교하는 시험에는 고정 배치 쪽에만 적용한다.
+
+`ctest --test-dir build -R '^rt_vm$' --output-on-failure`로 판정 규칙을 시험할 수 있다. 이 단위 시험은 임시 파일을 사용한다. 실제 VM 배치 확인에는 위의 호스트 명령이 필요하다.
+
+## VirtIO 시험망의 IRQ 분리
+
+`network_irqs`는 지정한 장치의 MSI/MSI-X 벡터다. `network_irq_overlap`은 두 선택 CPU와 겹치면 `true`, 모두 확인해 겹치지 않으면 `false`, 정보가 부족하면 `null`이다. `housekeeping_cpus`는 두 CPU와 확인된 SMT 형제를 제외한 후보 목록이다. `sibling_topology_complete`가 거짓이면 물리 코어 분리 여부를 별도로 확인한다.
+
+다음 예시는 4 vCPU 시험 VM에서 RT 작업에 2·3번, 통신에 0·1번을 쓰는 경우다. 먼저 적용 계획을 검토한다. 두 번째 명령만 커널 설정을 변경한다.
+
+```bash
+python3 tools/rt_network.py --interface data0 --cpus 0,1
+sudo python3 tools/rt_network.py --interface data0 --cpus 0,1 --seconds 60
+```
+
+전용 VirtIO RX/TX 인터럽트만 큐 번호에 따라 배분한다. 기존 XPS·RPS 마스크에서 제외한 CPU를 빼고 비활성 기능은 켜지 않는다. 일부 가상 장치는 다음 인터럽트가 발생하면서 배치를 바꾼다. 별도 터미널에서 각 큐에 시험 트래픽을 흘리고 `active_seconds`가 출력된 뒤 측정한다. 서버도 `taskset -c 0,1`로 시작한다. 다른 장치의 IRQ나 호스트 vCPU 스레드의 배치는 바뀌지 않는다.
+
+도구는 적용값을 확인한 뒤 지정 시간이 지나거나 오류가 발생하면 원래 설정 복구를 시도한다. 다른 IRQ 관리 도구와 동시에 사용하지 않는다. 강제 종료나 장치 교체 시에는 자동 복원이 보장되지 않는다. 종료 후 프로파일과 실제 IRQ 카운터를 다시 점검한다.
 
 ## 검증
 

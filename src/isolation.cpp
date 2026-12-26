@@ -1,6 +1,7 @@
 #include <axon/task/isolation.hpp>
 
 #include <linux/capability.h>
+#include <net/if.h>
 #include <sys/resource.h>
 
 #include <algorithm>
@@ -70,8 +71,27 @@ CpuIsolation inspect_cpu(const hardware::Profile& hw, int id) {
     return cpu;
 }
 
+void read_device_irqs(IsolationReport& r, std::string_view name) {
+    if (name.empty()) return;
+    if (name == "." || name == ".." || name.size() >= IFNAMSIZ ||
+        name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
+            != std::string_view::npos)
+        throw std::invalid_argument("invalid network interface");
+    std::error_code ec;
+    auto device = fs::canonical(fs::path("/sys/class/net") / name / "device", ec);
+    if (ec) return; // e.g. a software interface or hidden sysfs
+    if (device.filename().string().starts_with("virtio")) device = device.parent_path();
+    for (fs::directory_iterator it(device / "msi_irqs", ec), end; !ec && it != end; it.increment(ec)) {
+        unsigned irq{};
+        if (parse(it->path().filename().string(), irq)) r.network_irqs.push_back(irq);
+    }
+    if (ec) r.network_irqs.clear();
+    std::ranges::sort(r.network_irqs);
+}
+
 void read_irqs(IsolationReport& r) {
     std::error_code ec;
+    std::size_t device_readable{};
     for (fs::directory_iterator it("/proc/irq", ec), end; !ec && it != end; it.increment(ec)) {
         unsigned irq{};
         if (!parse(it->path().filename().string(), irq)) continue;
@@ -81,6 +101,7 @@ void read_irqs(IsolationReport& r) {
         auto hits = detail::cpu_list_contains(*list, r.rt.cpu);
         if (!hits) continue;
         ++r.irq_readable;
+        if (std::ranges::binary_search(r.network_irqs, irq)) ++device_readable;
         if (*hits) r.rt.effective_irqs.push_back(irq);
         if (r.helper && detail::cpu_list_contains(*list, r.helper->cpu).value_or(false))
             r.helper->effective_irqs.push_back(irq);
@@ -88,6 +109,35 @@ void read_irqs(IsolationReport& r) {
     r.irq_enumerated = !ec;
     std::ranges::sort(r.rt.effective_irqs);
     if (r.helper) std::ranges::sort(r.helper->effective_irqs);
+    if (!r.network_irqs.empty()) {
+        for (auto irq : r.network_irqs) {
+            if (std::ranges::binary_search(r.rt.effective_irqs, irq) ||
+                (r.helper && std::ranges::binary_search(r.helper->effective_irqs, irq))) {
+                r.network_irq_overlap = true;
+                return;
+            }
+        }
+        if (!ec && device_readable == r.network_irqs.size()) r.network_irq_overlap = false;
+    }
+}
+
+// Exclude SMT siblings of both periodic threads from proposed I/O placement.
+void housekeeping(IsolationReport& r) {
+    auto siblings = [](int cpu) {
+        return read_line(fs::path(cpu_root) / ("cpu" + std::to_string(cpu)) /
+                         "topology/thread_siblings_list");
+    };
+    auto rt = siblings(r.rt.cpu);
+    auto helper = r.helper ? siblings(r.helper->cpu) : rt;
+    r.sibling_topology_complete = rt && helper &&
+        detail::cpu_list_contains(*rt, r.rt.cpu).value_or(false) &&
+        detail::cpu_list_contains(*helper, r.helper ? r.helper->cpu : r.rt.cpu).value_or(false);
+    for (int cpu : r.hardware.cpus) {
+        if (cpu == r.rt.cpu || (r.helper && cpu == r.helper->cpu)) continue;
+        if (rt && detail::cpu_list_contains(*rt, cpu).value_or(false)) continue;
+        if (helper && detail::cpu_list_contains(*helper, cpu).value_or(false)) continue;
+        r.housekeeping_cpus.push_back(cpu);
+    }
 }
 
 void read_permissions(IsolationReport& r) {
@@ -138,7 +188,7 @@ std::optional<bool> detail::cpu_list_contains(std::string_view list, int cpu) no
 }
 
 IsolationReport inspect_isolation(std::optional<int> rt, std::optional<int> helper,
-                                   std::string_view pci_device) {
+                                   std::string_view pci_device, std::string_view net_device) {
     IsolationReport r;
     r.hardware = hardware::detect();
     if (r.hardware.cpus.empty()) throw std::runtime_error("empty effective CPU mask");
@@ -150,6 +200,8 @@ IsolationReport inspect_isolation(std::optional<int> rt, std::optional<int> help
         else r.share_core = in_file(topology / "thread_siblings_list", *helper);
     }
     r.device_numa_node = pci_node(pci_device);
+    housekeeping(r);
+    read_device_irqs(r, net_device);
     read_permissions(r);
     read_irqs(r);
     return r;

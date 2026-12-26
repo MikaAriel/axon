@@ -210,9 +210,15 @@ void diagnostics() {
     check(profile.rt.allowed && profile.helper->allowed && profile.share_core == true);
     check(profile.irq_readable <= profile.irq_visible && profile.rt.effective_irqs.size() <= profile.irq_readable);
     check(profile.rt.effective_irqs == profile.helper->effective_irqs);
+    check(profile.network_irqs.empty() && !profile.network_irq_overlap.has_value());
+    for (auto cpu : profile.housekeeping_cpus) check(cpu != cpus.front());
+    const auto io = inspect_isolation(cpus.front(), cpus.back(), {}, "lo");
+    check(!io.network_irq_overlap.has_value());
+    for (auto cpu : io.housekeeping_cpus) check(cpu != cpus.front() && cpu != cpus.back());
     check(cpus == allowed_cpus());
     rejects<std::invalid_argument>([] { (void)inspect_isolation(-1); });
     rejects<std::invalid_argument>([] { (void)inspect_isolation({}, {}, "../bad"); });
+    rejects<std::invalid_argument>([] { (void)inspect_isolation({}, {}, {}, "../bad"); });
 }
 } // namespace
 

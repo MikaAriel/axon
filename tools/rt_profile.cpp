@@ -57,20 +57,21 @@ std::optional<unsigned long long> control(const char* path, int base=10) {
 
 int main(int argc, char** argv) try {
     std::optional<int> rt, helper;
-    std::string_view pci;
+    std::string_view pci, device;
     for (int i = 1; i < argc; ++i) {
         std::string_view option(argv[i]);
         if (option == "--help") {
-            std::cout << "axon_rt_profile [--rt-cpu ID] [--helper-cpu ID] [--pci-device dddd:bb:dd.f]\n";
+            std::cout << "axon_rt_profile [--rt-cpu ID] [--helper-cpu ID] [--pci-device dddd:bb:dd.f] [--net-device IFACE]\n";
             return 0;
         }
         if (++i == argc) throw std::invalid_argument("missing option value");
         if (option == "--rt-cpu" && !rt) rt = number(argv[i]);
         else if (option == "--helper-cpu" && !helper) helper = number(argv[i]);
         else if (option == "--pci-device" && pci.empty() && *argv[i]) pci = argv[i];
+        else if (option == "--net-device" && device.empty() && *argv[i]) device = argv[i];
         else throw std::invalid_argument("unknown or repeated option");
     }
-    const auto r = inspect_isolation(rt, helper, pci);
+    const auto r = inspect_isolation(rt, helper, pci, device);
     std::cout << std::boolalpha << "{\"allowed_cpus\":";
     list(r.hardware.cpus);
     field("cpu_quota", r.hardware.cpu_quota);
@@ -90,6 +91,12 @@ int main(int argc, char** argv) try {
     if (r.helper) cpu(*r.helper);
     else std::cout << "null";
     field("share_core", r.share_core);
+    std::cout << ",\"housekeeping_cpus\":";
+    list(r.housekeeping_cpus);
+    std::cout << ",\"sibling_topology_complete\":" << r.sibling_topology_complete;
+    std::cout << ",\"network_irqs\":";
+    list(r.network_irqs);
+    field("network_irq_overlap", r.network_irq_overlap);
     field("device_numa", r.device_numa_node);
     field("l3_cat_way_mask", control("/sys/fs/resctrl/info/L3/cbm_mask",16));
     field("l3_cat_min_bits", control("/sys/fs/resctrl/info/L3/min_cbm_bits"));

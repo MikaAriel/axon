@@ -30,13 +30,20 @@ struct IsolationReport {
     std::optional<std::int64_t> sched_rt_period_us, sched_rt_runtime_us;
     // UINT64_MAX means RLIM_INFINITY.
     std::optional<std::uint64_t> memlock_bytes, rtprio, rttime_us, locked_bytes;
+    // Device MSI/MSI-X vectors, including control queues. A null overlap
+    // means the vector set or its effective affinities could not be verified.
+    std::vector<unsigned> network_irqs;
+    std::optional<bool> network_irq_overlap;
+    std::vector<int> housekeeping_cpus;
+    bool sibling_topology_complete{};
 };
 
 // With no selection, inspect the first allowed CPU. Never modify affinity,
 // IRQ routing, resource limits or scheduler. A PCI address is dddd:bb:dd.f.
 [[nodiscard]] IsolationReport inspect_isolation(std::optional<int> rt = {},
                                                 std::optional<int> helper = {},
-                                                std::string_view pci_device = {});
+                                                std::string_view pci_device = {},
+                                                std::string_view net_device = {});
 
 namespace detail {
 [[nodiscard]] std::optional<bool> cpu_list_contains(std::string_view list, int cpu) noexcept;

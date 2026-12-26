@@ -1,0 +1,1928 @@
+{
+  "date": "2026-12-26",
+  "environment": {
+    "guest": "Debian 13.8 PREEMPT_RT",
+    "kernel": "6.12.122+deb13-rt-amd64",
+    "virtualization": "KVM",
+    "vcpu": 4,
+    "ram_GiB": 4,
+    "cpu": "Intel Xeon E5-2696 v4",
+    "compiler": "GCC 14.2",
+    "build": "Release, numeric only, no external providers",
+    "source_sha256": {
+      "tests/periodic_bench.cpp": "500d008e077dceac54ebd348a71182b4cea8e1b73dc408122bdb18e0747898b4",
+      "include/axon/task/periodic.hpp": "c8728ae0b45cd4a850167e5eeafff7ec741c3b27f162798a5c6e44f970b24f67",
+      "include/axon/task/slot_worker.hpp": "71888cff9cc94e8520f6071aaccc61d0b0c1bc870e186128c2f934f475009f24",
+      "tools/rt_network.py": "858c8d46a8d27ae7f4ab14921be511d325de32f1181664690927e3d7a17cb01b"
+    },
+    "guest_binary_sha256": "69368e0722fa67ec8903515c1a04a078b161e9e275146ee83eff78fe3510959a"
+  },
+  "protocol": {
+    "workload": "FP32 GEMV 256x256, 100 warm-ups, verify all output elements",
+    "deadline_ns": 1000000,
+    "traffic": "gRPC mTLS, 1 channel, verified batch of 500x64B 200x64KiB 100x1MiB 100x4MiB",
+    "stress": "stress-ng --cpu 2 --cpu-method int64",
+    "network_and_stress_vcpu": [
+      0,
+      1
+    ],
+    "irq_device": "data0 (8 virtio2 data vectors)",
+    "pinning": "Only selected groups, vCPU 2 and 3 to separate physical cores on host NUMA0. No exclusive reservation."
+  },
+  "groups": [
+    {
+      "start_utc": "083532",
+      "condition": "unpinned_screen",
+      "network_irq_overlap": [
+        false,
+        false,
+        true
+      ],
+      "traffic_batches": 14,
+      "verified_rpc": 12600,
+      "samples": [
+        {
+          "dispatch": "slot",
+          "cpu": 2,
+          "worker_cpu": 3,
+          "rt_kernel": true,
+          "fifo_priority": 50,
+          "lock_current": true,
+          "period_ns": 1000000,
+          "guard_us": 0,
+          "iterations": 10000,
+          "skipped_releases": 0,
+          "expired_before_submission": 0,
+          "accepted_slots": 10000,
+          "returned_slots": 10000,
+          "expired_before_dispatch": 0,
+          "verified": 10000,
+          "completed_late": 0,
+          "on_time_verified": 10000,
+          "deadline_misses": 0,
+          "elapsed_ns": 9999070047,
+          "process_cpu_us": 1153142,
+          "voluntary_switches": 19999,
+          "involuntary_switches": 3,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "resume_delay_ns": {
+            "count": 10000,
+            "p50": 32168,
+            "p99": 54712,
+            "p999": 85446,
+            "max": 254256
+          },
+          "release_delay_ns": {
+            "count": 10000,
+            "p50": 32168,
+            "p99": 54712,
+            "p999": 85446,
+            "max": 254256
+          },
+          "queue_ns": {
+            "count": 10000,
+            "p50": 30591,
+            "p99": 65997,
+            "p999": 77590,
+            "max": 822474
+          },
+          "service_ns": {
+            "count": 10000,
+            "p50": 15764,
+            "p99": 19758,
+            "p999": 29060,
+            "max": 51650
+          },
+          "scheduled_to_completion_ns": {
+            "count": 10000,
+            "p50": 79076,
+            "p99": 119922,
+            "p999": 145647,
+            "max": 961241
+          },
+          "condition": "unpinned_screen",
+          "trial": 1,
+          "rx_bytes": 823902805,
+          "irq_counts": [
+            4229,
+            4393,
+            0,
+            0
+          ],
+          "steal_ticks": [
+            0,
+            0
+          ],
+          "utc": "2026-12-26T08:36:46.655858+00:00"
+        },
+        {
+          "dispatch": "inline",
+          "cpu": 2,
+          "worker_cpu": -1,
+          "rt_kernel": true,
+          "fifo_priority": 50,
+          "lock_current": true,
+          "period_ns": 1000000,
+          "guard_us": 0,
+          "iterations": 10000,
+          "skipped_releases": 0,
+          "expired_before_submission": 0,
+          "accepted_slots": 0,
+          "returned_slots": 0,
+          "expired_before_dispatch": 0,
+          "verified": 10000,
+          "completed_late": 0,
+          "on_time_verified": 10000,
+          "deadline_misses": 0,
+          "elapsed_ns": 9999030193,
+          "process_cpu_us": 291681,
+          "voluntary_switches": 10000,
+          "involuntary_switches": 0,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "resume_delay_ns": {
+            "count": 10000,
+            "p50": 22287,
+            "p99": 77184,
+            "p999": 102948,
+            "max": 154576
+          },
+          "release_delay_ns": {
+            "count": 10000,
+            "p50": 22287,
+            "p99": 77184,
+            "p999": 102948,
+            "max": 154576
+          },
+          "queue_ns": null,
+          "service_ns": {
+            "count": 10000,
+            "p50": 12546,
+            "p99": 21196,
+            "p999": 29255,
+            "max": 44364
+          },
+          "scheduled_to_completion_ns": {
+            "count": 10000,
+            "p50": 35757,
+            "p99": 93952,
+            "p999": 125195,
+            "max": 167797
+          },
+          "condition": "unpinned_screen",
+          "trial": 2,
+          "rx_bytes": 953456554,
+          "irq_counts": [
+            3466,
+            7656,
+            0,
+            0
+          ],
+          "steal_ticks": [
+            0,
+            0
+          ],
+          "utc": "2026-12-26T08:36:46.656500+00:00"
+        },
+        {
+          "dispatch": "inline",
+          "cpu": 2,
+          "worker_cpu": -1,
+          "rt_kernel": true,
+          "fifo_priority": 50,
+          "lock_current": true,
+          "period_ns": 1000000,
+          "guard_us": 50,
+          "iterations": 10000,
+          "skipped_releases": 0,
+          "expired_before_submission": 0,
+          "accepted_slots": 0,
+          "returned_slots": 0,
+          "expired_before_dispatch": 0,
+          "verified": 10000,
+          "completed_late": 0,
+          "on_time_verified": 10000,
+          "deadline_misses": 0,
+          "elapsed_ns": 9999014706,
+          "process_cpu_us": 511423,
+          "voluntary_switches": 10000,
+          "involuntary_switches": 0,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "resume_delay_ns": {
+            "count": 10000,
+            "p50": 23785,
+            "p99": 78531,
+            "p999": 107059,
+            "max": 376034
+          },
+          "release_delay_ns": {
+            "count": 10000,
+            "p50": 33,
+            "p99": 28531,
+            "p999": 57059,
+            "max": 326034
+          },
+          "queue_ns": null,
+          "service_ns": {
+            "count": 10000,
+            "p50": 14068,
+            "p99": 21245,
+            "p999": 31865,
+            "max": 39895
+          },
+          "scheduled_to_completion_ns": {
+            "count": 10000,
+            "p50": 14527,
+            "p99": 45602,
+            "p999": 73938,
+            "max": 354929
+          },
+          "condition": "unpinned_screen",
+          "trial": 3,
+          "rx_bytes": 1098337606,
+          "irq_counts": [
+            4785,
+            5571,
+            0,
+            0
+          ],
+          "steal_ticks": [
+            0,
+            0
+          ],
+          "utc": "2026-12-26T08:36:46.656958+00:00"
+        },
+        {
+          "dispatch": "inline",
+          "cpu": 2,
+          "worker_cpu": -1,
+          "rt_kernel": true,
+          "fifo_priority": 50,
+          "lock_current": true,
+          "period_ns": 1000000,
+          "guard_us": 100,
+          "iterations": 10000,
+          "skipped_releases": 0,
+          "expired_before_submission": 0,
+          "accepted_slots": 0,
+          "returned_slots": 0,
+          "expired_before_dispatch": 0,
+          "verified": 10000,
+          "completed_late": 0,
+          "on_time_verified": 10000,
+          "deadline_misses": 0,
+          "elapsed_ns": 9999016274,
+          "process_cpu_us": 1059593,
+          "voluntary_switches": 10000,
+          "involuntary_switches": 2,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "resume_delay_ns": {
+            "count": 10000,
+            "p50": 22232,
+            "p99": 50462,
+            "p999": 78700,
+            "max": 116863
+          },
+          "release_delay_ns": {
+            "count": 10000,
+            "p50": 26,
+            "p99": 64,
+            "p999": 965,
+            "max": 19208
+          },
+          "queue_ns": null,
+          "service_ns": {
+            "count": 10000,
+            "p50": 14605,
+            "p99": 33778,
+            "p999": 50925,
+            "max": 60427
+          },
+          "scheduled_to_completion_ns": {
+            "count": 10000,
+            "p50": 15030,
+            "p99": 35127,
+            "p999": 52487,
+            "max": 61865
+          },
+          "condition": "unpinned_screen",
+          "trial": 4,
+          "rx_bytes": 1125760005,
+          "irq_counts": [
+            5405,
+            4942,
+            0,
+            0
+          ],
+          "steal_ticks": [
+            1,
+            0
+          ],
+          "utc": "2026-12-26T08:36:46.657504+00:00"
+        },
+        {
+          "dispatch": "inline",
+          "cpu": 2,
+          "worker_cpu": -1,
+          "rt_kernel": true,
+          "fifo_priority": 50,
+          "lock_current": true,
+          "period_ns": 1000000,
+          "guard_us": 200,
+          "iterations": 10000,
+          "skipped_releases": 0,
+          "expired_before_submission": 0,
+          "accepted_slots": 0,
+          "returned_slots": 0,
+          "expired_before_dispatch": 0,
+          "verified": 10000,
+          "completed_late": 0,
+          "on_time_verified": 10000,
+          "deadline_misses": 0,
+          "elapsed_ns": 9999016135,
+          "process_cpu_us": 2059249,
+          "voluntary_switches": 10000,
+          "involuntary_switches": 3,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "resume_delay_ns": {
+            "count": 10000,
+            "p50": 22998,
+            "p99": 45186,
+            "p999": 83865,
+            "max": 683521
+          },
+          "release_delay_ns": {
+            "count": 10000,
+            "p50": 26,
+            "p99": 64,
+            "p999": 4565,
+            "max": 483521
+          },
+          "queue_ns": null,
+          "service_ns": {
+            "count": 10000,
+            "p50": 14456,
+            "p99": 27320,
+            "p999": 33922,
+            "max": 162769
+          },
+          "scheduled_to_completion_ns": {
+            "count": 10000,
+            "p50": 14936,
+            "p99": 29292,
+            "p999": 43902,
+            "max": 555648
+          },
+          "condition": "unpinned_screen",
+          "trial": 5,
+          "rx_bytes": 1003989278,
+          "irq_counts": [
+            4877,
+            4939,
+            0,
+            0
+          ],
+          "steal_ticks": [
+            0,
+            0
+          ],
+          "utc": "2026-12-26T08:36:46.658143+00:00"
+        },
+        {
+          "dispatch": "slot",
+          "cpu": 2,
+          "worker_cpu": 3,
+          "rt_kernel": true,
+          "fifo_priority": 50,
+          "lock_current": true,
+          "period_ns": 1000000,
+          "guard_us": 100,
+          "iterations": 10000,
+          "skipped_releases": 12,
+          "expired_before_submission": 0,
+          "accepted_slots": 9988,
+          "returned_slots": 9988,
+          "expired_before_dispatch": 8,
+          "verified": 9980,
+          "completed_late": 0,
+          "on_time_verified": 9980,
+          "deadline_misses": 20,
+          "elapsed_ns": 9999039427,
+          "process_cpu_us": 2192933,
+          "voluntary_switches": 19967,
+          "involuntary_switches": 2,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "resume_delay_ns": {
+            "count": 9988,
+            "p50": 18535,
+            "p99": 53125,
+            "p999": 155466,
+            "max": 2755575
+          },
+          "release_delay_ns": {
+            "count": 9988,
+            "p50": 24,
+            "p99": 56,
+            "p999": 55466,
+            "max": 2655575
+          },
+          "queue_ns": {
+            "count": 9988,
+            "p50": 55445,
+            "p99": 74756,
+            "p999": 315547,
+            "max": 3597957
+          },
+          "service_ns": {
+            "count": 9980,
+            "p50": 14743,
+            "p99": 22635,
+            "p999": 46147,
+            "max": 66494
+          },
+          "scheduled_to_completion_ns": {
+            "count": 9980,
+            "p50": 71437,
+            "p99": 92051,
+            "p999": 189883,
+            "max": 713943
+          },
+          "condition": "unpinned_screen",
+          "trial": 6,
+          "rx_bytes": 870349554,
+          "irq_counts": [
+            4278,
+            4888,
+            0,
+            0
+          ],
+          "steal_ticks": [
+            0,
+            3
+          ],
+          "utc": "2026-12-26T08:36:46.658753+00:00"
+        }
+      ]
+    },
+    {
+      "start_utc": "083659",
+      "condition": "pinned_screen",
+      "network_irq_overlap": [
+        false,
+        false,
+        true
+      ],
+      "traffic_batches": 14,
+      "verified_rpc": 12600,
+      "samples": [
+        {
+          "dispatch": "slot",
+          "cpu": 2,
+          "worker_cpu": 3,
+          "rt_kernel": true,
+          "fifo_priority": 50,
+          "lock_current": true,
+          "period_ns": 1000000,
+          "guard_us": 100,
+          "iterations": 10000,
+          "skipped_releases": 22,
+          "expired_before_submission": 0,
+          "accepted_slots": 9978,
+          "returned_slots": 9978,
+          "expired_before_dispatch": 25,
+          "verified": 9953,
+          "completed_late": 0,
+          "on_time_verified": 9953,
+          "deadline_misses": 47,
+          "elapsed_ns": 9999030354,
+          "process_cpu_us": 2288417,
+          "voluntary_switches": 19909,
+          "involuntary_switches": 0,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "resume_delay_ns": {
+            "count": 9978,
+            "p50": 13126,
+            "p99": 75031,
+            "p999": 1821305,
+            "max": 3602842
+          },
+          "release_delay_ns": {
+            "count": 9978,
+            "p50": 24,
+            "p99": 70,
+            "p999": 1721305,
+            "max": 3502842
+          },
+          "queue_ns": {
+            "count": 9978,
+            "p50": 55404,
+            "p99": 96229,
+            "p999": 1726328,
+            "max": 1972065
+          },
+          "service_ns": {
+            "count": 9953,
+            "p50": 14885,
+            "p99": 17621,
+            "p999": 35909,
+            "max": 40441
+          },
+          "scheduled_to_completion_ns": {
+            "count": 9953,
+            "p50": 71334,
+            "p99": 147699,
+            "p999": 789686,
+            "max": 988938
+          },
+          "condition": "pinned_screen",
+          "trial": 1,
+          "rx_bytes": 924923930,
+          "irq_counts": [
+            4054,
+            4937,
+            0,
+            0
+          ],
+          "steal_ticks": [
+            5,
+            5
+          ],
+          "utc": "2026-12-26T08:38:18.411135+00:00"
+        },
+        {
+          "dispatch": "inline",
+          "cpu": 2,
+          "worker_cpu": -1,
+          "rt_kernel": true,
+          "fifo_priority": 50,
+          "lock_current": true,
+          "period_ns": 1000000,
+          "guard_us": 200,
+          "iterations": 10000,
+          "skipped_releases": 10,
+          "expired_before_submission": 0,
+          "accepted_slots": 0,
+          "returned_slots": 0,
+          "expired_before_dispatch": 0,
+          "verified": 9990,
+          "completed_late": 0,
+          "on_time_verified": 9990,
+          "deadline_misses": 10,
+          "elapsed_ns": 9999013253,
+          "process_cpu_us": 2052383,
+          "voluntary_switches": 9990,
+          "involuntary_switches": 0,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "resume_delay_ns": {
+            "count": 9990,
+            "p50": 13483,
+            "p99": 74122,
+            "p999": 297546,
+            "max": 3338371
+          },
+          "release_delay_ns": {
+            "count": 9990,
+            "p50": 24,
+            "p99": 53,
+            "p999": 97546,
+            "max": 3138371
+          },
+          "queue_ns": null,
+          "service_ns": {
+            "count": 9990,
+            "p50": 12035,
+            "p99": 17018,
+            "p999": 23895,
+            "max": 49743
+          },
+          "scheduled_to_completion_ns": {
+            "count": 9990,
+            "p50": 12387,
+            "p99": 17866,
+            "p999": 111797,
+            "max": 518390
+          },
+          "condition": "pinned_screen",
+          "trial": 2,
+          "rx_bytes": 1164657225,
+          "irq_counts": [
+            4678,
+            6429,
+            0,
+            0
+          ],
+          "steal_ticks": [
+            2,
+            1
+          ],
+          "utc": "2026-12-26T08:38:18.411845+00:00"
+        },
+        {
+          "dispatch": "inline",
+          "cpu": 2,
+          "worker_cpu": -1,
+          "rt_kernel": true,
+          "fifo_priority": 50,
+          "lock_current": true,
+          "period_ns": 1000000,
+          "guard_us": 100,
+          "iterations": 10000,
+          "skipped_releases": 12,
+          "expired_before_submission": 0,
+          "accepted_slots": 0,
+          "returned_slots": 0,
+          "expired_before_dispatch": 0,
+          "verified": 9988,
+          "completed_late": 1,
+          "on_time_verified": 9987,
+          "deadline_misses": 13,
+          "elapsed_ns": 9999015748,
+          "process_cpu_us": 797952,
+          "voluntary_switches": 9986,
+          "involuntary_switches": 0,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "resume_delay_ns": {
+            "count": 9988,
+            "p50": 65853,
+            "p99": 99932,
+            "p999": 1112048,
+            "max": 3092333
+          },
+          "release_delay_ns": {
+            "count": 9988,
+            "p50": 24,
+            "p99": 2275,
+            "p999": 1012048,
+            "max": 2992333
+          },
+          "queue_ns": null,
+          "service_ns": {
+            "count": 9988,
+            "p50": 14570,
+            "p99": 22293,
+            "p999": 42983,
+            "max": 64298
+          },
+          "scheduled_to_completion_ns": {
+            "count": 9988,
+            "p50": 15308,
+            "p99": 37300,
+            "p999": 481970,
+            "max": 1006250
+          },
+          "condition": "pinned_screen",
+          "trial": 3,
+          "rx_bytes": 1068351666,
+          "irq_counts": [
+            5941,
+            4143,
+            0,
+            0
+          ],
+          "steal_ticks": [
+            9,
+            1
+          ],
+          "utc": "2026-12-26T08:38:18.412217+00:00"
+        },
+        {
+          "dispatch": "inline",
+          "cpu": 2,
+          "worker_cpu": -1,
+          "rt_kernel": true,
+          "fifo_priority": 50,
+          "lock_current": true,
+          "period_ns": 1000000,
+          "guard_us": 50,
+          "iterations": 10000,
+          "skipped_releases": 15,
+          "expired_before_submission": 0,
+          "accepted_slots": 0,
+          "returned_slots": 0,
+          "expired_before_dispatch": 0,
+          "verified": 9985,
+          "completed_late": 0,
+          "on_time_verified": 9985,
+          "deadline_misses": 15,
+          "elapsed_ns": 10000755579,
+          "process_cpu_us": 538321,
+          "voluntary_switches": 9986,
+          "involuntary_switches": 0,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "resume_delay_ns": {
+            "count": 9986,
+            "p50": 30944,
+            "p99": 85441,
+            "p999": 818957,
+            "max": 3898553
+          },
+          "release_delay_ns": {
+            "count": 9986,
+            "p50": 32,
+            "p99": 35441,
+            "p999": 768957,
+            "max": 3848553
+          },
+          "queue_ns": null,
+          "service_ns": {
+            "count": 9985,
+            "p50": 14201,
+            "p99": 17640,
+            "p999": 57965,
+            "max": 67921
+          },
+          "scheduled_to_completion_ns": {
+            "count": 9985,
+            "p50": 14990,
+            "p99": 57308,
+            "p999": 695770,
+            "max": 916760
+          },
+          "condition": "pinned_screen",
+          "trial": 4,
+          "rx_bytes": 867323513,
+          "irq_counts": [
+            5079,
+            4515,
+            0,
+            0
+          ],
+          "steal_ticks": [
+            4,
+            4
+          ],
+          "utc": "2026-12-26T08:38:18.412592+00:00"
+        },
+        {
+          "dispatch": "inline",
+          "cpu": 2,
+          "worker_cpu": -1,
+          "rt_kernel": true,
+          "fifo_priority": 50,
+          "lock_current": true,
+          "period_ns": 1000000,
+          "guard_us": 0,
+          "iterations": 10000,
+          "skipped_releases": 22,
+          "expired_before_submission": 0,
+          "accepted_slots": 0,
+          "returned_slots": 0,
+          "expired_before_dispatch": 0,
+          "verified": 9978,
+          "completed_late": 0,
+          "on_time_verified": 9978,
+          "deadline_misses": 22,
+          "elapsed_ns": 9999044561,
+          "process_cpu_us": 312589,
+          "voluntary_switches": 9978,
+          "involuntary_switches": 0,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "resume_delay_ns": {
+            "count": 9978,
+            "p50": 29116,
+            "p99": 76224,
+            "p999": 1725375,
+            "max": 2814745
+          },
+          "release_delay_ns": {
+            "count": 9978,
+            "p50": 29116,
+            "p99": 76224,
+            "p999": 1725375,
+            "max": 2814745
+          },
+          "queue_ns": null,
+          "service_ns": {
+            "count": 9978,
+            "p50": 14501,
+            "p99": 18055,
+            "p999": 27959,
+            "max": 40155
+          },
+          "scheduled_to_completion_ns": {
+            "count": 9978,
+            "p50": 43171,
+            "p99": 90158,
+            "p999": 733333,
+            "max": 883739
+          },
+          "condition": "pinned_screen",
+          "trial": 5,
+          "rx_bytes": 1059790719,
+          "irq_counts": [
+            4737,
+            5000,
+            0,
+            0
+          ],
+          "steal_ticks": [
+            5,
+            9
+          ],
+          "utc": "2026-12-26T08:38:18.412971+00:00"
+        },
+        {
+          "dispatch": "slot",
+          "cpu": 2,
+          "worker_cpu": 3,
+          "rt_kernel": true,
+          "fifo_priority": 50,
+          "lock_current": true,
+          "period_ns": 1000000,
+          "guard_us": 0,
+          "iterations": 10000,
+          "skipped_releases": 35,
+          "expired_before_submission": 0,
+          "accepted_slots": 9965,
+          "returned_slots": 9965,
+          "expired_before_dispatch": 1,
+          "verified": 9964,
+          "completed_late": 0,
+          "on_time_verified": 9964,
+          "deadline_misses": 36,
+          "elapsed_ns": 9999056582,
+          "process_cpu_us": 932917,
+          "voluntary_switches": 19927,
+          "involuntary_switches": 3,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "resume_delay_ns": {
+            "count": 9965,
+            "p50": 27875,
+            "p99": 107087,
+            "p999": 2192682,
+            "max": 4188547
+          },
+          "release_delay_ns": {
+            "count": 9965,
+            "p50": 27875,
+            "p99": 107087,
+            "p999": 2192682,
+            "max": 4188547
+          },
+          "queue_ns": {
+            "count": 9965,
+            "p50": 20869,
+            "p99": 43388,
+            "p999": 232096,
+            "max": 1379509
+          },
+          "service_ns": {
+            "count": 9964,
+            "p50": 13980,
+            "p99": 30217,
+            "p999": 45921,
+            "max": 51636
+          },
+          "scheduled_to_completion_ns": {
+            "count": 9964,
+            "p50": 67270,
+            "p99": 191507,
+            "p999": 639641,
+            "max": 937517
+          },
+          "condition": "pinned_screen",
+          "trial": 6,
+          "rx_bytes": 1130857385,
+          "irq_counts": [
+            4997,
+            4354,
+            0,
+            0
+          ],
+          "steal_ticks": [
+            7,
+            1
+          ],
+          "utc": "2026-12-26T08:38:18.413321+00:00"
+        }
+      ],
+      "host_cpu": [
+        8,
+        5
+      ],
+      "smt_sibling": [
+        52,
+        49
+      ],
+      "restored_cpu_mask": "0-87",
+      "host_interval_seconds": 84.39444098901004,
+      "host_schedstat_delta": [
+        [
+          9127703230,
+          418327110,
+          90293
+        ],
+        [
+          3011822376,
+          289142755,
+          51733
+        ]
+      ],
+      "host_core_busy_pct": [
+        9.44,
+        5.69
+      ],
+      "sibling_busy_pct": [
+        9.06,
+        30.68
+      ]
+    },
+    {
+      "start_utc": "083829",
+      "condition": "unpinned_validation",
+      "network_irq_overlap": [
+        false,
+        false,
+        true
+      ],
+      "traffic_batches": 14,
+      "verified_rpc": 12600,
+      "samples": [
+        {
+          "dispatch": "slot",
+          "cpu": 2,
+          "worker_cpu": 3,
+          "rt_kernel": true,
+          "fifo_priority": 50,
+          "lock_current": true,
+          "period_ns": 1000000,
+          "guard_us": 0,
+          "iterations": 30000,
+          "skipped_releases": 0,
+          "expired_before_submission": 0,
+          "accepted_slots": 30000,
+          "returned_slots": 30000,
+          "expired_before_dispatch": 1,
+          "verified": 29999,
+          "completed_late": 0,
+          "on_time_verified": 29999,
+          "deadline_misses": 1,
+          "elapsed_ns": 29999096645,
+          "process_cpu_us": 3566251,
+          "voluntary_switches": 59998,
+          "involuntary_switches": 0,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "resume_delay_ns": {
+            "count": 30000,
+            "p50": 31808,
+            "p99": 53354,
+            "p999": 83771,
+            "max": 662065
+          },
+          "release_delay_ns": {
+            "count": 30000,
+            "p50": 31808,
+            "p99": 53354,
+            "p999": 83771,
+            "max": 662065
+          },
+          "queue_ns": {
+            "count": 30000,
+            "p50": 30470,
+            "p99": 70792,
+            "p999": 82793,
+            "max": 1645852
+          },
+          "service_ns": {
+            "count": 29999,
+            "p50": 14347,
+            "p99": 20142,
+            "p999": 39981,
+            "max": 73774
+          },
+          "scheduled_to_completion_ns": {
+            "count": 29999,
+            "p50": 79459,
+            "p99": 123521,
+            "p999": 158886,
+            "max": 708716
+          },
+          "condition": "unpinned_validation",
+          "trial": 1,
+          "rx_bytes": 3040880833,
+          "irq_counts": [
+            11675,
+            16058,
+            0,
+            0
+          ],
+          "steal_ticks": [
+            0,
+            0
+          ],
+          "utc": "2026-12-26T08:39:43.690930+00:00"
+        },
+        {
+          "dispatch": "inline",
+          "cpu": 2,
+          "worker_cpu": -1,
+          "rt_kernel": true,
+          "fifo_priority": 50,
+          "lock_current": true,
+          "period_ns": 1000000,
+          "guard_us": 100,
+          "iterations": 30000,
+          "skipped_releases": 0,
+          "expired_before_submission": 0,
+          "accepted_slots": 0,
+          "returned_slots": 0,
+          "expired_before_dispatch": 0,
+          "verified": 30000,
+          "completed_late": 0,
+          "on_time_verified": 30000,
+          "deadline_misses": 0,
+          "elapsed_ns": 29999016520,
+          "process_cpu_us": 3167727,
+          "voluntary_switches": 30001,
+          "involuntary_switches": 8,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "resume_delay_ns": {
+            "count": 30000,
+            "p50": 21778,
+            "p99": 48680,
+            "p999": 82232,
+            "max": 197246
+          },
+          "release_delay_ns": {
+            "count": 30000,
+            "p50": 23,
+            "p99": 51,
+            "p999": 532,
+            "max": 97246
+          },
+          "queue_ns": null,
+          "service_ns": {
+            "count": 30000,
+            "p50": 12624,
+            "p99": 22940,
+            "p999": 58528,
+            "max": 81454
+          },
+          "scheduled_to_completion_ns": {
+            "count": 30000,
+            "p50": 13373,
+            "p99": 24211,
+            "p999": 60491,
+            "max": 115580
+          },
+          "condition": "unpinned_validation",
+          "trial": 2,
+          "rx_bytes": 3182322517,
+          "irq_counts": [
+            14401,
+            14436,
+            0,
+            0
+          ],
+          "steal_ticks": [
+            0,
+            0
+          ],
+          "utc": "2026-12-26T08:39:43.692004+00:00"
+        }
+      ]
+    },
+    {
+      "start_utc": "083955",
+      "condition": "unpinned_reverse",
+      "network_irq_overlap": [
+        false,
+        false,
+        true
+      ],
+      "traffic_batches": 14,
+      "verified_rpc": 12600,
+      "samples": [
+        {
+          "dispatch": "inline",
+          "cpu": 2,
+          "worker_cpu": -1,
+          "rt_kernel": true,
+          "fifo_priority": 50,
+          "lock_current": true,
+          "period_ns": 1000000,
+          "guard_us": 100,
+          "iterations": 30000,
+          "skipped_releases": 6,
+          "expired_before_submission": 0,
+          "accepted_slots": 0,
+          "returned_slots": 0,
+          "expired_before_dispatch": 0,
+          "verified": 29994,
+          "completed_late": 0,
+          "on_time_verified": 29994,
+          "deadline_misses": 6,
+          "elapsed_ns": 29999013722,
+          "process_cpu_us": 3206873,
+          "voluntary_switches": 29994,
+          "involuntary_switches": 0,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "resume_delay_ns": {
+            "count": 29994,
+            "p50": 28376,
+            "p99": 44005,
+            "p999": 80915,
+            "max": 3769390
+          },
+          "release_delay_ns": {
+            "count": 29994,
+            "p50": 24,
+            "p99": 54,
+            "p999": 2960,
+            "max": 3669390
+          },
+          "queue_ns": null,
+          "service_ns": {
+            "count": 29994,
+            "p50": 14692,
+            "p99": 21362,
+            "p999": 47151,
+            "max": 627260
+          },
+          "scheduled_to_completion_ns": {
+            "count": 29994,
+            "p50": 15487,
+            "p99": 23891,
+            "p999": 55886,
+            "max": 946238
+          },
+          "condition": "unpinned_reverse",
+          "trial": 1,
+          "rx_bytes": 3092494057,
+          "irq_counts": [
+            15593,
+            14930,
+            0,
+            0
+          ],
+          "steal_ticks": [
+            1,
+            0
+          ],
+          "utc": "2026-12-26T08:41:08.834249+00:00"
+        },
+        {
+          "dispatch": "slot",
+          "cpu": 2,
+          "worker_cpu": 3,
+          "rt_kernel": true,
+          "fifo_priority": 50,
+          "lock_current": true,
+          "period_ns": 1000000,
+          "guard_us": 0,
+          "iterations": 30000,
+          "skipped_releases": 0,
+          "expired_before_submission": 0,
+          "accepted_slots": 30000,
+          "returned_slots": 30000,
+          "expired_before_dispatch": 0,
+          "verified": 30000,
+          "completed_late": 0,
+          "on_time_verified": 30000,
+          "deadline_misses": 0,
+          "elapsed_ns": 29999080351,
+          "process_cpu_us": 3610788,
+          "voluntary_switches": 60000,
+          "involuntary_switches": 0,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "resume_delay_ns": {
+            "count": 30000,
+            "p50": 32102,
+            "p99": 49704,
+            "p999": 79816,
+            "max": 476021
+          },
+          "release_delay_ns": {
+            "count": 30000,
+            "p50": 32102,
+            "p99": 49704,
+            "p999": 79816,
+            "max": 476021
+          },
+          "queue_ns": {
+            "count": 30000,
+            "p50": 30884,
+            "p99": 70885,
+            "p999": 82197,
+            "max": 868330
+          },
+          "service_ns": {
+            "count": 30000,
+            "p50": 14500,
+            "p99": 19873,
+            "p999": 44302,
+            "max": 98020
+          },
+          "scheduled_to_completion_ns": {
+            "count": 30000,
+            "p50": 78869,
+            "p99": 124828,
+            "p999": 153726,
+            "max": 940731
+          },
+          "condition": "unpinned_reverse",
+          "trial": 2,
+          "rx_bytes": 3035080727,
+          "irq_counts": [
+            14947,
+            14253,
+            0,
+            0
+          ],
+          "steal_ticks": [
+            0,
+            0
+          ],
+          "utc": "2026-12-26T08:41:08.835119+00:00"
+        }
+      ]
+    },
+    {
+      "start_utc": "084122",
+      "condition": "soak",
+      "network_irq_overlap": [
+        false,
+        false,
+        true,
+        false,
+        false,
+        true,
+        false,
+        false,
+        true
+      ],
+      "traffic_batches": 26,
+      "verified_rpc": 23400,
+      "samples": [
+        {
+          "dispatch": "inline",
+          "cpu": 2,
+          "worker_cpu": -1,
+          "rt_kernel": true,
+          "fifo_priority": 50,
+          "lock_current": true,
+          "period_ns": 1000000,
+          "guard_us": 100,
+          "iterations": 30000,
+          "skipped_releases": 0,
+          "expired_before_submission": 0,
+          "accepted_slots": 0,
+          "returned_slots": 0,
+          "expired_before_dispatch": 0,
+          "verified": 30000,
+          "completed_late": 0,
+          "on_time_verified": 30000,
+          "deadline_misses": 0,
+          "elapsed_ns": 29999016225,
+          "process_cpu_us": 2651448,
+          "voluntary_switches": 30000,
+          "involuntary_switches": 0,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "resume_delay_ns": {
+            "count": 30000,
+            "p50": 49093,
+            "p99": 82059,
+            "p999": 109013,
+            "max": 223951
+          },
+          "release_delay_ns": {
+            "count": 30000,
+            "p50": 24,
+            "p99": 53,
+            "p999": 12192,
+            "max": 123951
+          },
+          "queue_ns": null,
+          "service_ns": {
+            "count": 30000,
+            "p50": 14516,
+            "p99": 18830,
+            "p999": 29727,
+            "max": 64763
+          },
+          "scheduled_to_completion_ns": {
+            "count": 30000,
+            "p50": 15358,
+            "p99": 20483,
+            "p999": 36057,
+            "max": 161911
+          },
+          "condition": "soak_01",
+          "trial": 1,
+          "rx_bytes": 2849975938,
+          "irq_counts": [
+            13673,
+            13329,
+            0,
+            0
+          ],
+          "steal_ticks": [
+            3,
+            1
+          ],
+          "utc": "2026-12-26T08:42:05.935754+00:00"
+        },
+        {
+          "dispatch": "inline",
+          "cpu": 2,
+          "worker_cpu": -1,
+          "rt_kernel": true,
+          "fifo_priority": 50,
+          "lock_current": true,
+          "period_ns": 1000000,
+          "guard_us": 100,
+          "iterations": 30000,
+          "skipped_releases": 0,
+          "expired_before_submission": 0,
+          "accepted_slots": 0,
+          "returned_slots": 0,
+          "expired_before_dispatch": 0,
+          "verified": 30000,
+          "completed_late": 0,
+          "on_time_verified": 30000,
+          "deadline_misses": 0,
+          "elapsed_ns": 29999014170,
+          "process_cpu_us": 3182440,
+          "voluntary_switches": 30001,
+          "involuntary_switches": 0,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "resume_delay_ns": {
+            "count": 30000,
+            "p50": 19256,
+            "p99": 52198,
+            "p999": 84067,
+            "max": 477741
+          },
+          "release_delay_ns": {
+            "count": 30000,
+            "p50": 24,
+            "p99": 51,
+            "p999": 847,
+            "max": 377741
+          },
+          "queue_ns": null,
+          "service_ns": {
+            "count": 30000,
+            "p50": 12587,
+            "p99": 19928,
+            "p999": 36741,
+            "max": 95136
+          },
+          "scheduled_to_completion_ns": {
+            "count": 30000,
+            "p50": 13207,
+            "p99": 21250,
+            "p999": 40172,
+            "max": 392138
+          },
+          "condition": "soak_02",
+          "trial": 1,
+          "rx_bytes": 3115665143,
+          "irq_counts": [
+            15009,
+            14739,
+            0,
+            0
+          ],
+          "steal_ticks": [
+            0,
+            0
+          ],
+          "utc": "2026-12-26T08:43:00.342271+00:00"
+        },
+        {
+          "dispatch": "inline",
+          "cpu": 2,
+          "worker_cpu": -1,
+          "rt_kernel": true,
+          "fifo_priority": 50,
+          "lock_current": true,
+          "period_ns": 1000000,
+          "guard_us": 100,
+          "iterations": 30000,
+          "skipped_releases": 0,
+          "expired_before_submission": 0,
+          "accepted_slots": 0,
+          "returned_slots": 0,
+          "expired_before_dispatch": 0,
+          "verified": 30000,
+          "completed_late": 1,
+          "on_time_verified": 29999,
+          "deadline_misses": 1,
+          "elapsed_ns": 29999014151,
+          "process_cpu_us": 3071383,
+          "voluntary_switches": 30000,
+          "involuntary_switches": 0,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "resume_delay_ns": {
+            "count": 30000,
+            "p50": 32309,
+            "p99": 47479,
+            "p999": 81578,
+            "max": 954507
+          },
+          "release_delay_ns": {
+            "count": 30000,
+            "p50": 24,
+            "p99": 51,
+            "p999": 3477,
+            "max": 854507
+          },
+          "queue_ns": null,
+          "service_ns": {
+            "count": 30000,
+            "p50": 14674,
+            "p99": 19875,
+            "p999": 44724,
+            "max": 1214464
+          },
+          "scheduled_to_completion_ns": {
+            "count": 30000,
+            "p50": 15502,
+            "p99": 21879,
+            "p999": 48561,
+            "max": 1215347
+          },
+          "condition": "soak_03",
+          "trial": 1,
+          "rx_bytes": 2827604850,
+          "irq_counts": [
+            12603,
+            13938,
+            0,
+            0
+          ],
+          "steal_ticks": [
+            1,
+            0
+          ],
+          "utc": "2026-12-26T08:43:54.681826+00:00"
+        }
+      ],
+      "planned_segments": 60,
+      "stopped_on_first_failed_segment": true
+    }
+  ],
+  "functional_tests": {
+    "x86_64": {
+      "passed": [
+        "array",
+        "slot_worker",
+        "periodic",
+        "resources",
+        "graph",
+        "budget",
+        "managed_runtime",
+        "hardware",
+        "kernel",
+        "calibration",
+        "numeric_calibration",
+        "numeric_runtime",
+        "runtime",
+        "runtime_allocations",
+        "batch",
+        "counters",
+        "local_pool",
+        "completion",
+        "runtime_config",
+        "request_pool",
+        "numeric_loader",
+        "profile_numeric",
+        "runtime_c",
+        "counters_cli",
+        "profile_mixed",
+        "profile",
+        "profile_required",
+        "profile_invalid_shape",
+        "profile_example",
+        "thread_affinity",
+        "memory",
+        "pool",
+        "pool_allocations",
+        "memory_io",
+        "channel",
+        "math",
+        "matmul",
+        "fft",
+        "numeric",
+        "numeric_worker",
+        "realtime",
+        "local_peer",
+        "pipeline",
+        "shm_slots",
+        "slot_hub",
+        "sdk_consumer",
+        "public_api",
+        "request_allocations",
+        "mdns_live",
+        "mdns_interop",
+        "config",
+        "shm",
+        "rdma",
+        "protocol",
+        "integration",
+        "pool_lock_rollback",
+        "pool_remote_reuse",
+        "slot_close_drain",
+        "slot_budget_recovery",
+        "array_lease",
+        "array_matmul",
+        "array_spectrum",
+        "array_graph",
+        "periodic_inline",
+        "periodic_slot",
+        "periodic_invalid_guard",
+        "rt_network",
+        "network_policy",
+        "bulk_network",
+        "parallel_peer"
+      ],
+      "skipped": [
+        "rdma_hardware",
+        "rdma_e2e"
+      ],
+      "failed": []
+    },
+    "x86_64_lean": {
+      "passed": [
+        "array",
+        "slot_worker",
+        "periodic",
+        "resources",
+        "graph",
+        "budget",
+        "managed_runtime",
+        "hardware",
+        "kernel",
+        "calibration",
+        "numeric_calibration",
+        "numeric_runtime",
+        "runtime",
+        "runtime_allocations",
+        "batch",
+        "counters",
+        "local_pool",
+        "completion",
+        "profile_numeric",
+        "runtime_c",
+        "counters_cli",
+        "profile",
+        "profile_required",
+        "profile_invalid_shape",
+        "thread_affinity",
+        "memory",
+        "pool",
+        "pool_allocations",
+        "memory_io",
+        "channel",
+        "math",
+        "matmul",
+        "fft",
+        "numeric",
+        "sdk_consumer",
+        "sdk_installed",
+        "pool_lock_rollback",
+        "pool_remote_reuse",
+        "slot_close_drain",
+        "slot_budget_recovery",
+        "array_lease",
+        "array_matmul",
+        "array_spectrum",
+        "array_graph",
+        "periodic_inline",
+        "periodic_slot",
+        "periodic_invalid_guard",
+        "rt_network"
+      ],
+      "skipped": [],
+      "failed": []
+    },
+    "debian_rt_lean": {
+      "passed": [
+        "array",
+        "slot_worker",
+        "periodic",
+        "resources",
+        "graph",
+        "budget",
+        "managed_runtime",
+        "hardware",
+        "kernel",
+        "calibration",
+        "numeric_calibration",
+        "numeric_runtime",
+        "runtime",
+        "runtime_allocations",
+        "batch",
+        "counters",
+        "local_pool",
+        "completion",
+        "profile_numeric",
+        "counters_cli",
+        "profile",
+        "profile_required",
+        "profile_invalid_shape",
+        "thread_affinity",
+        "memory",
+        "pool",
+        "pool_allocations",
+        "memory_io",
+        "channel",
+        "math",
+        "matmul",
+        "fft",
+        "numeric",
+        "sdk_consumer",
+        "sdk_installed",
+        "pool_lock_rollback",
+        "pool_remote_reuse",
+        "slot_close_drain",
+        "slot_budget_recovery",
+        "array_lease",
+        "array_matmul",
+        "array_spectrum",
+        "array_graph",
+        "periodic_inline",
+        "periodic_slot",
+        "periodic_invalid_guard",
+        "rt_network"
+      ],
+      "skipped": [],
+      "failed": []
+    },
+    "qemu_cortex-a7": {
+      "passed": [
+        "periodic",
+        "periodic_inline",
+        "periodic_slot",
+        "periodic_invalid_guard"
+      ],
+      "skipped": [],
+      "failed": [],
+      "functional_only": [
+        {
+          "dispatch": "inline",
+          "cpu": 0,
+          "worker_cpu": -1,
+          "rt_kernel": false,
+          "fifo_priority": 0,
+          "lock_current": false,
+          "period_ns": 1000000,
+          "guard_us": 50,
+          "iterations": 100,
+          "skipped_releases": 54,
+          "expired_before_submission": 0,
+          "accepted_slots": 0,
+          "returned_slots": 0,
+          "expired_before_dispatch": 0,
+          "verified": 46,
+          "completed_late": 46,
+          "on_time_verified": 0,
+          "deadline_misses": 100,
+          "elapsed_ns": 101014982,
+          "process_cpu_us": 101871,
+          "voluntary_switches": 1,
+          "involuntary_switches": 0,
+          "minor_faults": 1,
+          "major_faults": 0,
+          "resume_delay_ns": {
+            "count": 47,
+            "p50": 1781088,
+            "p99": 2594935,
+            "p999": 2594935,
+            "max": 2594935
+          },
+          "release_delay_ns": {
+            "count": 47,
+            "p50": 1731088,
+            "p99": 2544935,
+            "p999": 2544935,
+            "max": 2544935
+          },
+          "queue_ns": null,
+          "service_ns": {
+            "count": 46,
+            "p50": 2087412,
+            "p99": 2721709,
+            "p999": 2721709,
+            "max": 2721709
+          },
+          "scheduled_to_completion_ns": {
+            "count": 46,
+            "p50": 2698381,
+            "p99": 3452228,
+            "p999": 3452228,
+            "max": 3452228
+          }
+        },
+        {
+          "dispatch": "slot",
+          "cpu": 0,
+          "worker_cpu": 1,
+          "rt_kernel": false,
+          "fifo_priority": 0,
+          "lock_current": false,
+          "period_ns": 1000000,
+          "guard_us": 0,
+          "iterations": 100,
+          "skipped_releases": 54,
+          "expired_before_submission": 1,
+          "accepted_slots": 45,
+          "returned_slots": 45,
+          "expired_before_dispatch": 1,
+          "verified": 44,
+          "completed_late": 44,
+          "on_time_verified": 0,
+          "deadline_misses": 100,
+          "elapsed_ns": 100477083,
+          "process_cpu_us": 197265,
+          "voluntary_switches": 46,
+          "involuntary_switches": 1,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "resume_delay_ns": {
+            "count": 47,
+            "p50": 1616516,
+            "p99": 2277466,
+            "p999": 2277466,
+            "max": 2277466
+          },
+          "release_delay_ns": {
+            "count": 47,
+            "p50": 1616516,
+            "p99": 2277466,
+            "p999": 2277466,
+            "max": 2277466
+          },
+          "queue_ns": {
+            "count": 45,
+            "p50": 22056,
+            "p99": 214325,
+            "p999": 214325,
+            "max": 214325
+          },
+          "service_ns": {
+            "count": 44,
+            "p50": 2159421,
+            "p99": 2265677,
+            "p999": 2265677,
+            "max": 2265677
+          },
+          "scheduled_to_completion_ns": {
+            "count": 44,
+            "p50": 2644620,
+            "p99": 3095957,
+            "p999": 3095957,
+            "max": 3095957
+          }
+        }
+      ]
+    },
+    "qemu_cortex-a53": {
+      "passed": [
+        "periodic",
+        "periodic_inline",
+        "periodic_slot",
+        "periodic_invalid_guard"
+      ],
+      "skipped": [],
+      "failed": [],
+      "functional_only": [
+        {
+          "dispatch": "inline",
+          "cpu": 0,
+          "worker_cpu": -1,
+          "rt_kernel": false,
+          "fifo_priority": 0,
+          "lock_current": false,
+          "period_ns": 1000000,
+          "guard_us": 50,
+          "iterations": 100,
+          "skipped_releases": 41,
+          "expired_before_submission": 1,
+          "accepted_slots": 0,
+          "returned_slots": 0,
+          "expired_before_dispatch": 0,
+          "verified": 58,
+          "completed_late": 58,
+          "on_time_verified": 0,
+          "deadline_misses": 100,
+          "elapsed_ns": 100762263,
+          "process_cpu_us": 100807,
+          "voluntary_switches": 1,
+          "involuntary_switches": 33,
+          "minor_faults": 1,
+          "major_faults": 0,
+          "resume_delay_ns": {
+            "count": 59,
+            "p50": 1275901,
+            "p99": 1908552,
+            "p999": 1908552,
+            "max": 1908552
+          },
+          "release_delay_ns": {
+            "count": 59,
+            "p50": 1225901,
+            "p99": 1858552,
+            "p999": 1858552,
+            "max": 1858552
+          },
+          "queue_ns": null,
+          "service_ns": {
+            "count": 58,
+            "p50": 1672541,
+            "p99": 1908640,
+            "p999": 1908640,
+            "max": 1908640
+          },
+          "scheduled_to_completion_ns": {
+            "count": 58,
+            "p50": 2202170,
+            "p99": 2826391,
+            "p999": 2826391,
+            "max": 2826391
+          }
+        },
+        {
+          "dispatch": "slot",
+          "cpu": 0,
+          "worker_cpu": 1,
+          "rt_kernel": false,
+          "fifo_priority": 0,
+          "lock_current": false,
+          "period_ns": 1000000,
+          "guard_us": 0,
+          "iterations": 100,
+          "skipped_releases": 42,
+          "expired_before_submission": 0,
+          "accepted_slots": 58,
+          "returned_slots": 58,
+          "expired_before_dispatch": 2,
+          "verified": 56,
+          "completed_late": 56,
+          "on_time_verified": 0,
+          "deadline_misses": 100,
+          "elapsed_ns": 100966865,
+          "process_cpu_us": 189183,
+          "voluntary_switches": 59,
+          "involuntary_switches": 4442,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "resume_delay_ns": {
+            "count": 58,
+            "p50": 1189719,
+            "p99": 2205994,
+            "p999": 2205994,
+            "max": 2205994
+          },
+          "release_delay_ns": {
+            "count": 58,
+            "p50": 1189719,
+            "p99": 2205994,
+            "p999": 2205994,
+            "max": 2205994
+          },
+          "queue_ns": {
+            "count": 58,
+            "p50": 22618,
+            "p99": 202220,
+            "p999": 202220,
+            "max": 202220
+          },
+          "service_ns": {
+            "count": 56,
+            "p50": 1690141,
+            "p99": 1979649,
+            "p999": 1979649,
+            "max": 1979649
+          },
+          "scheduled_to_completion_ns": {
+            "count": 56,
+            "p50": 2183570,
+            "p99": 2860082,
+            "p999": 2860082,
+            "max": 2860082
+          }
+        }
+      ]
+    }
+  }
+}

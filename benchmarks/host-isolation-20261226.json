@@ -1,0 +1,4507 @@
+{
+  "date_utc": "2026-12-26",
+  "platform": "Debian 13.8 PREEMPT_RT 6.12.122+deb13-rt-amd64, 4 vCPU, 4 GiB KVM, Xeon E5-2696 v4",
+  "workload": "256x256 FP32 GEMV, serial, 100 warmups per lane. Every computed vector verified. Deadline covers publication only, upper bound sampled after publish.",
+  "stress": "stress-ng --cpu 2 --cpu-method int64, mTLS gRPC on data0, IRQ + network + load on guest 0,1. 1 channel, 500x64B, 200x64KiB, 100x1MiB, 100x4MiB batches.",
+  "source_sha256": {
+    "tests/periodic_recovery_bench.cpp": "55ac72bc4ae3a2d178d8b037d8db94d6998571ac06ed65f8184850326d17210f",
+    "include/axon/task/first_result.hpp": "b76fffd3efa641f935589c382cd71c62dcf0d23949ea7ed129729a8439e87179",
+    "include/axon/task/periodic.hpp": "c8728ae0b45cd4a850167e5eeafff7ec741c3b27f162798a5c6e44f970b24f67",
+    "tests/first_result_test.cpp": "09d3a559ad99cf1c1db3fc8986aab514dd2a567d4c5b59dd02ac812868d80317",
+    "tools/rt_network.py": "858c8d46a8d27ae7f4ab14921be511d325de32f1181664690927e3d7a17cb01b"
+  },
+  "binary_sha256": "5afc928dc9a7465edcc2f118d5db54859f32905e2adcd5e7e8bdee0274f26b3b",
+  "pre_isolation": {
+    "id": "updates-133308",
+    "verified_rpc": 14400,
+    "network_irq_profile": [
+      false,
+      false,
+      true
+    ],
+    "samples": [
+      {
+        "dispatch": "single",
+        "iterations": 30000,
+        "cpu": 2,
+        "backup_cpu": -1,
+        "backup_us": 0,
+        "guard_us": 100,
+        "omit_primary_every": 0,
+        "rt_kernel": true,
+        "lock_current": true,
+        "fifo_priority": 50,
+        "period_ns": 1000000,
+        "origin_mono_ns": 28363246597838,
+        "origin_realtime_estimate_ns": 1798291998511165343,
+        "window": 1024,
+        "collector_cpu": 0,
+        "storage_bytes": 1345920,
+        "process_cpu_us": 2982543,
+        "minor_faults": 0,
+        "major_faults": 0,
+        "primary": {
+          "skipped": 0,
+          "exhausted": 0,
+          "already_ready": 0,
+          "expired": 0,
+          "omitted": 0,
+          "computed": 30000,
+          "max_wake_ns": 170097
+        },
+        "backup": {
+          "skipped": 0,
+          "exhausted": 0,
+          "already_ready": 0,
+          "expired": 0,
+          "omitted": 0,
+          "computed": 0,
+          "max_wake_ns": 0
+        },
+        "trace": true,
+        "events_ns": [],
+        "events_dropped": 0,
+        "verified": 30000,
+        "backup_wins": 0,
+        "backup_on_time": 0,
+        "duplicates": 0,
+        "unpublished": 0,
+        "published_late": 0,
+        "publication_straddled_deadline": 0,
+        "on_time_verified": 30000,
+        "deadline_misses": 0,
+        "scheduled_to_publication_ns": {
+          "p50": 17949,
+          "p99": 23607,
+          "p999": 26018,
+          "max": 223394
+        },
+        "condition": "before_exclusion",
+        "trial": 1,
+        "rx_bytes": 3489750961,
+        "irq_counts": [
+          12575,
+          17857,
+          0,
+          0
+        ],
+        "steal_ticks": [
+          0,
+          0
+        ],
+        "utc": "2026-12-26T13:34:22.023189+00:00"
+      },
+      {
+        "dispatch": "recovery",
+        "iterations": 30000,
+        "cpu": 2,
+        "backup_cpu": 3,
+        "backup_us": 50,
+        "guard_us": 100,
+        "omit_primary_every": 0,
+        "rt_kernel": true,
+        "lock_current": true,
+        "fifo_priority": 50,
+        "period_ns": 1000000,
+        "origin_mono_ns": 28393306739356,
+        "origin_realtime_estimate_ns": 1798292028571306819,
+        "window": 1024,
+        "collector_cpu": 0,
+        "storage_bytes": 2443648,
+        "process_cpu_us": 3269828,
+        "minor_faults": 0,
+        "major_faults": 0,
+        "primary": {
+          "skipped": 0,
+          "exhausted": 0,
+          "already_ready": 0,
+          "expired": 0,
+          "omitted": 0,
+          "computed": 30000,
+          "max_wake_ns": 190600
+        },
+        "backup": {
+          "skipped": 0,
+          "exhausted": 0,
+          "already_ready": 29985,
+          "expired": 0,
+          "omitted": 0,
+          "computed": 15,
+          "max_wake_ns": 140720
+        },
+        "trace": true,
+        "events_ns": [
+          {
+            "id": 17478,
+            "on_time": true,
+            "backup_won": true,
+            "primary": {
+              "wake": 111862,
+              "start": 113105,
+              "pre": 132383,
+              "post": 132618,
+              "thread_cpu": 16828
+            },
+            "backup": {
+              "wake": 108579,
+              "start": 109697,
+              "pre": 129326,
+              "post": 129617,
+              "thread_cpu": 17165
+            }
+          },
+          {
+            "id": 24198,
+            "on_time": true,
+            "backup_won": true,
+            "primary": {
+              "wake": 88616,
+              "start": 90351,
+              "pre": 113249,
+              "post": 113384,
+              "thread_cpu": 19603
+            },
+            "backup": {
+              "wake": 83431,
+              "start": 84871,
+              "pre": 103924,
+              "post": 104206,
+              "thread_cpu": 16646
+            }
+          }
+        ],
+        "events_dropped": 0,
+        "verified": 30000,
+        "backup_wins": 2,
+        "backup_on_time": 2,
+        "duplicates": 15,
+        "unpublished": 0,
+        "published_late": 0,
+        "publication_straddled_deadline": 0,
+        "on_time_verified": 30000,
+        "deadline_misses": 0,
+        "scheduled_to_publication_ns": {
+          "p50": 29309,
+          "p99": 38912,
+          "p999": 69827,
+          "max": 371429
+        },
+        "condition": "before_exclusion",
+        "trial": 2,
+        "rx_bytes": 3864080262,
+        "irq_counts": [
+          15861,
+          21114,
+          0,
+          0
+        ],
+        "steal_ticks": [
+          0,
+          0
+        ],
+        "utc": "2026-12-26T13:34:22.023825+00:00"
+      }
+    ]
+  },
+  "host_kernel": "7.0.14-4-pve",
+  "cpu_topology": {
+    "online": 88,
+    "numa": 0,
+    "smt": [
+      [
+        16,
+        60
+      ],
+      [
+        17,
+        61
+      ]
+    ]
+  },
+  "partitions": [
+    {
+      "id": "updates-135935",
+      "verified_rpc": 21600,
+      "network_irq_profile": [
+        false,
+        false,
+        true,
+        false,
+        false,
+        true,
+        false,
+        false,
+        true,
+        false,
+        false,
+        true
+      ],
+      "samples": [
+        {
+          "dispatch": "recovery",
+          "iterations": 30000,
+          "cpu": 2,
+          "backup_cpu": 3,
+          "backup_us": 50,
+          "guard_us": 100,
+          "omit_primary_every": 0,
+          "rt_kernel": true,
+          "lock_current": true,
+          "fifo_priority": 50,
+          "period_ns": 1000000,
+          "origin_mono_ns": 29954588672388,
+          "origin_realtime_estimate_ns": 1798293589853239726,
+          "window": 1024,
+          "collector_cpu": 0,
+          "storage_bytes": 2443648,
+          "process_cpu_us": 3635278,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "primary": {
+            "skipped": 3,
+            "exhausted": 0,
+            "already_ready": 4,
+            "expired": 0,
+            "omitted": 0,
+            "computed": 29993,
+            "max_wake_ns": 2824879
+          },
+          "backup": {
+            "skipped": 3,
+            "exhausted": 0,
+            "already_ready": 29986,
+            "expired": 0,
+            "omitted": 0,
+            "computed": 11,
+            "max_wake_ns": 2551315
+          },
+          "trace": true,
+          "events_ns": [
+            {
+              "id": 5628,
+              "on_time": true,
+              "backup_won": true,
+              "primary": {
+                "wake": -1,
+                "start": -1,
+                "pre": -1,
+                "post": -1,
+                "thread_cpu": 0
+              },
+              "backup": {
+                "wake": 61985,
+                "start": 63053,
+                "pre": 89133,
+                "post": 89224,
+                "thread_cpu": 23777
+              }
+            },
+            {
+              "id": 5629,
+              "on_time": true,
+              "backup_won": true,
+              "primary": {
+                "wake": -1,
+                "start": -1,
+                "pre": -1,
+                "post": -1,
+                "thread_cpu": 0
+              },
+              "backup": {
+                "wake": 61595,
+                "start": 62069,
+                "pre": 76535,
+                "post": 76606,
+                "thread_cpu": 13198
+              }
+            },
+            {
+              "id": 5630,
+              "on_time": true,
+              "backup_won": true,
+              "primary": {
+                "wake": 824879,
+                "start": -1,
+                "pre": -1,
+                "post": -1,
+                "thread_cpu": 0
+              },
+              "backup": {
+                "wake": 61030,
+                "start": 61524,
+                "pre": 75890,
+                "post": 75963,
+                "thread_cpu": 13105
+              }
+            },
+            {
+              "id": 9948,
+              "on_time": true,
+              "backup_won": true,
+              "primary": {
+                "wake": 823880,
+                "start": -1,
+                "pre": -1,
+                "post": -1,
+                "thread_cpu": 0
+              },
+              "backup": {
+                "wake": 61743,
+                "start": 62629,
+                "pre": 83242,
+                "post": 83362,
+                "thread_cpu": 18284
+              }
+            },
+            {
+              "id": 26954,
+              "on_time": true,
+              "backup_won": true,
+              "primary": {
+                "wake": 125174,
+                "start": -1,
+                "pre": -1,
+                "post": -1,
+                "thread_cpu": 0
+              },
+              "backup": {
+                "wake": 60435,
+                "start": 61467,
+                "pre": 101701,
+                "post": 101796,
+                "thread_cpu": 23918
+              }
+            },
+            {
+              "id": 26958,
+              "on_time": true,
+              "backup_won": true,
+              "primary": {
+                "wake": 1,
+                "start": 1038,
+                "pre": 95278,
+                "post": 95593,
+                "thread_cpu": 91938
+              },
+              "backup": {
+                "wake": 69408,
+                "start": 70581,
+                "pre": 93073,
+                "post": 93203,
+                "thread_cpu": 20657
+              }
+            },
+            {
+              "id": 26967,
+              "on_time": true,
+              "backup_won": true,
+              "primary": {
+                "wake": 94460,
+                "start": 103126,
+                "pre": 155401,
+                "post": 155520,
+                "thread_cpu": 40880
+              },
+              "backup": {
+                "wake": 102852,
+                "start": 111547,
+                "pre": 154767,
+                "post": 155011,
+                "thread_cpu": 38836
+              }
+            },
+            {
+              "id": 29872,
+              "on_time": true,
+              "backup_won": true,
+              "primary": {
+                "wake": -1,
+                "start": -1,
+                "pre": -1,
+                "post": -1,
+                "thread_cpu": 0
+              },
+              "backup": {
+                "wake": 59683,
+                "start": 60689,
+                "pre": 79726,
+                "post": 79795,
+                "thread_cpu": 16636
+              }
+            },
+            {
+              "id": 29873,
+              "on_time": true,
+              "backup_won": true,
+              "primary": {
+                "wake": 831739,
+                "start": -1,
+                "pre": -1,
+                "post": -1,
+                "thread_cpu": 0
+              },
+              "backup": {
+                "wake": 63634,
+                "start": 64148,
+                "pre": 78386,
+                "post": 78457,
+                "thread_cpu": 12943
+              }
+            }
+          ],
+          "events_dropped": 0,
+          "verified": 30000,
+          "backup_wins": 9,
+          "backup_on_time": 9,
+          "duplicates": 4,
+          "unpublished": 0,
+          "published_late": 0,
+          "publication_straddled_deadline": 0,
+          "on_time_verified": 30000,
+          "deadline_misses": 0,
+          "scheduled_to_publication_ns": {
+            "p50": 20727,
+            "p99": 21641,
+            "p999": 26837,
+            "max": 270541
+          },
+          "condition": "partition_01",
+          "trial": 1,
+          "rx_bytes": 1548201311,
+          "irq_counts": [
+            3642,
+            5063,
+            0,
+            0
+          ],
+          "steal_ticks": [
+            0,
+            0
+          ],
+          "utc": "2026-12-26T14:00:53.343835+00:00"
+        },
+        {
+          "dispatch": "single",
+          "iterations": 30000,
+          "cpu": 2,
+          "backup_cpu": -1,
+          "backup_us": 0,
+          "guard_us": 100,
+          "omit_primary_every": 0,
+          "rt_kernel": true,
+          "lock_current": true,
+          "fifo_priority": 50,
+          "period_ns": 1000000,
+          "origin_mono_ns": 29984711692339,
+          "origin_realtime_estimate_ns": 1798293619976259667,
+          "window": 1024,
+          "collector_cpu": 0,
+          "storage_bytes": 1345920,
+          "process_cpu_us": 3367399,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "primary": {
+            "skipped": 8,
+            "exhausted": 0,
+            "already_ready": 0,
+            "expired": 0,
+            "omitted": 0,
+            "computed": 29992,
+            "max_wake_ns": 4826942
+          },
+          "backup": {
+            "skipped": 0,
+            "exhausted": 0,
+            "already_ready": 0,
+            "expired": 0,
+            "omitted": 0,
+            "computed": 0,
+            "max_wake_ns": 0
+          },
+          "trace": true,
+          "events_ns": [
+            {
+              "id": 15473,
+              "on_time": false,
+              "backup_won": false,
+              "primary": {
+                "wake": -1,
+                "start": -1,
+                "pre": -1,
+                "post": -1,
+                "thread_cpu": 0
+              },
+              "backup": {
+                "wake": -1,
+                "start": -1,
+                "pre": -1,
+                "post": -1,
+                "thread_cpu": 0
+              }
+            },
+            {
+              "id": 15474,
+              "on_time": false,
+              "backup_won": false,
+              "primary": {
+                "wake": -1,
+                "start": -1,
+                "pre": -1,
+                "post": -1,
+                "thread_cpu": 0
+              },
+              "backup": {
+                "wake": -1,
+                "start": -1,
+                "pre": -1,
+                "post": -1,
+                "thread_cpu": 0
+              }
+            },
+            {
+              "id": 17492,
+              "on_time": false,
+              "backup_won": false,
+              "primary": {
+                "wake": -1,
+                "start": -1,
+                "pre": -1,
+                "post": -1,
+                "thread_cpu": 0
+              },
+              "backup": {
+                "wake": -1,
+                "start": -1,
+                "pre": -1,
+                "post": -1,
+                "thread_cpu": 0
+              }
+            },
+            {
+              "id": 17493,
+              "on_time": false,
+              "backup_won": false,
+              "primary": {
+                "wake": -1,
+                "start": -1,
+                "pre": -1,
+                "post": -1,
+                "thread_cpu": 0
+              },
+              "backup": {
+                "wake": -1,
+                "start": -1,
+                "pre": -1,
+                "post": -1,
+                "thread_cpu": 0
+              }
+            },
+            {
+              "id": 25177,
+              "on_time": false,
+              "backup_won": false,
+              "primary": {
+                "wake": -1,
+                "start": -1,
+                "pre": -1,
+                "post": -1,
+                "thread_cpu": 0
+              },
+              "backup": {
+                "wake": -1,
+                "start": -1,
+                "pre": -1,
+                "post": -1,
+                "thread_cpu": 0
+              }
+            },
+            {
+              "id": 25178,
+              "on_time": false,
+              "backup_won": false,
+              "primary": {
+                "wake": -1,
+                "start": -1,
+                "pre": -1,
+                "post": -1,
+                "thread_cpu": 0
+              },
+              "backup": {
+                "wake": -1,
+                "start": -1,
+                "pre": -1,
+                "post": -1,
+                "thread_cpu": 0
+              }
+            },
+            {
+              "id": 25179,
+              "on_time": false,
+              "backup_won": false,
+              "primary": {
+                "wake": -1,
+                "start": -1,
+                "pre": -1,
+                "post": -1,
+                "thread_cpu": 0
+              },
+              "backup": {
+                "wake": -1,
+                "start": -1,
+                "pre": -1,
+                "post": -1,
+                "thread_cpu": 0
+              }
+            },
+            {
+              "id": 25180,
+              "on_time": false,
+              "backup_won": false,
+              "primary": {
+                "wake": -1,
+                "start": -1,
+                "pre": -1,
+                "post": -1,
+                "thread_cpu": 0
+              },
+              "backup": {
+                "wake": -1,
+                "start": -1,
+                "pre": -1,
+                "post": -1,
+                "thread_cpu": 0
+              }
+            }
+          ],
+          "events_dropped": 0,
+          "verified": 29992,
+          "backup_wins": 0,
+          "backup_on_time": 0,
+          "duplicates": 0,
+          "unpublished": 8,
+          "published_late": 0,
+          "publication_straddled_deadline": 0,
+          "on_time_verified": 29992,
+          "deadline_misses": 8,
+          "scheduled_to_publication_ns": {
+            "p50": 20362,
+            "p99": 21495,
+            "p999": 21827,
+            "max": 857704
+          },
+          "condition": "partition_01",
+          "trial": 2,
+          "rx_bytes": 1705926550,
+          "irq_counts": [
+            3376,
+            5384,
+            0,
+            0
+          ],
+          "steal_ticks": [
+            0,
+            0
+          ],
+          "utc": "2026-12-26T14:00:53.345018+00:00"
+        },
+        {
+          "dispatch": "recovery",
+          "iterations": 30000,
+          "cpu": 2,
+          "backup_cpu": 3,
+          "backup_us": 50,
+          "guard_us": 100,
+          "omit_primary_every": 0,
+          "rt_kernel": true,
+          "lock_current": true,
+          "fifo_priority": 50,
+          "period_ns": 1000000,
+          "origin_mono_ns": 30041950711981,
+          "origin_realtime_estimate_ns": 1798293677215279345,
+          "window": 1024,
+          "collector_cpu": 0,
+          "storage_bytes": 2443648,
+          "process_cpu_us": 3770355,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "primary": {
+            "skipped": 2,
+            "exhausted": 0,
+            "already_ready": 1,
+            "expired": 0,
+            "omitted": 0,
+            "computed": 29997,
+            "max_wake_ns": 2794496
+          },
+          "backup": {
+            "skipped": 7,
+            "exhausted": 0,
+            "already_ready": 29987,
+            "expired": 0,
+            "omitted": 0,
+            "computed": 6,
+            "max_wake_ns": 5756063
+          },
+          "trace": true,
+          "events_ns": [
+            {
+              "id": 1029,
+              "on_time": true,
+              "backup_won": true,
+              "primary": {
+                "wake": 210096,
+                "start": 213921,
+                "pre": 342271,
+                "post": 342402,
+                "thread_cpu": 60236
+              },
+              "backup": {
+                "wake": 247146,
+                "start": 248369,
+                "pre": 339367,
+                "post": 339647,
+                "thread_cpu": 36751
+              }
+            },
+            {
+              "id": 1051,
+              "on_time": true,
+              "backup_won": true,
+              "primary": {
+                "wake": 123941,
+                "start": 127717,
+                "pre": 201796,
+                "post": 202042,
+                "thread_cpu": 59539
+              },
+              "backup": {
+                "wake": 123098,
+                "start": 127452,
+                "pre": 201461,
+                "post": 201696,
+                "thread_cpu": 58922
+              }
+            },
+            {
+              "id": 1052,
+              "on_time": true,
+              "backup_won": true,
+              "primary": {
+                "wake": 185974,
+                "start": 192312,
+                "pre": 261946,
+                "post": 262057,
+                "thread_cpu": 55322
+              },
+              "backup": {
+                "wake": 186631,
+                "start": 192621,
+                "pre": 260831,
+                "post": 260931,
+                "thread_cpu": 54207
+              }
+            },
+            {
+              "id": 1806,
+              "on_time": true,
+              "backup_won": true,
+              "primary": {
+                "wake": -1,
+                "start": -1,
+                "pre": -1,
+                "post": -1,
+                "thread_cpu": 0
+              },
+              "backup": {
+                "wake": 64579,
+                "start": 65691,
+                "pre": 84392,
+                "post": 84625,
+                "thread_cpu": 16405
+              }
+            },
+            {
+              "id": 1807,
+              "on_time": true,
+              "backup_won": true,
+              "primary": {
+                "wake": -1,
+                "start": -1,
+                "pre": -1,
+                "post": -1,
+                "thread_cpu": 0
+              },
+              "backup": {
+                "wake": 84217,
+                "start": 85338,
+                "pre": 103496,
+                "post": 103724,
+                "thread_cpu": 16081
+              }
+            },
+            {
+              "id": 1808,
+              "on_time": true,
+              "backup_won": true,
+              "primary": {
+                "wake": 794496,
+                "start": -1,
+                "pre": -1,
+                "post": -1,
+                "thread_cpu": 0
+              },
+              "backup": {
+                "wake": 84062,
+                "start": 85058,
+                "pre": 103065,
+                "post": 103280,
+                "thread_cpu": 15899
+              }
+            }
+          ],
+          "events_dropped": 0,
+          "verified": 30000,
+          "backup_wins": 6,
+          "backup_on_time": 6,
+          "duplicates": 3,
+          "unpublished": 0,
+          "published_late": 0,
+          "publication_straddled_deadline": 0,
+          "on_time_verified": 30000,
+          "deadline_misses": 0,
+          "scheduled_to_publication_ns": {
+            "p50": 19771,
+            "p99": 20610,
+            "p999": 26447,
+            "max": 339647
+          },
+          "condition": "partition_02",
+          "trial": 1,
+          "rx_bytes": 1598613554,
+          "irq_counts": [
+            4393,
+            5310,
+            0,
+            0
+          ],
+          "steal_ticks": [
+            0,
+            0
+          ],
+          "utc": "2026-12-26T14:01:50.717088+00:00"
+        },
+        {
+          "dispatch": "recovery",
+          "iterations": 30000,
+          "cpu": 2,
+          "backup_cpu": 3,
+          "backup_us": 50,
+          "guard_us": 100,
+          "omit_primary_every": 0,
+          "rt_kernel": true,
+          "lock_current": true,
+          "fifo_priority": 50,
+          "period_ns": 1000000,
+          "origin_mono_ns": 30098765299109,
+          "origin_realtime_estimate_ns": 1798293734029866510,
+          "window": 1024,
+          "collector_cpu": 0,
+          "storage_bytes": 2443648,
+          "process_cpu_us": 3696672,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "primary": {
+            "skipped": 5,
+            "exhausted": 0,
+            "already_ready": 3,
+            "expired": 0,
+            "omitted": 0,
+            "computed": 29992,
+            "max_wake_ns": 3216761
+          },
+          "backup": {
+            "skipped": 0,
+            "exhausted": 0,
+            "already_ready": 29986,
+            "expired": 0,
+            "omitted": 0,
+            "computed": 14,
+            "max_wake_ns": 618110
+          },
+          "trace": true,
+          "events_ns": [
+            {
+              "id": 3059,
+              "on_time": true,
+              "backup_won": true,
+              "primary": {
+                "wake": -1,
+                "start": -1,
+                "pre": -1,
+                "post": -1,
+                "thread_cpu": 0
+              },
+              "backup": {
+                "wake": 74001,
+                "start": 75240,
+                "pre": 102090,
+                "post": 102208,
+                "thread_cpu": 24471
+              }
+            },
+            {
+              "id": 3060,
+              "on_time": true,
+              "backup_won": true,
+              "primary": {
+                "wake": -1,
+                "start": -1,
+                "pre": -1,
+                "post": -1,
+                "thread_cpu": 0
+              },
+              "backup": {
+                "wake": 112770,
+                "start": 113803,
+                "pre": 140918,
+                "post": 141208,
+                "thread_cpu": 17536
+              }
+            },
+            {
+              "id": 3061,
+              "on_time": true,
+              "backup_won": true,
+              "primary": {
+                "wake": -1,
+                "start": -1,
+                "pre": -1,
+                "post": -1,
+                "thread_cpu": 0
+              },
+              "backup": {
+                "wake": 114223,
+                "start": 123555,
+                "pre": 142709,
+                "post": 142794,
+                "thread_cpu": 16950
+              }
+            },
+            {
+              "id": 3062,
+              "on_time": true,
+              "backup_won": true,
+              "primary": {
+                "wake": 216761,
+                "start": -1,
+                "pre": -1,
+                "post": -1,
+                "thread_cpu": 0
+              },
+              "backup": {
+                "wake": 125855,
+                "start": 126884,
+                "pre": 146109,
+                "post": 146180,
+                "thread_cpu": 16989
+              }
+            },
+            {
+              "id": 5839,
+              "on_time": true,
+              "backup_won": true,
+              "primary": {
+                "wake": 387009,
+                "start": -1,
+                "pre": -1,
+                "post": -1,
+                "thread_cpu": 0
+              },
+              "backup": {
+                "wake": 73154,
+                "start": 74262,
+                "pre": 99608,
+                "post": 99837,
+                "thread_cpu": 22790
+              }
+            },
+            {
+              "id": 23223,
+              "on_time": true,
+              "backup_won": true,
+              "primary": {
+                "wake": -1,
+                "start": -1,
+                "pre": -1,
+                "post": -1,
+                "thread_cpu": 0
+              },
+              "backup": {
+                "wake": 67050,
+                "start": 76496,
+                "pre": 102075,
+                "post": 102383,
+                "thread_cpu": 23300
+              }
+            },
+            {
+              "id": 23224,
+              "on_time": true,
+              "backup_won": true,
+              "primary": {
+                "wake": -1,
+                "start": -1,
+                "pre": -1,
+                "post": -1,
+                "thread_cpu": 0
+              },
+              "backup": {
+                "wake": 112511,
+                "start": 113544,
+                "pre": 139772,
+                "post": 139958,
+                "thread_cpu": 24099
+              }
+            },
+            {
+              "id": 23225,
+              "on_time": true,
+              "backup_won": true,
+              "primary": {
+                "wake": 389677,
+                "start": -1,
+                "pre": -1,
+                "post": -1,
+                "thread_cpu": 0
+              },
+              "backup": {
+                "wake": 112517,
+                "start": 113545,
+                "pre": 139900,
+                "post": 140123,
+                "thread_cpu": 24123
+              }
+            }
+          ],
+          "events_dropped": 0,
+          "verified": 30000,
+          "backup_wins": 8,
+          "backup_on_time": 8,
+          "duplicates": 6,
+          "unpublished": 0,
+          "published_late": 0,
+          "publication_straddled_deadline": 0,
+          "on_time_verified": 30000,
+          "deadline_misses": 0,
+          "scheduled_to_publication_ns": {
+            "p50": 16233,
+            "p99": 21778,
+            "p999": 29965,
+            "max": 281599
+          },
+          "condition": "partition_03",
+          "trial": 1,
+          "rx_bytes": 1673182898,
+          "irq_counts": [
+            5176,
+            4400,
+            0,
+            0
+          ],
+          "steal_ticks": [
+            0,
+            0
+          ],
+          "utc": "2026-12-26T14:02:47.469084+00:00"
+        },
+        {
+          "dispatch": "recovery",
+          "iterations": 30000,
+          "cpu": 2,
+          "backup_cpu": 3,
+          "backup_us": 50,
+          "guard_us": 100,
+          "omit_primary_every": 0,
+          "rt_kernel": true,
+          "lock_current": true,
+          "fifo_priority": 50,
+          "period_ns": 1000000,
+          "origin_mono_ns": 30155610796191,
+          "origin_realtime_estimate_ns": 1798293790875363550,
+          "window": 1024,
+          "collector_cpu": 0,
+          "storage_bytes": 2443648,
+          "process_cpu_us": 3702013,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "primary": {
+            "skipped": 11,
+            "exhausted": 0,
+            "already_ready": 2,
+            "expired": 0,
+            "omitted": 0,
+            "computed": 29987,
+            "max_wake_ns": 4737123
+          },
+          "backup": {
+            "skipped": 14,
+            "exhausted": 0,
+            "already_ready": 29972,
+            "expired": 0,
+            "omitted": 0,
+            "computed": 14,
+            "max_wake_ns": 4678036
+          },
+          "trace": true,
+          "events_ns": [
+            {
+              "id": 8166,
+              "on_time": true,
+              "backup_won": true,
+              "primary": {
+                "wake": -1,
+                "start": -1,
+                "pre": -1,
+                "post": -1,
+                "thread_cpu": 0
+              },
+              "backup": {
+                "wake": 64560,
+                "start": 65896,
+                "pre": 90815,
+                "post": 90901,
+                "thread_cpu": 22693
+              }
+            },
+            {
+              "id": 8167,
+              "on_time": true,
+              "backup_won": true,
+              "primary": {
+                "wake": -1,
+                "start": -1,
+                "pre": -1,
+                "post": -1,
+                "thread_cpu": 0
+              },
+              "backup": {
+                "wake": 84302,
+                "start": 85508,
+                "pre": 103745,
+                "post": 103858,
+                "thread_cpu": 16026
+              }
+            },
+            {
+              "id": 8168,
+              "on_time": true,
+              "backup_won": true,
+              "primary": {
+                "wake": 897643,
+                "start": -1,
+                "pre": -1,
+                "post": -1,
+                "thread_cpu": 0
+              },
+              "backup": {
+                "wake": 66037,
+                "start": 66538,
+                "pre": 81396,
+                "post": 81482,
+                "thread_cpu": 13437
+              }
+            },
+            {
+              "id": 10271,
+              "on_time": true,
+              "backup_won": true,
+              "primary": {
+                "wake": 122180,
+                "start": 130097,
+                "pre": 191406,
+                "post": 191517,
+                "thread_cpu": 56438
+              },
+              "backup": {
+                "wake": 62828,
+                "start": 74659,
+                "pre": 191086,
+                "post": 191186,
+                "thread_cpu": 104635
+              }
+            },
+            {
+              "id": 12098,
+              "on_time": false,
+              "backup_won": false,
+              "primary": {
+                "wake": -1,
+                "start": -1,
+                "pre": -1,
+                "post": -1,
+                "thread_cpu": 0
+              },
+              "backup": {
+                "wake": -1,
+                "start": -1,
+                "pre": -1,
+                "post": -1,
+                "thread_cpu": 0
+              }
+            },
+            {
+              "id": 14862,
+              "on_time": false,
+              "backup_won": false,
+              "primary": {
+                "wake": -1,
+                "start": -1,
+                "pre": -1,
+                "post": -1,
+                "thread_cpu": 0
+              },
+              "backup": {
+                "wake": -1,
+                "start": -1,
+                "pre": -1,
+                "post": -1,
+                "thread_cpu": 0
+              }
+            },
+            {
+              "id": 14863,
+              "on_time": false,
+              "backup_won": false,
+              "primary": {
+                "wake": -1,
+                "start": -1,
+                "pre": -1,
+                "post": -1,
+                "thread_cpu": 0
+              },
+              "backup": {
+                "wake": -1,
+                "start": -1,
+                "pre": -1,
+                "post": -1,
+                "thread_cpu": 0
+              }
+            },
+            {
+              "id": 14864,
+              "on_time": false,
+              "backup_won": false,
+              "primary": {
+                "wake": -1,
+                "start": -1,
+                "pre": -1,
+                "post": -1,
+                "thread_cpu": 0
+              },
+              "backup": {
+                "wake": -1,
+                "start": -1,
+                "pre": -1,
+                "post": -1,
+                "thread_cpu": 0
+              }
+            },
+            {
+              "id": 14865,
+              "on_time": false,
+              "backup_won": false,
+              "primary": {
+                "wake": -1,
+                "start": -1,
+                "pre": -1,
+                "post": -1,
+                "thread_cpu": 0
+              },
+              "backup": {
+                "wake": -1,
+                "start": -1,
+                "pre": -1,
+                "post": -1,
+                "thread_cpu": 0
+              }
+            },
+            {
+              "id": 14866,
+              "on_time": true,
+              "backup_won": true,
+              "primary": {
+                "wake": 737123,
+                "start": 738222,
+                "pre": 757516,
+                "post": 757820,
+                "thread_cpu": 17081
+              },
+              "backup": {
+                "wake": 728036,
+                "start": 729324,
+                "pre": 750056,
+                "post": 750313,
+                "thread_cpu": 18352
+              }
+            },
+            {
+              "id": 17778,
+              "on_time": true,
+              "backup_won": true,
+              "primary": {
+                "wake": -1,
+                "start": -1,
+                "pre": -1,
+                "post": -1,
+                "thread_cpu": 0
+              },
+              "backup": {
+                "wake": 64188,
+                "start": 65246,
+                "pre": 90044,
+                "post": 90157,
+                "thread_cpu": 22496
+              }
+            },
+            {
+              "id": 17779,
+              "on_time": true,
+              "backup_won": true,
+              "primary": {
+                "wake": -1,
+                "start": -1,
+                "pre": -1,
+                "post": -1,
+                "thread_cpu": 0
+              },
+              "backup": {
+                "wake": 84131,
+                "start": 85168,
+                "pre": 103051,
+                "post": 103275,
+                "thread_cpu": 15811
+              }
+            },
+            {
+              "id": 17780,
+              "on_time": true,
+              "backup_won": true,
+              "primary": {
+                "wake": 721825,
+                "start": -1,
+                "pre": -1,
+                "post": -1,
+                "thread_cpu": 0
+              },
+              "backup": {
+                "wake": 84284,
+                "start": 85301,
+                "pre": 103033,
+                "post": 103253,
+                "thread_cpu": 15653
+              }
+            },
+            {
+              "id": 22011,
+              "on_time": true,
+              "backup_won": true,
+              "primary": {
+                "wake": 196166,
+                "start": 197223,
+                "pre": 216056,
+                "post": 216353,
+                "thread_cpu": 16669
+              },
+              "backup": {
+                "wake": 186920,
+                "start": 188232,
+                "pre": 206562,
+                "post": 206690,
+                "thread_cpu": 16043
+              }
+            },
+            {
+              "id": 26574,
+              "on_time": false,
+              "backup_won": false,
+              "primary": {
+                "wake": -1,
+                "start": -1,
+                "pre": -1,
+                "post": -1,
+                "thread_cpu": 0
+              },
+              "backup": {
+                "wake": -1,
+                "start": -1,
+                "pre": -1,
+                "post": -1,
+                "thread_cpu": 0
+              }
+            },
+            {
+              "id": 26575,
+              "on_time": false,
+              "backup_won": false,
+              "primary": {
+                "wake": -1,
+                "start": -1,
+                "pre": -1,
+                "post": -1,
+                "thread_cpu": 0
+              },
+              "backup": {
+                "wake": -1,
+                "start": -1,
+                "pre": -1,
+                "post": -1,
+                "thread_cpu": 0
+              }
+            }
+          ],
+          "events_dropped": 0,
+          "verified": 29993,
+          "backup_wins": 9,
+          "backup_on_time": 9,
+          "duplicates": 8,
+          "unpublished": 7,
+          "published_late": 0,
+          "publication_straddled_deadline": 0,
+          "on_time_verified": 29993,
+          "deadline_misses": 7,
+          "scheduled_to_publication_ns": {
+            "p50": 19937,
+            "p99": 20807,
+            "p999": 25330,
+            "max": 750313
+          },
+          "condition": "partition_04",
+          "trial": 1,
+          "rx_bytes": 1875504950,
+          "irq_counts": [
+            5805,
+            4532,
+            0,
+            0
+          ],
+          "steal_ticks": [
+            0,
+            0
+          ],
+          "utc": "2026-12-26T14:03:44.342928+00:00"
+        }
+      ],
+      "host": {
+        "mode": "partition",
+        "reserved": [
+          16,
+          17,
+          60,
+          61
+        ],
+        "logical_cpu": [
+          [
+            60
+          ],
+          [
+            17
+          ]
+        ],
+        "helpers": [
+          14,
+          63
+        ],
+        "root_isolated": "14,16-17,60-61,63",
+        "mask_checks": 506,
+        "restored": true,
+        "seconds": 257.8977578431368,
+        "irq": {
+          "14": {
+            "warnings": [],
+            "busy_pct": 78.51649424165528,
+            "steal_pct": 0.0,
+            "total_ticks": 25615,
+            "busy_ticks": 20112,
+            "steal_ticks": 0,
+            "interrupts_by_source": {
+              "CAL Function call interrupts": 187491,
+              "IWI IRQ work interrupts": 16,
+              "TLB TLB shootdowns": 9,
+              "NMI Non-maskable interrupts": 20,
+              "PIN Posted-interrupt notification event": 198,
+              "PMI Performance monitoring interrupts": 20,
+              "RES Rescheduling interrupts": 5985,
+              "LOC Local timer interrupts": 232425
+            },
+            "hardware_irq": 0,
+            "timer": 232425,
+            "reschedule": 5985,
+            "ipi": 187516,
+            "other": 238,
+            "softirqs_by_source": {
+              "BLOCK": 2000,
+              "NET_RX": 1505,
+              "RCU": 13625,
+              "SCHED": 209,
+              "TIMER": 209
+            },
+            "softirq": 17548,
+            "valid": true
+          },
+          "16": {
+            "warnings": [],
+            "busy_pct": 0.0,
+            "steal_pct": 0.0,
+            "total_ticks": 25774,
+            "busy_ticks": 0,
+            "steal_ticks": 0,
+            "interrupts_by_source": {
+              "CAL Function call interrupts": 126,
+              "TLB TLB shootdowns": 10,
+              "LOC Local timer interrupts": 92
+            },
+            "hardware_irq": 0,
+            "timer": 92,
+            "reschedule": 0,
+            "ipi": 136,
+            "other": 0,
+            "softirqs_by_source": {
+              "RCU": 6,
+              "TIMER": 5
+            },
+            "softirq": 11,
+            "valid": true
+          },
+          "17": {
+            "warnings": [],
+            "busy_pct": 9.98126446493516,
+            "steal_pct": 0.0,
+            "total_ticks": 27221,
+            "busy_ticks": 2717,
+            "steal_ticks": 0,
+            "interrupts_by_source": {
+              "CAL Function call interrupts": 1415,
+              "IWI IRQ work interrupts": 8,
+              "TLB TLB shootdowns": 23,
+              "NMI Non-maskable interrupts": 1,
+              "PIN Posted-interrupt notification event": 150,
+              "PMI Performance monitoring interrupts": 1,
+              "RES Rescheduling interrupts": 1,
+              "LOC Local timer interrupts": 308573
+            },
+            "hardware_irq": 0,
+            "timer": 308573,
+            "reschedule": 1,
+            "ipi": 1446,
+            "other": 152,
+            "softirqs_by_source": {
+              "RCU": 8483,
+              "TIMER": 34
+            },
+            "softirq": 8517,
+            "valid": true
+          },
+          "60": {
+            "warnings": [],
+            "busy_pct": 2.1215743191325878,
+            "steal_pct": 0.0,
+            "total_ticks": 23426,
+            "busy_ticks": 497,
+            "steal_ticks": 0,
+            "interrupts_by_source": {
+              "75 IR-PCI-MSIX-0000:01:00.0   13-edge      mpt2sas0-msix13": 181,
+              "CAL Function call interrupts": 2638,
+              "IWI IRQ work interrupts": 8,
+              "TLB TLB shootdowns": 20,
+              "NMI Non-maskable interrupts": 3,
+              "PIN Posted-interrupt notification event": 153,
+              "PMI Performance monitoring interrupts": 3,
+              "LOC Local timer interrupts": 372700
+            },
+            "hardware_irq": 181,
+            "timer": 372700,
+            "reschedule": 0,
+            "ipi": 2666,
+            "other": 159,
+            "softirqs_by_source": {
+              "RCU": 10108,
+              "SCHED": 7,
+              "TIMER": 117
+            },
+            "softirq": 10232,
+            "valid": true
+          },
+          "61": {
+            "warnings": [],
+            "busy_pct": 0.0,
+            "steal_pct": 0.0,
+            "total_ticks": 25773,
+            "busy_ticks": 0,
+            "steal_ticks": 0,
+            "interrupts_by_source": {
+              "382 IR-PCI-MSIX-0000:02:00.0   30-edge      nvme0q30": 731,
+              "CAL Function call interrupts": 126,
+              "TLB TLB shootdowns": 5,
+              "LOC Local timer interrupts": 154
+            },
+            "hardware_irq": 731,
+            "timer": 154,
+            "reschedule": 0,
+            "ipi": 131,
+            "other": 0,
+            "softirqs_by_source": {
+              "RCU": 59,
+              "SCHED": 3,
+              "TIMER": 46
+            },
+            "softirq": 108,
+            "valid": true
+          },
+          "63": {
+            "warnings": [],
+            "busy_pct": 0.0,
+            "steal_pct": 0.0,
+            "total_ticks": 25774,
+            "busy_ticks": 0,
+            "steal_ticks": 0,
+            "interrupts_by_source": {
+              "76 IR-PCI-MSIX-0000:01:00.0   14-edge      mpt2sas0-msix14": 315,
+              "CAL Function call interrupts": 70,
+              "TLB TLB shootdowns": 6,
+              "LOC Local timer interrupts": 149
+            },
+            "hardware_irq": 315,
+            "timer": 149,
+            "reschedule": 0,
+            "ipi": 76,
+            "other": 0,
+            "softirqs_by_source": {
+              "RCU": 55,
+              "SCHED": 1,
+              "TIMER": 59
+            },
+            "softirq": 115,
+            "valid": true
+          }
+        },
+        "observation": [
+          [
+            {
+              "dispatch": "recovery",
+              "interval": {
+                "window_ns": 30003007330,
+                "uncertainty_ns": 569184,
+                "wait_ns": [
+                  219380,
+                  16548
+                ],
+                "runtime_ns": [
+                  4186438391,
+                  872789424
+                ]
+              },
+              "events": [
+                {
+                  "id": 5628,
+                  "window_ns": 3005089,
+                  "uncertainty_ns": 565287,
+                  "wait_ns": [
+                    0,
+                    0
+                  ],
+                  "runtime_ns": [
+                    1114851,
+                    134150
+                  ]
+                },
+                {
+                  "id": 5629,
+                  "window_ns": 6007438,
+                  "uncertainty_ns": 565287,
+                  "wait_ns": [
+                    0,
+                    0
+                  ],
+                  "runtime_ns": [
+                    1457328,
+                    253001
+                  ]
+                },
+                {
+                  "id": 5630,
+                  "window_ns": 6007438,
+                  "uncertainty_ns": 565286,
+                  "wait_ns": [
+                    0,
+                    0
+                  ],
+                  "runtime_ns": [
+                    1457328,
+                    253001
+                  ]
+                },
+                {
+                  "id": 9948,
+                  "window_ns": 3008679,
+                  "uncertainty_ns": 562297,
+                  "wait_ns": [
+                    0,
+                    0
+                  ],
+                  "runtime_ns": [
+                    1387913,
+                    120874
+                  ]
+                },
+                {
+                  "id": 26954,
+                  "window_ns": 5962792,
+                  "uncertainty_ns": 550523,
+                  "wait_ns": [
+                    0,
+                    0
+                  ],
+                  "runtime_ns": [
+                    1036201,
+                    222735
+                  ]
+                },
+                {
+                  "id": 26958,
+                  "window_ns": 3008608,
+                  "uncertainty_ns": 550520,
+                  "wait_ns": [
+                    0,
+                    0
+                  ],
+                  "runtime_ns": [
+                    584755,
+                    106651
+                  ]
+                },
+                {
+                  "id": 26967,
+                  "window_ns": 2994555,
+                  "uncertainty_ns": 550514,
+                  "wait_ns": [
+                    0,
+                    0
+                  ],
+                  "runtime_ns": [
+                    587296,
+                    205311
+                  ]
+                },
+                {
+                  "id": 29872,
+                  "window_ns": 5991827,
+                  "uncertainty_ns": 548502,
+                  "wait_ns": [
+                    0,
+                    0
+                  ],
+                  "runtime_ns": [
+                    1589885,
+                    315136
+                  ]
+                },
+                {
+                  "id": 29873,
+                  "window_ns": 5991827,
+                  "uncertainty_ns": 548501,
+                  "wait_ns": [
+                    0,
+                    0
+                  ],
+                  "runtime_ns": [
+                    1589885,
+                    315136
+                  ]
+                }
+              ],
+              "host_estimate_ns": [
+                1146275923199082,
+                1146305923187584
+              ],
+              "switches_full_coverage": false
+            },
+            {
+              "dispatch": "single",
+              "interval": {
+                "window_ns": 30003020572,
+                "uncertainty_ns": 548328,
+                "wait_ns": [
+                  106420,
+                  13533
+                ],
+                "runtime_ns": [
+                  4187325397,
+                  236705948
+                ]
+              },
+              "events": [
+                {
+                  "id": 15473,
+                  "window_ns": 5996972,
+                  "uncertainty_ns": 537616,
+                  "wait_ns": [
+                    0,
+                    0
+                  ],
+                  "runtime_ns": [
+                    1373945,
+                    960859
+                  ]
+                },
+                {
+                  "id": 15474,
+                  "window_ns": 3002278,
+                  "uncertainty_ns": 537615,
+                  "wait_ns": [
+                    0,
+                    0
+                  ],
+                  "runtime_ns": [
+                    812288,
+                    807461
+                  ]
+                },
+                {
+                  "id": 17492,
+                  "window_ns": 6008448,
+                  "uncertainty_ns": 536218,
+                  "wait_ns": [
+                    0,
+                    0
+                  ],
+                  "runtime_ns": [
+                    1460940,
+                    0
+                  ]
+                },
+                {
+                  "id": 17493,
+                  "window_ns": 3008229,
+                  "uncertainty_ns": 536217,
+                  "wait_ns": [
+                    0,
+                    0
+                  ],
+                  "runtime_ns": [
+                    1070774,
+                    0
+                  ]
+                },
+                {
+                  "id": 25177,
+                  "window_ns": 5990015,
+                  "uncertainty_ns": 530897,
+                  "wait_ns": [
+                    0,
+                    0
+                  ],
+                  "runtime_ns": [
+                    1250718,
+                    81192
+                  ]
+                },
+                {
+                  "id": 25178,
+                  "window_ns": 5990015,
+                  "uncertainty_ns": 530897,
+                  "wait_ns": [
+                    0,
+                    0
+                  ],
+                  "runtime_ns": [
+                    1250718,
+                    81192
+                  ]
+                },
+                {
+                  "id": 25179,
+                  "window_ns": 3031360,
+                  "uncertainty_ns": 530896,
+                  "wait_ns": [
+                    0,
+                    0
+                  ],
+                  "runtime_ns": [
+                    0,
+                    45240
+                  ]
+                },
+                {
+                  "id": 25180,
+                  "window_ns": 6033877,
+                  "uncertainty_ns": 530895,
+                  "wait_ns": [
+                    0,
+                    0
+                  ],
+                  "runtime_ns": [
+                    346608,
+                    80733
+                  ]
+                }
+              ],
+              "host_estimate_ns": [
+                1146306046207488,
+                1146336046195990
+              ],
+              "switches_full_coverage": false
+            }
+          ],
+          [
+            {
+              "dispatch": "recovery",
+              "interval": {
+                "window_ns": 30002996739,
+                "uncertainty_ns": 543422,
+                "wait_ns": [
+                  134103,
+                  34364
+                ],
+                "runtime_ns": [
+                  4185912489,
+                  1390634388
+                ]
+              },
+              "events": [
+                {
+                  "id": 1029,
+                  "window_ns": 3000090,
+                  "uncertainty_ns": 496864,
+                  "wait_ns": [
+                    0,
+                    0
+                  ],
+                  "runtime_ns": [
+                    735939,
+                    396140
+                  ]
+                },
+                {
+                  "id": 1051,
+                  "window_ns": 6019994,
+                  "uncertainty_ns": 496899,
+                  "wait_ns": [
+                    0,
+                    0
+                  ],
+                  "runtime_ns": [
+                    1377523,
+                    707478
+                  ]
+                },
+                {
+                  "id": 1052,
+                  "window_ns": 6019994,
+                  "uncertainty_ns": 496901,
+                  "wait_ns": [
+                    0,
+                    0
+                  ],
+                  "runtime_ns": [
+                    1377523,
+                    707478
+                  ]
+                },
+                {
+                  "id": 1806,
+                  "window_ns": 3001460,
+                  "uncertainty_ns": 498113,
+                  "wait_ns": [
+                    0,
+                    0
+                  ],
+                  "runtime_ns": [
+                    1099020,
+                    185617
+                  ]
+                },
+                {
+                  "id": 1807,
+                  "window_ns": 5996250,
+                  "uncertainty_ns": 498114,
+                  "wait_ns": [
+                    0,
+                    0
+                  ],
+                  "runtime_ns": [
+                    1447956,
+                    311952
+                  ]
+                },
+                {
+                  "id": 1808,
+                  "window_ns": 5996250,
+                  "uncertainty_ns": 498116,
+                  "wait_ns": [
+                    0,
+                    0
+                  ],
+                  "runtime_ns": [
+                    1447956,
+                    311952
+                  ]
+                }
+              ],
+              "host_estimate_ns": [
+                1146363285216213,
+                1146393285220105
+              ],
+              "switches_full_coverage": true
+            }
+          ],
+          [
+            {
+              "dispatch": "recovery",
+              "interval": {
+                "window_ns": 30002940333,
+                "uncertainty_ns": 519755,
+                "wait_ns": [
+                  4594,
+                  416584
+                ],
+                "runtime_ns": [
+                  3730915536,
+                  1746589422
+                ]
+              },
+              "events": [
+                {
+                  "id": 3059,
+                  "window_ns": 6026145,
+                  "uncertainty_ns": 511817,
+                  "wait_ns": [
+                    0,
+                    0
+                  ],
+                  "runtime_ns": [
+                    1245113,
+                    434781
+                  ]
+                },
+                {
+                  "id": 3060,
+                  "window_ns": 3021122,
+                  "uncertainty_ns": 511817,
+                  "wait_ns": [
+                    0,
+                    0
+                  ],
+                  "runtime_ns": [
+                    621011,
+                    227518
+                  ]
+                },
+                {
+                  "id": 3061,
+                  "window_ns": 5991449,
+                  "uncertainty_ns": 511818,
+                  "wait_ns": [
+                    0,
+                    0
+                  ],
+                  "runtime_ns": [
+                    1055379,
+                    412358
+                  ]
+                },
+                {
+                  "id": 3062,
+                  "window_ns": 5991449,
+                  "uncertainty_ns": 511818,
+                  "wait_ns": [
+                    0,
+                    0
+                  ],
+                  "runtime_ns": [
+                    1055379,
+                    412358
+                  ]
+                },
+                {
+                  "id": 5839,
+                  "window_ns": 6029311,
+                  "uncertainty_ns": 512636,
+                  "wait_ns": [
+                    0,
+                    0
+                  ],
+                  "runtime_ns": [
+                    1299948,
+                    417712
+                  ]
+                },
+                {
+                  "id": 23223,
+                  "window_ns": 2988979,
+                  "uncertainty_ns": 517758,
+                  "wait_ns": [
+                    0,
+                    0
+                  ],
+                  "runtime_ns": [
+                    972578,
+                    215978
+                  ]
+                },
+                {
+                  "id": 23224,
+                  "window_ns": 5986727,
+                  "uncertainty_ns": 517759,
+                  "wait_ns": [
+                    0,
+                    0
+                  ],
+                  "runtime_ns": [
+                    1399890,
+                    426025
+                  ]
+                },
+                {
+                  "id": 23225,
+                  "window_ns": 5986727,
+                  "uncertainty_ns": 517759,
+                  "wait_ns": [
+                    0,
+                    0
+                  ],
+                  "runtime_ns": [
+                    1399890,
+                    426025
+                  ]
+                }
+              ],
+              "host_estimate_ns": [
+                1146420099786697,
+                1146450099809271
+              ],
+              "switches_full_coverage": true
+            }
+          ],
+          [
+            {
+              "dispatch": "recovery",
+              "interval": {
+                "window_ns": 30006001460,
+                "uncertainty_ns": 638322,
+                "wait_ns": [
+                  177039,
+                  30036
+                ],
+                "runtime_ns": [
+                  4186136710,
+                  1244632876
+                ]
+              },
+              "events": [
+                {
+                  "id": 8166,
+                  "window_ns": 6003494,
+                  "uncertainty_ns": 630144,
+                  "wait_ns": [
+                    0,
+                    0
+                  ],
+                  "runtime_ns": [
+                    1440340,
+                    345894
+                  ]
+                },
+                {
+                  "id": 8167,
+                  "window_ns": 6003494,
+                  "uncertainty_ns": 630143,
+                  "wait_ns": [
+                    0,
+                    0
+                  ],
+                  "runtime_ns": [
+                    1440340,
+                    345894
+                  ]
+                },
+                {
+                  "id": 8168,
+                  "window_ns": 6003589,
+                  "uncertainty_ns": 630142,
+                  "wait_ns": [
+                    0,
+                    0
+                  ],
+                  "runtime_ns": [
+                    597867,
+                    288183
+                  ]
+                },
+                {
+                  "id": 10271,
+                  "window_ns": 6028025,
+                  "uncertainty_ns": 628036,
+                  "wait_ns": [
+                    0,
+                    0
+                  ],
+                  "runtime_ns": [
+                    1014841,
+                    429959
+                  ]
+                },
+                {
+                  "id": 12098,
+                  "window_ns": 6039317,
+                  "uncertainty_ns": 626205,
+                  "wait_ns": [
+                    0,
+                    0
+                  ],
+                  "runtime_ns": [
+                    1593466,
+                    1263545
+                  ]
+                },
+                {
+                  "id": 14862,
+                  "window_ns": 6009655,
+                  "uncertainty_ns": 623437,
+                  "wait_ns": [
+                    0,
+                    0
+                  ],
+                  "runtime_ns": [
+                    1226336,
+                    1061011
+                  ]
+                },
+                {
+                  "id": 14863,
+                  "window_ns": 6009655,
+                  "uncertainty_ns": 623436,
+                  "wait_ns": [
+                    0,
+                    0
+                  ],
+                  "runtime_ns": [
+                    1226336,
+                    1061011
+                  ]
+                },
+                {
+                  "id": 14864,
+                  "window_ns": 6001354,
+                  "uncertainty_ns": 623435,
+                  "wait_ns": [
+                    0,
+                    0
+                  ],
+                  "runtime_ns": [
+                    337003,
+                    155989
+                  ]
+                },
+                {
+                  "id": 14865,
+                  "window_ns": 6001354,
+                  "uncertainty_ns": 623434,
+                  "wait_ns": [
+                    0,
+                    0
+                  ],
+                  "runtime_ns": [
+                    337003,
+                    155989
+                  ]
+                },
+                {
+                  "id": 14866,
+                  "window_ns": 6001354,
+                  "uncertainty_ns": 623433,
+                  "wait_ns": [
+                    0,
+                    0
+                  ],
+                  "runtime_ns": [
+                    337003,
+                    155989
+                  ]
+                },
+                {
+                  "id": 17778,
+                  "window_ns": 5988468,
+                  "uncertainty_ns": 620517,
+                  "wait_ns": [
+                    0,
+                    0
+                  ],
+                  "runtime_ns": [
+                    1484131,
+                    322403
+                  ]
+                },
+                {
+                  "id": 17779,
+                  "window_ns": 5988468,
+                  "uncertainty_ns": 620516,
+                  "wait_ns": [
+                    0,
+                    0
+                  ],
+                  "runtime_ns": [
+                    1484131,
+                    322403
+                  ]
+                },
+                {
+                  "id": 17780,
+                  "window_ns": 5999606,
+                  "uncertainty_ns": 620515,
+                  "wait_ns": [
+                    0,
+                    0
+                  ],
+                  "runtime_ns": [
+                    597561,
+                    280838
+                  ]
+                },
+                {
+                  "id": 22011,
+                  "window_ns": 6002505,
+                  "uncertainty_ns": 616278,
+                  "wait_ns": [
+                    0,
+                    0
+                  ],
+                  "runtime_ns": [
+                    1013034,
+                    438587
+                  ]
+                },
+                {
+                  "id": 26574,
+                  "window_ns": 5999704,
+                  "uncertainty_ns": 611708,
+                  "wait_ns": [
+                    0,
+                    0
+                  ],
+                  "runtime_ns": [
+                    1446177,
+                    1152963
+                  ]
+                },
+                {
+                  "id": 26575,
+                  "window_ns": 5999704,
+                  "uncertainty_ns": 611707,
+                  "wait_ns": [
+                    0,
+                    0
+                  ],
+                  "runtime_ns": [
+                    1446177,
+                    1152963
+                  ]
+                }
+              ],
+              "host_estimate_ns": [
+                1146476945354726,
+                1146506945354568
+              ],
+              "switches_full_coverage": true
+            }
+          ]
+        ],
+        "observed_full_intervals": 5,
+        "non_test_vm_cpu_count": [
+          82
+        ],
+        "vcpus_0_1": [
+          [
+            14,
+            63
+          ],
+          [
+            14,
+            63
+          ]
+        ],
+        "scheduler": [
+          {
+            "run_ns": 26281623795,
+            "wait_ns": 1300320,
+            "slices": 267463
+          },
+          {
+            "run_ns": 11171123358,
+            "wait_ns": 1150944,
+            "slices": 220472
+          }
+        ],
+        "vcpu_order": [
+          2,
+          3
+        ],
+        "partition_interval_ns": [
+          1146264353370251,
+          1146522086385000
+        ],
+        "vm_cpu_throttling_events": 0,
+        "trace": [
+          {
+            "period_ns": 3000000,
+            "samples": 28273,
+            "sched_schedstats": 0,
+            "wait_accounting_observed": true,
+            "max_gap_ns": 3774681,
+            "max_read_ns": 82961,
+            "duration_ns": 84814763580,
+            "observer_cpu_ns": 1400052333
+          },
+          {
+            "period_ns": 3000000,
+            "samples": 18316,
+            "sched_schedstats": 0,
+            "wait_accounting_observed": true,
+            "max_gap_ns": 5010317,
+            "max_read_ns": 73178,
+            "duration_ns": 54943163491,
+            "observer_cpu_ns": 905488297
+          },
+          {
+            "period_ns": 3000000,
+            "samples": 18229,
+            "sched_schedstats": 0,
+            "wait_accounting_observed": true,
+            "max_gap_ns": 3099701,
+            "max_read_ns": 48255,
+            "duration_ns": 54683785334,
+            "observer_cpu_ns": 894051145
+          },
+          {
+            "period_ns": 3000000,
+            "samples": 18236,
+            "sched_schedstats": 0,
+            "wait_accounting_observed": true,
+            "max_gap_ns": 5168420,
+            "max_read_ns": 149313,
+            "duration_ns": 54704927697,
+            "observer_cpu_ns": 887979158
+          }
+        ],
+        "io_worker_exceptions": {
+          "count": 7,
+          "by_scope": {
+            "peer": 7
+          },
+          "mask_observations": 839,
+          "last_cpu_on_reserved_pair": 0,
+          "runnable_on_reserved_pair": 0
+        },
+        "thread_masks_clean_in_samples": false,
+        "vcpu_location_sample": {
+          "order": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "interval_ns": [
+            1146399534275570,
+            1146521642940873
+          ],
+          "counts": [
+            {
+              "location": [
+                14,
+                14,
+                60,
+                17
+              ],
+              "samples": 123
+            }
+          ],
+          "scheduler": [
+            {
+              "run_ns": 41200459754,
+              "wait_ns": 40018896091,
+              "slices": 121075
+            },
+            {
+              "run_ns": 41511634388,
+              "wait_ns": 41532468999,
+              "slices": 119280
+            },
+            {
+              "run_ns": 11221555443,
+              "wait_ns": 577138,
+              "slices": 122426
+            },
+            {
+              "run_ns": 6420206290,
+              "wait_ns": 819955,
+              "slices": 115626
+            }
+          ]
+        },
+        "switches": {
+          "interval_ns": [
+            1146326946894158,
+            1146522061760239
+          ],
+          "max_read_ns": 267539,
+          "by_cpu": {
+            "60": {
+              "io": 0,
+              "non_idle": 193761,
+              "other": 105,
+              "vcpu": 193656,
+              "comm_control": 193656
+            },
+            "16": {
+              "io": 0,
+              "non_idle": 51,
+              "other": 51
+            },
+            "17": {
+              "io": 0,
+              "non_idle": 172593,
+              "other": 76,
+              "vcpu": 172517,
+              "comm_control": 172517
+            },
+            "61": {
+              "io": 0,
+              "non_idle": 54,
+              "other": 54
+            }
+          },
+          "latched_before_end": 24464073,
+          "definitions": {
+            "io": "next_comm ~ \"iou-wrk-*\"",
+            "non_idle": "next_pid > 0",
+            "other": "non_idle excluding designated vCPU for this CPU, or non_idle on siblings",
+            "vcpu": "next_pid equals the dedicated vCPU TID",
+            "comm_control": "next_comm ~ \"CPU *\""
+          },
+          "duration_ns": 195114866081
+        }
+      }
+    },
+    {
+      "id": "updates-140357",
+      "verified_rpc": 42300,
+      "network_irq_profile": [
+        false,
+        false,
+        true,
+        false,
+        false,
+        true,
+        false,
+        false,
+        true,
+        false,
+        false,
+        true,
+        false,
+        false,
+        true
+      ],
+      "samples": [
+        {
+          "dispatch": "recovery",
+          "iterations": 30000,
+          "cpu": 2,
+          "backup_cpu": 3,
+          "backup_us": 50,
+          "guard_us": 100,
+          "omit_primary_every": 0,
+          "rt_kernel": true,
+          "lock_current": true,
+          "fifo_priority": 50,
+          "period_ns": 1000000,
+          "origin_mono_ns": 30216150196921,
+          "origin_realtime_estimate_ns": 1798293851414764323,
+          "window": 1024,
+          "collector_cpu": 0,
+          "storage_bytes": 2443648,
+          "process_cpu_us": 3953123,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "primary": {
+            "skipped": 0,
+            "exhausted": 0,
+            "already_ready": 0,
+            "expired": 0,
+            "omitted": 0,
+            "computed": 30000,
+            "max_wake_ns": 67906
+          },
+          "backup": {
+            "skipped": 0,
+            "exhausted": 0,
+            "already_ready": 29999,
+            "expired": 0,
+            "omitted": 0,
+            "computed": 1,
+            "max_wake_ns": 284183
+          },
+          "trace": true,
+          "events_ns": [],
+          "events_dropped": 0,
+          "verified": 30000,
+          "backup_wins": 0,
+          "backup_on_time": 0,
+          "duplicates": 1,
+          "unpublished": 0,
+          "published_late": 0,
+          "publication_straddled_deadline": 0,
+          "on_time_verified": 30000,
+          "deadline_misses": 0,
+          "scheduled_to_publication_ns": {
+            "p50": 15813,
+            "p99": 16964,
+            "p999": 22082,
+            "max": 125424
+          },
+          "condition": "partition_01",
+          "trial": 1,
+          "rx_bytes": 3050283596,
+          "irq_counts": [
+            8943,
+            13130,
+            0,
+            0
+          ],
+          "steal_ticks": [
+            0,
+            0
+          ],
+          "utc": "2026-12-26T14:05:14.900265+00:00"
+        },
+        {
+          "dispatch": "single",
+          "iterations": 30000,
+          "cpu": 2,
+          "backup_cpu": -1,
+          "backup_us": 0,
+          "guard_us": 100,
+          "omit_primary_every": 0,
+          "rt_kernel": true,
+          "lock_current": true,
+          "fifo_priority": 50,
+          "period_ns": 1000000,
+          "origin_mono_ns": 30246214053123,
+          "origin_realtime_estimate_ns": 1798293881478620434,
+          "window": 1024,
+          "collector_cpu": 0,
+          "storage_bytes": 1345920,
+          "process_cpu_us": 3460452,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "primary": {
+            "skipped": 0,
+            "exhausted": 0,
+            "already_ready": 0,
+            "expired": 0,
+            "omitted": 0,
+            "computed": 30000,
+            "max_wake_ns": 112
+          },
+          "backup": {
+            "skipped": 0,
+            "exhausted": 0,
+            "already_ready": 0,
+            "expired": 0,
+            "omitted": 0,
+            "computed": 0,
+            "max_wake_ns": 0
+          },
+          "trace": true,
+          "events_ns": [],
+          "events_dropped": 0,
+          "verified": 30000,
+          "backup_wins": 0,
+          "backup_on_time": 0,
+          "duplicates": 0,
+          "unpublished": 0,
+          "published_late": 0,
+          "publication_straddled_deadline": 0,
+          "on_time_verified": 30000,
+          "deadline_misses": 0,
+          "scheduled_to_publication_ns": {
+            "p50": 15624,
+            "p99": 16323,
+            "p999": 17458,
+            "max": 43011
+          },
+          "condition": "partition_01",
+          "trial": 2,
+          "rx_bytes": 3048123982,
+          "irq_counts": [
+            10254,
+            8856,
+            0,
+            0
+          ],
+          "steal_ticks": [
+            0,
+            0
+          ],
+          "utc": "2026-12-26T14:05:14.901605+00:00"
+        },
+        {
+          "dispatch": "recovery",
+          "iterations": 30000,
+          "cpu": 2,
+          "backup_cpu": 3,
+          "backup_us": 50,
+          "guard_us": 100,
+          "omit_primary_every": 0,
+          "rt_kernel": true,
+          "lock_current": true,
+          "fifo_priority": 50,
+          "period_ns": 1000000,
+          "origin_mono_ns": 30303056437796,
+          "origin_realtime_estimate_ns": 1798293938321005155,
+          "window": 1024,
+          "collector_cpu": 0,
+          "storage_bytes": 2443648,
+          "process_cpu_us": 3119049,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "primary": {
+            "skipped": 0,
+            "exhausted": 0,
+            "already_ready": 0,
+            "expired": 0,
+            "omitted": 0,
+            "computed": 30000,
+            "max_wake_ns": 45587
+          },
+          "backup": {
+            "skipped": 0,
+            "exhausted": 0,
+            "already_ready": 30000,
+            "expired": 0,
+            "omitted": 0,
+            "computed": 0,
+            "max_wake_ns": 53515
+          },
+          "trace": true,
+          "events_ns": [],
+          "events_dropped": 0,
+          "verified": 30000,
+          "backup_wins": 0,
+          "backup_on_time": 0,
+          "duplicates": 0,
+          "unpublished": 0,
+          "published_late": 0,
+          "publication_straddled_deadline": 0,
+          "on_time_verified": 30000,
+          "deadline_misses": 0,
+          "scheduled_to_publication_ns": {
+            "p50": 21383,
+            "p99": 22037,
+            "p999": 23483,
+            "max": 67492
+          },
+          "condition": "partition_02",
+          "trial": 1,
+          "rx_bytes": 2935025671,
+          "irq_counts": [
+            8128,
+            11611,
+            0,
+            0
+          ],
+          "steal_ticks": [
+            0,
+            0
+          ],
+          "utc": "2026-12-26T14:06:11.815736+00:00"
+        },
+        {
+          "dispatch": "recovery",
+          "iterations": 30000,
+          "cpu": 2,
+          "backup_cpu": 3,
+          "backup_us": 50,
+          "guard_us": 100,
+          "omit_primary_every": 0,
+          "rt_kernel": true,
+          "lock_current": true,
+          "fifo_priority": 50,
+          "period_ns": 1000000,
+          "origin_mono_ns": 30359827738672,
+          "origin_realtime_estimate_ns": 1798293995092306116,
+          "window": 1024,
+          "collector_cpu": 0,
+          "storage_bytes": 2443648,
+          "process_cpu_us": 3764702,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "primary": {
+            "skipped": 0,
+            "exhausted": 0,
+            "already_ready": 0,
+            "expired": 0,
+            "omitted": 0,
+            "computed": 30000,
+            "max_wake_ns": 75218
+          },
+          "backup": {
+            "skipped": 0,
+            "exhausted": 0,
+            "already_ready": 29999,
+            "expired": 0,
+            "omitted": 0,
+            "computed": 1,
+            "max_wake_ns": 63972
+          },
+          "trace": true,
+          "events_ns": [],
+          "events_dropped": 0,
+          "verified": 30000,
+          "backup_wins": 0,
+          "backup_on_time": 0,
+          "duplicates": 1,
+          "unpublished": 0,
+          "published_late": 0,
+          "publication_straddled_deadline": 0,
+          "on_time_verified": 30000,
+          "deadline_misses": 0,
+          "scheduled_to_publication_ns": {
+            "p50": 20837,
+            "p99": 21197,
+            "p999": 21385,
+            "max": 91624
+          },
+          "condition": "partition_03",
+          "trial": 1,
+          "rx_bytes": 2996112394,
+          "irq_counts": [
+            9241,
+            13498,
+            0,
+            0
+          ],
+          "steal_ticks": [
+            0,
+            0
+          ],
+          "utc": "2026-12-26T14:07:08.589505+00:00"
+        },
+        {
+          "dispatch": "recovery",
+          "iterations": 30000,
+          "cpu": 2,
+          "backup_cpu": 3,
+          "backup_us": 50,
+          "guard_us": 100,
+          "omit_primary_every": 0,
+          "rt_kernel": true,
+          "lock_current": true,
+          "fifo_priority": 50,
+          "period_ns": 1000000,
+          "origin_mono_ns": 30416542473617,
+          "origin_realtime_estimate_ns": 1798294051807041005,
+          "window": 1024,
+          "collector_cpu": 0,
+          "storage_bytes": 2443648,
+          "process_cpu_us": 3033039,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "primary": {
+            "skipped": 0,
+            "exhausted": 0,
+            "already_ready": 1,
+            "expired": 0,
+            "omitted": 0,
+            "computed": 29999,
+            "max_wake_ns": 204106
+          },
+          "backup": {
+            "skipped": 0,
+            "exhausted": 0,
+            "already_ready": 29999,
+            "expired": 0,
+            "omitted": 0,
+            "computed": 1,
+            "max_wake_ns": 65328
+          },
+          "trace": true,
+          "events_ns": [
+            {
+              "id": 20986,
+              "on_time": true,
+              "backup_won": true,
+              "primary": {
+                "wake": 204106,
+                "start": -1,
+                "pre": -1,
+                "post": -1,
+                "thread_cpu": 0
+              },
+              "backup": {
+                "wake": 84890,
+                "start": 86124,
+                "pre": 111531,
+                "post": 111785,
+                "thread_cpu": 23073
+              }
+            }
+          ],
+          "events_dropped": 0,
+          "verified": 30000,
+          "backup_wins": 1,
+          "backup_on_time": 1,
+          "duplicates": 0,
+          "unpublished": 0,
+          "published_late": 0,
+          "publication_straddled_deadline": 0,
+          "on_time_verified": 30000,
+          "deadline_misses": 0,
+          "scheduled_to_publication_ns": {
+            "p50": 20237,
+            "p99": 20701,
+            "p999": 21397,
+            "max": 111785
+          },
+          "condition": "partition_04",
+          "trial": 1,
+          "rx_bytes": 3083057271,
+          "irq_counts": [
+            8720,
+            13381,
+            0,
+            0
+          ],
+          "steal_ticks": [
+            0,
+            0
+          ],
+          "utc": "2026-12-26T14:08:05.311718+00:00"
+        },
+        {
+          "dispatch": "recovery",
+          "iterations": 30000,
+          "cpu": 2,
+          "backup_cpu": 3,
+          "backup_us": 50,
+          "guard_us": 100,
+          "omit_primary_every": 0,
+          "rt_kernel": true,
+          "lock_current": true,
+          "fifo_priority": 50,
+          "period_ns": 1000000,
+          "origin_mono_ns": 30473493030357,
+          "origin_realtime_estimate_ns": 1798294108757597751,
+          "window": 1024,
+          "collector_cpu": 0,
+          "storage_bytes": 2443648,
+          "process_cpu_us": 3796289,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "primary": {
+            "skipped": 0,
+            "exhausted": 0,
+            "already_ready": 0,
+            "expired": 0,
+            "omitted": 0,
+            "computed": 30000,
+            "max_wake_ns": 122414
+          },
+          "backup": {
+            "skipped": 0,
+            "exhausted": 0,
+            "already_ready": 29999,
+            "expired": 0,
+            "omitted": 0,
+            "computed": 1,
+            "max_wake_ns": 179444
+          },
+          "trace": true,
+          "events_ns": [],
+          "events_dropped": 0,
+          "verified": 30000,
+          "backup_wins": 0,
+          "backup_on_time": 0,
+          "duplicates": 1,
+          "unpublished": 0,
+          "published_late": 0,
+          "publication_straddled_deadline": 0,
+          "on_time_verified": 30000,
+          "deadline_misses": 0,
+          "scheduled_to_publication_ns": {
+            "p50": 15609,
+            "p99": 16306,
+            "p999": 18153,
+            "max": 137875
+          },
+          "condition": "partition_05",
+          "trial": 1,
+          "rx_bytes": 3013340349,
+          "irq_counts": [
+            9060,
+            12368,
+            0,
+            0
+          ],
+          "steal_ticks": [
+            0,
+            0
+          ],
+          "utc": "2026-12-26T14:09:02.243736+00:00"
+        }
+      ],
+      "host": {
+        "mode": "partition",
+        "reserved": [
+          16,
+          17,
+          60,
+          61
+        ],
+        "logical_cpu": [
+          [
+            60
+          ],
+          [
+            17
+          ]
+        ],
+        "helpers": [
+          14,
+          63
+        ],
+        "root_isolated": "14,16-17,60-61,63",
+        "mask_checks": 617,
+        "restored": true,
+        "seconds": 314.5606583948247,
+        "irq": {
+          "14": {
+            "warnings": [],
+            "busy_pct": 72.60611885311549,
+            "steal_pct": 0.0,
+            "total_ticks": 31215,
+            "busy_ticks": 22664,
+            "steal_ticks": 0,
+            "interrupts_by_source": {
+              "CAL Function call interrupts": 368733,
+              "IWI IRQ work interrupts": 10,
+              "TLB TLB shootdowns": 9,
+              "MCP Machine check polls": 1,
+              "NMI Non-maskable interrupts": 23,
+              "PIN Posted-interrupt notification event": 505,
+              "PMI Performance monitoring interrupts": 23,
+              "RES Rescheduling interrupts": 6232,
+              "LOC Local timer interrupts": 268878
+            },
+            "hardware_irq": 0,
+            "timer": 268878,
+            "reschedule": 6232,
+            "ipi": 368752,
+            "other": 552,
+            "softirqs_by_source": {
+              "BLOCK": 2739,
+              "NET_RX": 1962,
+              "RCU": 14907,
+              "SCHED": 158,
+              "TIMER": 334
+            },
+            "softirq": 20100,
+            "valid": true
+          },
+          "16": {
+            "warnings": [],
+            "busy_pct": 0.0,
+            "steal_pct": 0.0,
+            "total_ticks": 31420,
+            "busy_ticks": 0,
+            "steal_ticks": 0,
+            "interrupts_by_source": {
+              "CAL Function call interrupts": 329,
+              "TLB TLB shootdowns": 6,
+              "MCP Machine check polls": 1,
+              "LOC Local timer interrupts": 208
+            },
+            "hardware_irq": 0,
+            "timer": 208,
+            "reschedule": 0,
+            "ipi": 335,
+            "other": 1,
+            "softirqs_by_source": {
+              "RCU": 17,
+              "SCHED": 491,
+              "TIMER": 8
+            },
+            "softirq": 516,
+            "valid": true
+          },
+          "17": {
+            "warnings": [],
+            "busy_pct": 1.96556151845389,
+            "steal_pct": 0.0,
+            "total_ticks": 30373,
+            "busy_ticks": 597,
+            "steal_ticks": 0,
+            "interrupts_by_source": {
+              "CAL Function call interrupts": 1945,
+              "IWI IRQ work interrupts": 19,
+              "TLB TLB shootdowns": 8,
+              "MCP Machine check polls": 1,
+              "NMI Non-maskable interrupts": 2,
+              "PIN Posted-interrupt notification event": 401,
+              "PMI Performance monitoring interrupts": 2,
+              "LOC Local timer interrupts": 386802
+            },
+            "hardware_irq": 0,
+            "timer": 386802,
+            "reschedule": 0,
+            "ipi": 1972,
+            "other": 406,
+            "softirqs_by_source": {
+              "RCU": 9366,
+              "SCHED": 2,
+              "TIMER": 20
+            },
+            "softirq": 9388,
+            "valid": true
+          },
+          "60": {
+            "warnings": [],
+            "busy_pct": 18.891665948461604,
+            "steal_pct": 0.0,
+            "total_ticks": 34809,
+            "busy_ticks": 6576,
+            "steal_ticks": 0,
+            "interrupts_by_source": {
+              "75 IR-PCI-MSIX-0000:01:00.0   13-edge      mpt2sas0-msix13": 127,
+              "91 IR-PCI-MSIX-0000:03:00.0    0-edge      nvme2q0": 2,
+              "CAL Function call interrupts": 3023,
+              "IWI IRQ work interrupts": 18,
+              "TLB TLB shootdowns": 7,
+              "MCP Machine check polls": 1,
+              "NMI Non-maskable interrupts": 4,
+              "PIN Posted-interrupt notification event": 305,
+              "PMI Performance monitoring interrupts": 4,
+              "LOC Local timer interrupts": 432079
+            },
+            "hardware_irq": 129,
+            "timer": 432079,
+            "reschedule": 0,
+            "ipi": 3048,
+            "other": 314,
+            "softirqs_by_source": {
+              "RCU": 11704,
+              "TIMER": 102
+            },
+            "softirq": 11806,
+            "valid": true
+          },
+          "61": {
+            "warnings": [],
+            "busy_pct": 0.0,
+            "steal_pct": 0.0,
+            "total_ticks": 31421,
+            "busy_ticks": 0,
+            "steal_ticks": 0,
+            "interrupts_by_source": {
+              "382 IR-PCI-MSIX-0000:02:00.0   30-edge      nvme0q30": 511,
+              "93 IR-PCI-MSIX-0000:06:00.0    0-edge      nvme4q0": 2,
+              "CAL Function call interrupts": 151,
+              "TLB TLB shootdowns": 5,
+              "MCP Machine check polls": 1,
+              "LOC Local timer interrupts": 166
+            },
+            "hardware_irq": 513,
+            "timer": 166,
+            "reschedule": 0,
+            "ipi": 156,
+            "other": 1,
+            "softirqs_by_source": {
+              "RCU": 46,
+              "TIMER": 38
+            },
+            "softirq": 84,
+            "valid": true
+          },
+          "63": {
+            "warnings": [],
+            "busy_pct": 69.28886897522882,
+            "steal_pct": 0.0,
+            "total_ticks": 31246,
+            "busy_ticks": 21650,
+            "steal_ticks": 0,
+            "interrupts_by_source": {
+              "76 IR-PCI-MSIX-0000:01:00.0   14-edge      mpt2sas0-msix14": 126,
+              "CAL Function call interrupts": 2445,
+              "IWI IRQ work interrupts": 10,
+              "TLB TLB shootdowns": 6,
+              "MCP Machine check polls": 1,
+              "NMI Non-maskable interrupts": 22,
+              "PIN Posted-interrupt notification event": 921,
+              "PMI Performance monitoring interrupts": 22,
+              "LOC Local timer interrupts": 259466
+            },
+            "hardware_irq": 126,
+            "timer": 259466,
+            "reschedule": 0,
+            "ipi": 2461,
+            "other": 966,
+            "softirqs_by_source": {
+              "RCU": 14490,
+              "TIMER": 94
+            },
+            "softirq": 14584,
+            "valid": true
+          }
+        },
+        "observation": [
+          [
+            {
+              "dispatch": "recovery",
+              "interval": {
+                "window_ns": 30006001630,
+                "uncertainty_ns": 502435,
+                "wait_ns": [
+                  0,
+                  15941
+                ],
+                "runtime_ns": [
+                  3899083121,
+                  1405630785
+                ]
+              },
+              "events": [],
+              "host_estimate_ns": [
+                1146537484709979,
+                1146567484719105
+              ],
+              "switches_full_coverage": true
+            },
+            {
+              "dispatch": "single",
+              "interval": {
+                "window_ns": 30002978008,
+                "uncertainty_ns": 517712,
+                "wait_ns": [
+                  0,
+                  21354
+                ],
+                "runtime_ns": [
+                  3731731688,
+                  371440492
+                ]
+              },
+              "events": [],
+              "host_estimate_ns": [
+                1146567548575327,
+                1146597548584453
+              ],
+              "switches_full_coverage": true
+            }
+          ],
+          [
+            {
+              "dispatch": "recovery",
+              "interval": {
+                "window_ns": 30006009293,
+                "uncertainty_ns": 556854,
+                "wait_ns": [
+                  397632,
+                  4509780
+                ],
+                "runtime_ns": [
+                  3658615567,
+                  1443723826
+                ]
+              },
+              "events": [],
+              "host_estimate_ns": [
+                1146624390914594,
+                1146654390904264
+              ],
+              "switches_full_coverage": true,
+              "kvm_wakeup_by_cpu": {
+                "60": {
+                  "count": 0,
+                  "max_ns": null,
+                  "waited": 0,
+                  "ambiguous": 1
+                },
+                "17": {
+                  "count": 0,
+                  "max_ns": null,
+                  "waited": 0,
+                  "ambiguous": 1
+                }
+              }
+            }
+          ],
+          [
+            {
+              "dispatch": "recovery",
+              "interval": {
+                "window_ns": 30006013756,
+                "uncertainty_ns": 557557,
+                "wait_ns": [
+                  20172,
+                  46094
+                ],
+                "runtime_ns": [
+                  4226739620,
+                  1578190364
+                ]
+              },
+              "events": [],
+              "host_estimate_ns": [
+                1146681162220858,
+                1146711162223358
+              ],
+              "switches_full_coverage": true,
+              "kvm_wakeup_by_cpu": {
+                "60": {
+                  "count": 0,
+                  "max_ns": null,
+                  "waited": 0,
+                  "ambiguous": 2
+                },
+                "17": {
+                  "count": 0,
+                  "max_ns": null,
+                  "waited": 0,
+                  "ambiguous": 2
+                }
+              }
+            }
+          ],
+          [
+            {
+              "dispatch": "recovery",
+              "interval": {
+                "window_ns": 30002992043,
+                "uncertainty_ns": 486872,
+                "wait_ns": [
+                  155167,
+                  1557808
+                ],
+                "runtime_ns": [
+                  3579707886,
+                  1512945823
+                ]
+              },
+              "events": [
+                {
+                  "id": 20986,
+                  "window_ns": 5995729,
+                  "uncertainty_ns": 479909,
+                  "wait_ns": [
+                    0,
+                    0
+                  ],
+                  "runtime_ns": [
+                    910157,
+                    346403
+                  ]
+                }
+              ],
+              "host_estimate_ns": [
+                1146737876935861,
+                1146767876963799
+              ],
+              "switches_full_coverage": true,
+              "kvm_wakeup_by_cpu": {
+                "60": {
+                  "count": 0,
+                  "max_ns": null,
+                  "waited": 0,
+                  "ambiguous": 1
+                },
+                "17": {
+                  "count": 0,
+                  "max_ns": null,
+                  "waited": 0,
+                  "ambiguous": 1
+                }
+              }
+            }
+          ],
+          [
+            {
+              "dispatch": "recovery",
+              "interval": {
+                "window_ns": 30002993072,
+                "uncertainty_ns": 624113,
+                "wait_ns": [
+                  0,
+                  5299
+                ],
+                "runtime_ns": [
+                  3725124516,
+                  1062203826
+                ]
+              },
+              "events": [],
+              "host_estimate_ns": [
+                1146794827450033,
+                1146824827516940
+              ],
+              "switches_full_coverage": true,
+              "kvm_wakeup_by_cpu": {
+                "60": {
+                  "count": 0,
+                  "max_ns": null,
+                  "waited": 0,
+                  "ambiguous": 0
+                },
+                "17": {
+                  "count": 7032,
+                  "max_ns": 1056284,
+                  "waited": 7032,
+                  "ambiguous": 1
+                }
+              }
+            }
+          ]
+        ],
+        "observed_full_intervals": 6,
+        "non_test_vm_cpu_count": [
+          82
+        ],
+        "vcpus_0_1": [
+          [
+            14
+          ],
+          [
+            63
+          ]
+        ],
+        "scheduler": [
+          {
+            "run_ns": 29768908033,
+            "wait_ns": 1284986,
+            "slices": 293095
+          },
+          {
+            "run_ns": 14264101338,
+            "wait_ns": 6887747,
+            "slices": 283411
+          }
+        ],
+        "vcpu_order": [
+          2,
+          3
+        ],
+        "partition_interval_ns": [
+          1146525920270107,
+          1146840133970031
+        ],
+        "vm_cpu_throttling_events": 0,
+        "trace": [
+          {
+            "period_ns": 3000000,
+            "samples": 28236,
+            "sched_schedstats": 0,
+            "wait_accounting_observed": true,
+            "max_gap_ns": 4298515,
+            "max_read_ns": 109929,
+            "duration_ns": 84702564704,
+            "observer_cpu_ns": 1403922136
+          },
+          {
+            "period_ns": 3000000,
+            "samples": 18191,
+            "sched_schedstats": 0,
+            "wait_accounting_observed": true,
+            "max_gap_ns": 3489187,
+            "max_read_ns": 46245,
+            "duration_ns": 54569216213,
+            "observer_cpu_ns": 893695381
+          },
+          {
+            "period_ns": 3000000,
+            "samples": 18217,
+            "sched_schedstats": 0,
+            "wait_accounting_observed": true,
+            "max_gap_ns": 3126593,
+            "max_read_ns": 54415,
+            "duration_ns": 54646774581,
+            "observer_cpu_ns": 904012301
+          },
+          {
+            "period_ns": 3000000,
+            "samples": 18205,
+            "sched_schedstats": 0,
+            "wait_accounting_observed": true,
+            "max_gap_ns": 3275130,
+            "max_read_ns": 62424,
+            "duration_ns": 54609922753,
+            "observer_cpu_ns": 912718271
+          },
+          {
+            "period_ns": 3000000,
+            "samples": 18247,
+            "sched_schedstats": 0,
+            "wait_accounting_observed": true,
+            "max_gap_ns": 3246013,
+            "max_read_ns": 62557,
+            "duration_ns": 54735942761,
+            "observer_cpu_ns": 911882233
+          }
+        ],
+        "io_worker_exceptions": {
+          "count": 5,
+          "by_scope": {
+            "peer": 5
+          },
+          "mask_observations": 787,
+          "last_cpu_on_reserved_pair": 0,
+          "runnable_on_reserved_pair": 0
+        },
+        "thread_masks_clean_in_samples": false,
+        "vcpu_location_sample": {
+          "order": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "interval_ns": [
+            1146526068201043,
+            1146839348122424
+          ],
+          "counts": [
+            {
+              "location": [
+                14,
+                63,
+                60,
+                17
+              ],
+              "samples": 314
+            }
+          ],
+          "scheduler": [
+            {
+              "run_ns": 211105006824,
+              "wait_ns": 14248321428,
+              "slices": 431971
+            },
+            {
+              "run_ns": 217558089486,
+              "wait_ns": 2488113,
+              "slices": 123617
+            },
+            {
+              "run_ns": 29728779579,
+              "wait_ns": 1280614,
+              "slices": 292936
+            },
+            {
+              "run_ns": 14228290680,
+              "wait_ns": 6887747,
+              "slices": 283246
+            }
+          ]
+        },
+        "switches": {
+          "interval_ns": [
+            1146526073735491,
+            1146839247627039
+          ],
+          "max_read_ns": 264178,
+          "by_cpu": {
+            "60": {
+              "io": 0,
+              "non_idle": 293058,
+              "other": 149,
+              "vcpu": 292909,
+              "comm_control": 292909
+            },
+            "16": {
+              "io": 0,
+              "non_idle": 258,
+              "other": 258
+            },
+            "17": {
+              "io": 0,
+              "non_idle": 283325,
+              "other": 107,
+              "vcpu": 283218,
+              "comm_control": 283218
+            },
+            "61": {
+              "io": 0,
+              "non_idle": 86,
+              "other": 86
+            }
+          },
+          "latched_before_end": 886247752,
+          "definitions": {
+            "io": "next_comm ~ \"iou-wrk-*\"",
+            "non_idle": "next_pid > 0",
+            "other": "non_idle excluding designated vCPU for this CPU, or non_idle on siblings",
+            "vcpu": "next_pid equals the dedicated vCPU TID",
+            "comm_control": "next_comm ~ \"CPU *\""
+          },
+          "duration_ns": 313173891548
+        },
+        "kvm_vcpu_wakeup": {
+          "interval_ns": [
+            1146610651830341,
+            1146840131950678
+          ],
+          "minimum_ns": 1000000,
+          "clock": "CLOCK_MONOTONIC"
+        }
+      }
+    }
+  ],
+  "pre_isolation_additional": {
+    "id": "updates-135054",
+    "verified_rpc": 27000,
+    "network_irq_profile": [
+      false,
+      false,
+      true,
+      false,
+      false,
+      true,
+      false,
+      false,
+      true
+    ],
+    "samples": [
+      {
+        "dispatch": "recovery",
+        "iterations": 30000,
+        "cpu": 2,
+        "backup_cpu": 3,
+        "backup_us": 50,
+        "guard_us": 100,
+        "omit_primary_every": 0,
+        "rt_kernel": true,
+        "lock_current": true,
+        "fifo_priority": 50,
+        "period_ns": 1000000,
+        "origin_mono_ns": 29429886543293,
+        "origin_realtime_estimate_ns": 1798293065151110642,
+        "window": 1024,
+        "collector_cpu": 0,
+        "storage_bytes": 2443648,
+        "process_cpu_us": 3753378,
+        "minor_faults": 0,
+        "major_faults": 0,
+        "primary": {
+          "skipped": 0,
+          "exhausted": 0,
+          "already_ready": 0,
+          "expired": 0,
+          "omitted": 0,
+          "computed": 30000,
+          "max_wake_ns": 54428
+        },
+        "backup": {
+          "skipped": 0,
+          "exhausted": 0,
+          "already_ready": 29992,
+          "expired": 0,
+          "omitted": 0,
+          "computed": 8,
+          "max_wake_ns": 172657
+        },
+        "trace": true,
+        "events_ns": [],
+        "events_dropped": 0,
+        "verified": 30000,
+        "backup_wins": 0,
+        "backup_on_time": 0,
+        "duplicates": 8,
+        "unpublished": 0,
+        "published_late": 0,
+        "publication_straddled_deadline": 0,
+        "on_time_verified": 30000,
+        "deadline_misses": 0,
+        "scheduled_to_publication_ns": {
+          "p50": 18898,
+          "p99": 25696,
+          "p999": 42661,
+          "max": 86266
+        },
+        "condition": "before_exclusion_extra_1",
+        "trial": 1,
+        "rx_bytes": 3535449457,
+        "irq_counts": [
+          17837,
+          19702,
+          0,
+          0
+        ],
+        "steal_ticks": [
+          0,
+          1
+        ],
+        "utc": "2026-12-26T13:51:38.645193+00:00"
+      },
+      {
+        "dispatch": "recovery",
+        "iterations": 30000,
+        "cpu": 2,
+        "backup_cpu": 3,
+        "backup_us": 50,
+        "guard_us": 100,
+        "omit_primary_every": 0,
+        "rt_kernel": true,
+        "lock_current": true,
+        "fifo_priority": 50,
+        "period_ns": 1000000,
+        "origin_mono_ns": 29484290337445,
+        "origin_realtime_estimate_ns": 1798293119554904908,
+        "window": 1024,
+        "collector_cpu": 0,
+        "storage_bytes": 2443648,
+        "process_cpu_us": 3439803,
+        "minor_faults": 0,
+        "major_faults": 0,
+        "primary": {
+          "skipped": 0,
+          "exhausted": 0,
+          "already_ready": 0,
+          "expired": 0,
+          "omitted": 0,
+          "computed": 30000,
+          "max_wake_ns": 202565
+        },
+        "backup": {
+          "skipped": 0,
+          "exhausted": 0,
+          "already_ready": 29975,
+          "expired": 0,
+          "omitted": 0,
+          "computed": 25,
+          "max_wake_ns": 572171
+        },
+        "trace": true,
+        "events_ns": [
+          {
+            "id": 5729,
+            "on_time": true,
+            "backup_won": true,
+            "primary": {
+              "wake": 30,
+              "start": 1052,
+              "pre": 147064,
+              "post": 147153,
+              "thread_cpu": 133791
+            },
+            "backup": {
+              "wake": 98577,
+              "start": 106005,
+              "pre": 146293,
+              "post": 146576,
+              "thread_cpu": 37628
+            }
+          },
+          {
+            "id": 7658,
+            "on_time": true,
+            "backup_won": true,
+            "primary": {
+              "wake": 25,
+              "start": 1847,
+              "pre": 85965,
+              "post": 86093,
+              "thread_cpu": 80975
+            },
+            "backup": {
+              "wake": 66113,
+              "start": 67130,
+              "pre": 85113,
+              "post": 85246,
+              "thread_cpu": 15377
+            }
+          },
+          {
+            "id": 19827,
+            "on_time": true,
+            "backup_won": true,
+            "primary": {
+              "wake": 45,
+              "start": 1616,
+              "pre": 97559,
+              "post": 97698,
+              "thread_cpu": 92738
+            },
+            "backup": {
+              "wake": 67855,
+              "start": 76716,
+              "pre": 94612,
+              "post": 94747,
+              "thread_cpu": 15462
+            }
+          },
+          {
+            "id": 19841,
+            "on_time": true,
+            "backup_won": true,
+            "primary": {
+              "wake": 1536,
+              "start": 3794,
+              "pre": 106676,
+              "post": 106798,
+              "thread_cpu": 98326
+            },
+            "backup": {
+              "wake": 67664,
+              "start": 68679,
+              "pre": 86006,
+              "post": 86103,
+              "thread_cpu": 15200
+            }
+          },
+          {
+            "id": 19848,
+            "on_time": true,
+            "backup_won": true,
+            "primary": {
+              "wake": 1599,
+              "start": 4010,
+              "pre": 105360,
+              "post": 105504,
+              "thread_cpu": 96992
+            },
+            "backup": {
+              "wake": 75261,
+              "start": 76235,
+              "pre": 93784,
+              "post": 93895,
+              "thread_cpu": 15168
+            }
+          },
+          {
+            "id": 19860,
+            "on_time": true,
+            "backup_won": true,
+            "primary": {
+              "wake": 2311,
+              "start": 4718,
+              "pre": 107078,
+              "post": 107228,
+              "thread_cpu": 98446
+            },
+            "backup": {
+              "wake": 83807,
+              "start": 84795,
+              "pre": 102514,
+              "post": 102774,
+              "thread_cpu": 15425
+            }
+          }
+        ],
+        "events_dropped": 0,
+        "verified": 30000,
+        "backup_wins": 6,
+        "backup_on_time": 6,
+        "duplicates": 25,
+        "unpublished": 0,
+        "published_late": 0,
+        "publication_straddled_deadline": 0,
+        "on_time_verified": 30000,
+        "deadline_misses": 0,
+        "scheduled_to_publication_ns": {
+          "p50": 19419,
+          "p99": 42275,
+          "p999": 76924,
+          "max": 612129
+        },
+        "condition": "before_exclusion_extra_2",
+        "trial": 1,
+        "rx_bytes": 3607248254,
+        "irq_counts": [
+          19136,
+          17058,
+          0,
+          0
+        ],
+        "steal_ticks": [
+          0,
+          0
+        ],
+        "utc": "2026-12-26T13:52:33.044992+00:00"
+      },
+      {
+        "dispatch": "recovery",
+        "iterations": 30000,
+        "cpu": 2,
+        "backup_cpu": 3,
+        "backup_us": 50,
+        "guard_us": 100,
+        "omit_primary_every": 0,
+        "rt_kernel": true,
+        "lock_current": true,
+        "fifo_priority": 50,
+        "period_ns": 1000000,
+        "origin_mono_ns": 29538786682515,
+        "origin_realtime_estimate_ns": 1798293174051249907,
+        "window": 1024,
+        "collector_cpu": 0,
+        "storage_bytes": 2443648,
+        "process_cpu_us": 3786091,
+        "minor_faults": 0,
+        "major_faults": 0,
+        "primary": {
+          "skipped": 0,
+          "exhausted": 0,
+          "already_ready": 1,
+          "expired": 0,
+          "omitted": 0,
+          "computed": 29999,
+          "max_wake_ns": 179638
+        },
+        "backup": {
+          "skipped": 0,
+          "exhausted": 0,
+          "already_ready": 29988,
+          "expired": 0,
+          "omitted": 0,
+          "computed": 12,
+          "max_wake_ns": 179174
+        },
+        "trace": true,
+        "events_ns": [
+          {
+            "id": 12672,
+            "on_time": true,
+            "backup_won": true,
+            "primary": {
+              "wake": 179638,
+              "start": 181287,
+              "pre": 251564,
+              "post": 251890,
+              "thread_cpu": 57963
+            },
+            "backup": {
+              "wake": 175406,
+              "start": 179556,
+              "pre": 244256,
+              "post": 244553,
+              "thread_cpu": 52299
+            }
+          },
+          {
+            "id": 24998,
+            "on_time": true,
+            "backup_won": true,
+            "primary": {
+              "wake": 103720,
+              "start": -1,
+              "pre": -1,
+              "post": -1,
+              "thread_cpu": 0
+            },
+            "backup": {
+              "wake": 61536,
+              "start": 62478,
+              "pre": 79676,
+              "post": 79818,
+              "thread_cpu": 14784
+            }
+          },
+          {
+            "id": 28798,
+            "on_time": true,
+            "backup_won": true,
+            "primary": {
+              "wake": 88283,
+              "start": 89338,
+              "pre": 106503,
+              "post": 106625,
+              "thread_cpu": 14857
+            },
+            "backup": {
+              "wake": 78014,
+              "start": 79417,
+              "pre": 105852,
+              "post": 105964,
+              "thread_cpu": 23406
+            }
+          }
+        ],
+        "events_dropped": 0,
+        "verified": 30000,
+        "backup_wins": 3,
+        "backup_on_time": 3,
+        "duplicates": 11,
+        "unpublished": 0,
+        "published_late": 0,
+        "publication_straddled_deadline": 0,
+        "on_time_verified": 30000,
+        "deadline_misses": 0,
+        "scheduled_to_publication_ns": {
+          "p50": 17753,
+          "p99": 26816,
+          "p999": 54124,
+          "max": 244553
+        },
+        "condition": "before_exclusion_extra_3",
+        "trial": 1,
+        "rx_bytes": 3506390003,
+        "irq_counts": [
+          20191,
+          17979,
+          0,
+          0
+        ],
+        "steal_ticks": [
+          0,
+          0
+        ],
+        "utc": "2026-12-26T13:53:27.538527+00:00"
+      }
+    ]
+  },
+  "interrupted_peer_trial": {
+    "id": "updates-135604",
+    "verified_rpc": 14400,
+    "network_irq_profile": [
+      false,
+      false,
+      true
+    ],
+    "samples": [
+      {
+        "dispatch": "recovery",
+        "iterations": 30000,
+        "cpu": 2,
+        "backup_cpu": 3,
+        "backup_us": 50,
+        "guard_us": 100,
+        "omit_primary_every": 0,
+        "rt_kernel": true,
+        "lock_current": true,
+        "fifo_priority": 50,
+        "period_ns": 1000000,
+        "origin_mono_ns": 29743362284101,
+        "origin_realtime_estimate_ns": 1798293378626851580,
+        "window": 1024,
+        "collector_cpu": 0,
+        "storage_bytes": 2443648,
+        "process_cpu_us": 3732872,
+        "minor_faults": 0,
+        "major_faults": 0,
+        "primary": {
+          "skipped": 0,
+          "exhausted": 0,
+          "already_ready": 1,
+          "expired": 0,
+          "omitted": 0,
+          "computed": 29999,
+          "max_wake_ns": 710410
+        },
+        "backup": {
+          "skipped": 0,
+          "exhausted": 0,
+          "already_ready": 29992,
+          "expired": 0,
+          "omitted": 0,
+          "computed": 8,
+          "max_wake_ns": 726072
+        },
+        "trace": true,
+        "events_ns": [
+          {
+            "id": 2748,
+            "on_time": true,
+            "backup_won": true,
+            "primary": {
+              "wake": 209231,
+              "start": -1,
+              "pre": -1,
+              "post": -1,
+              "thread_cpu": 0
+            },
+            "backup": {
+              "wake": 75762,
+              "start": 76800,
+              "pre": 104616,
+              "post": 104698,
+              "thread_cpu": 25211
+            }
+          }
+        ],
+        "events_dropped": 0,
+        "verified": 30000,
+        "backup_wins": 1,
+        "backup_on_time": 1,
+        "duplicates": 7,
+        "unpublished": 0,
+        "published_late": 0,
+        "publication_straddled_deadline": 0,
+        "on_time_verified": 30000,
+        "deadline_misses": 0,
+        "scheduled_to_publication_ns": {
+          "p50": 18022,
+          "p99": 34380,
+          "p999": 57622,
+          "max": 820133
+        },
+        "condition": "peers_01",
+        "trial": 1,
+        "rx_bytes": 3463980599,
+        "irq_counts": [
+          19638,
+          17288,
+          0,
+          0
+        ],
+        "steal_ticks": [
+          0,
+          1
+        ],
+        "utc": "2026-12-26T13:57:22.124024+00:00"
+      },
+      {
+        "dispatch": "single",
+        "iterations": 30000,
+        "cpu": 2,
+        "backup_cpu": -1,
+        "backup_us": 0,
+        "guard_us": 100,
+        "omit_primary_every": 0,
+        "rt_kernel": true,
+        "lock_current": true,
+        "fifo_priority": 50,
+        "period_ns": 1000000,
+        "origin_mono_ns": 29773420506953,
+        "origin_realtime_estimate_ns": 1798293408685074350,
+        "window": 1024,
+        "collector_cpu": 0,
+        "storage_bytes": 1345920,
+        "process_cpu_us": 3233287,
+        "minor_faults": 0,
+        "major_faults": 0,
+        "primary": {
+          "skipped": 0,
+          "exhausted": 0,
+          "already_ready": 0,
+          "expired": 0,
+          "omitted": 0,
+          "computed": 30000,
+          "max_wake_ns": 122873
+        },
+        "backup": {
+          "skipped": 0,
+          "exhausted": 0,
+          "already_ready": 0,
+          "expired": 0,
+          "omitted": 0,
+          "computed": 0,
+          "max_wake_ns": 0
+        },
+        "trace": true,
+        "events_ns": [],
+        "events_dropped": 0,
+        "verified": 30000,
+        "backup_wins": 0,
+        "backup_on_time": 0,
+        "duplicates": 0,
+        "unpublished": 0,
+        "published_late": 0,
+        "publication_straddled_deadline": 0,
+        "on_time_verified": 30000,
+        "deadline_misses": 0,
+        "scheduled_to_publication_ns": {
+          "p50": 18115,
+          "p99": 27947,
+          "p999": 58205,
+          "max": 169383
+        },
+        "condition": "peers_01",
+        "trial": 2,
+        "rx_bytes": 3433705300,
+        "irq_counts": [
+          16131,
+          18150,
+          0,
+          0
+        ],
+        "steal_ticks": [
+          2,
+          0
+        ],
+        "utc": "2026-12-26T13:57:22.124835+00:00"
+      }
+    ],
+    "restored": true,
+    "seconds": 11.47483137389645,
+    "excluded": true,
+    "reason": "Overlapping thread affinity in peer VM. Host guard reverted placement during measurement. A separate probe identified an io_uring worker with overlapping affinity."
+  },
+  "post_isolation": {
+    "id": "updates-140918",
+    "verified_rpc": 8100,
+    "network_irq_profile": [
+      false,
+      false,
+      true
+    ],
+    "samples": [
+      {
+        "dispatch": "recovery",
+        "iterations": 30000,
+        "cpu": 2,
+        "backup_cpu": 3,
+        "backup_us": 50,
+        "guard_us": 100,
+        "omit_primary_every": 0,
+        "rt_kernel": true,
+        "lock_current": true,
+        "fifo_priority": 50,
+        "period_ns": 1000000,
+        "origin_mono_ns": 30536830297179,
+        "origin_realtime_estimate_ns": 1798294172094864551,
+        "window": 1024,
+        "collector_cpu": 0,
+        "storage_bytes": 2443648,
+        "process_cpu_us": 3844720,
+        "minor_faults": 0,
+        "major_faults": 0,
+        "primary": {
+          "skipped": 3,
+          "exhausted": 0,
+          "already_ready": 1,
+          "expired": 0,
+          "omitted": 0,
+          "computed": 29996,
+          "max_wake_ns": 3123628
+        },
+        "backup": {
+          "skipped": 0,
+          "exhausted": 0,
+          "already_ready": 29993,
+          "expired": 0,
+          "omitted": 0,
+          "computed": 7,
+          "max_wake_ns": 232548
+        },
+        "trace": true,
+        "events_ns": [
+          {
+            "id": 11598,
+            "on_time": true,
+            "backup_won": true,
+            "primary": {
+              "wake": -1,
+              "start": -1,
+              "pre": -1,
+              "post": -1,
+              "thread_cpu": 0
+            },
+            "backup": {
+              "wake": 109705,
+              "start": 111047,
+              "pre": 132434,
+              "post": 132569,
+              "thread_cpu": 18714
+            }
+          },
+          {
+            "id": 11599,
+            "on_time": true,
+            "backup_won": true,
+            "primary": {
+              "wake": -1,
+              "start": -1,
+              "pre": -1,
+              "post": -1,
+              "thread_cpu": 0
+            },
+            "backup": {
+              "wake": 96351,
+              "start": 97444,
+              "pre": 115579,
+              "post": 115801,
+              "thread_cpu": 15911
+            }
+          },
+          {
+            "id": 11600,
+            "on_time": true,
+            "backup_won": true,
+            "primary": {
+              "wake": -1,
+              "start": -1,
+              "pre": -1,
+              "post": -1,
+              "thread_cpu": 0
+            },
+            "backup": {
+              "wake": 97379,
+              "start": 98425,
+              "pre": 116652,
+              "post": 116889,
+              "thread_cpu": 15999
+            }
+          },
+          {
+            "id": 11601,
+            "on_time": true,
+            "backup_won": true,
+            "primary": {
+              "wake": 123628,
+              "start": -1,
+              "pre": -1,
+              "post": -1,
+              "thread_cpu": 0
+            },
+            "backup": {
+              "wake": 98809,
+              "start": 99948,
+              "pre": 118203,
+              "post": 118289,
+              "thread_cpu": 15990
+            }
+          }
+        ],
+        "events_dropped": 0,
+        "verified": 30000,
+        "backup_wins": 4,
+        "backup_on_time": 4,
+        "duplicates": 3,
+        "unpublished": 0,
+        "published_late": 0,
+        "publication_straddled_deadline": 0,
+        "on_time_verified": 30000,
+        "deadline_misses": 0,
+        "scheduled_to_publication_ns": {
+          "p50": 18197,
+          "p99": 29133,
+          "p999": 55776,
+          "max": 166360
+        },
+        "condition": "after_exclusion",
+        "trial": 1,
+        "rx_bytes": 3438260665,
+        "irq_counts": [
+          17697,
+          16981,
+          0,
+          0
+        ],
+        "steal_ticks": [
+          1,
+          4
+        ],
+        "utc": "2026-12-26T14:10:05.595424+00:00"
+      }
+    ],
+    "observation": [
+      {
+        "dispatch": "recovery",
+        "interval": {
+          "window_ns": 30005999058,
+          "uncertainty_ns": 513894,
+          "wait_ns": [
+            5518174,
+            43533778
+          ],
+          "runtime_ns": [
+            4012822271,
+            1672585430
+          ]
+        },
+        "events": [
+          {
+            "id": 11598,
+            "window_ns": 6036728,
+            "uncertainty_ns": 512748,
+            "wait_ns": [
+              3184639,
+              0
+            ],
+            "runtime_ns": [
+              398475,
+              501351
+            ]
+          },
+          {
+            "id": 11599,
+            "window_ns": 3034264,
+            "uncertainty_ns": 512748,
+            "wait_ns": [
+              3184639,
+              0
+            ],
+            "runtime_ns": [
+              52538,
+              236044
+            ]
+          },
+          {
+            "id": 11600,
+            "window_ns": 6001021,
+            "uncertainty_ns": 512748,
+            "wait_ns": [
+              3184639,
+              0
+            ],
+            "runtime_ns": [
+              480615,
+              447641
+            ]
+          },
+          {
+            "id": 11601,
+            "window_ns": 6001021,
+            "uncertainty_ns": 512748,
+            "wait_ns": [
+              3184639,
+              0
+            ],
+            "runtime_ns": [
+              480615,
+              447641
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "restoration": {
+    "qemu_groups": 5,
+    "initial_cpu_range": "0-87",
+    "final_cpu_range": "0-87",
+    "permanent_affinity": false,
+    "isolated": [],
+    "cpuset_controller": false,
+    "irq": [
+      0,
+      0,
+      1,
+      1,
+      2,
+      2,
+      3,
+      3
+    ],
+    "xps": [
+      1,
+      2,
+      4,
+      8
+    ],
+    "rps": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "test_jobs": 0
+  }
+}
