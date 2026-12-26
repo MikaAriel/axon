@@ -104,6 +104,17 @@ int main() {
     check(prepared.size() == 2 && prepared[0].options().lda == 5 && prepared[0].options().ldb == 7 &&
           prepared[0].options().provider == AXON_NUMERIC_AXON && prepared[1].options().slots == 2 &&
           prepared[1].options().inplace && prepared[1].options().op == AXON_NUMERIC_IFFT);
+    const auto threaded = temp.load(header + R"(
+  numeric:
+    vendor_threads: 2
+    matmul: onemkl
+    fft: onemkl
+    shapes:
+      - {op: fft, dtype: f32, n: 16}
+      - {op: matmul, dtype: f64, m: 4, n: 4, k: 4}
+)");
+    check(threaded.numeric.size() == 2 && threaded.numeric[0].vendor_threads == 1 &&
+          threaded.numeric[1].vendor_threads == 2 && threaded.numeric[1].provider == AXON_NUMERIC_ONEMKL);
     unsigned rejected = 0;
     auto reject = [&](const std::string& doc) {
         try { (void)temp.load(doc); }
@@ -129,6 +140,10 @@ int main() {
          "parallel: {max_threads: -1}", "parallel: {max_threads: 0}", "parallel: {threads: 4}",
          "parallel: {max_threads: 1, max_threads: 4}", "parallel: {}, parallel: {}",
          "numeric: {vendor_threads: 2}", "numeric: {fft: openblas}", "numeric: {matmul: bogus}",
+         "numeric: {vendor_threads: 0}",
+         "numeric: {matmul: onemkl, vendor_threads: 2, shapes: [{op: fft, dtype: f32, n: 8}]}",
+         "numeric: {matmul: openblas, vendor_threads: 2, shapes: [{op: matmul, dtype: f32, m: 4, n: 4, k: 4}]}",
+         "numeric: {matmul: onemkl, vendor_threads: 2147483648, shapes: [{op: matmul, dtype: f32, m: 4, n: 4, k: 4}]}",
          "numeric: {shapes: [{op: rfft, dtype: f32, n: 64, inplace: true}]}",
          "numeric: {shapes: [{op: fft, dtype: f32, n: 9}]}",
          "numeric: {shapes: [{op: matmul, dtype: f32, n: 3, m: 2, k: 4, lda: 2}]}",

@@ -26,13 +26,13 @@ std::uint64_t checksum(std::string_view text) {
     return value;
 }
 
-std::string identity(const RuntimeOptions& o, const RuntimePlan& p) {
+std::string identity(const RuntimeOptions& o, const RuntimePlan& p, bool numeric) {
     const auto& h = p.hardware;
     std::ostringstream out;
     out.imbue(std::locale::classic());
     struct utsname os{};
     uname(&os);
-    out << "AXON/5 " << AXON_RUNTIME_BUILD << ' ' << axon_math_build_id_v1() << ' ' << os.release << ' '
+    out << "AXON/6 " << AXON_RUNTIME_BUILD << ' ' << axon_math_build_id_v1() << ' ' << os.release << ' '
         << h.arch << ' ' << h.model.size() << ' ' << h.model << ' '
         << h.hypervisor << h.avx2 << h.fma << h.bmi1 << h.bmi2 << h.avx512f << h.neon << h.sve << h.sve2 << ' '
         << h.line_bytes << ' ' << h.l1d_bytes << ' ' << h.l2_bytes << ' ' << h.l3_bytes << ' '
@@ -42,7 +42,7 @@ std::string identity(const RuntimeOptions& o, const RuntimePlan& p) {
         << o.frame_bytes << ' ' << o.simultaneous << ' ' << static_cast<int>(o.workload) << ' '
         << bool(o.managed_budget) << ' ' << (o.managed_budget ? o.managed_budget->stats().limit_bytes : 0)
         << ' ' << o.mixed_fft_points << ' ' << o.tune_affinity << o.tune_requests << o.local_frame_pool << ' '
-        << static_cast<int>(o.pool_policy) << ' ' << o.calibration_budget_bytes << ' '
+        << static_cast<int>(o.pool_policy) << ' ' << (numeric ? 0 : o.calibration_budget_bytes) << ' '
         << static_cast<int>(o.backend) << ' ' << o.max_threads << ' '
         << p.thread_limit << ' ' << p.tbb_version << ' ' << p.shape_count;
     for (std::size_t i = 0; i < p.shape_count; ++i) {
@@ -50,7 +50,7 @@ std::string identity(const RuntimeOptions& o, const RuntimePlan& p) {
         const auto& s = e.shape;
         out << ' ' << s.rows << ' ' << s.cols << ' ' << s.row_stride_bytes << ' '
             << s.col_stride_bytes << ' ' << s.seeded << ' ' << s.batch << ' '
-            << static_cast<int>(e.candidate) << ' ' << e.skipped;
+            << static_cast<int>(e.candidate) << ' ' << (!numeric && e.skipped);
     }
 #ifdef __GLIBC__
     out << " glibc-" << gnu_get_libc_version();
@@ -60,6 +60,9 @@ std::string identity(const RuntimeOptions& o, const RuntimePlan& p) {
                       "GLIBC_TUNABLES", "LD_PRELOAD"}) {
         if (const auto* value = std::getenv(name)) out << ' ' << name << '=' << checksum(value);
     }
+    out << " execution " << p.cpu_limit << ' ' << p.numa_node.value_or(-1) << ' '
+        << o.worker_cpu.value_or(-1) << ' ' << bool(o.realtime);
+    for (auto id : p.execution_cpus) out << ' ' << id;
     out << " cpus";
     for (auto id : h.cpus) out << ' ' << id;
     out << '\n';
@@ -163,8 +166,7 @@ bool load_samples(const RuntimeOptions& o, RuntimePlan& p) {
         }
         for (std::size_t j = 0; j < e.dispatch.size(); ++j) {
             const auto& trial = e.parallel[j];
-            if (!cache::parse(in, e.dispatch[j], tuner::faster(trial, Profile::embedded) &&
-                       tuner::faster(trial, o.profile))) return false;
+            if (!cache::parse(in, e.dispatch[j], tuner::accept_parallel(trial, o.profile))) return false;
         }
     }
     if (text != encode(key, next)) return false;

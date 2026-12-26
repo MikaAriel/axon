@@ -5,9 +5,9 @@ runtime:
   optimization: automatic
   memory_budget: 8192
   pool_policy: auto  # required reserves the configured pool without comparing it.
-  calibration_budget_bytes: 4194304  # 0 disables calibration.
+  calibration_budget_bytes: 4194304  # 0 disables trials. Numeric plans can reuse verified cache entries.
   parallel:
-    backend: auto  # serial forces one thread. tbb requires a oneTBB build.
+    backend: auto  # serial disables outer parallelism. tbb requires a oneTBB build.
     max_threads: auto
   # An empty list selects the standard presets. To supply your own, replace
   # the following line with the commented list. Each batch holds independent jobs.
@@ -28,7 +28,7 @@ runtime:
   # numeric:
   #   matmul: auto       # auto, axon, openblas or onemkl
   #   fft: auto          # auto, axon or onemkl
-  #   vendor_threads: 1
+  #   vendor_threads: 1  # >1 requires matmul: onemkl and AXON_ONEMKL_THREADED=ON. FFT stays serial.
   #   shapes:
   #     - {op: matmul, dtype: f32, m: 256, n: 256, k: 256}
   #     - {op: rfft, dtype: f32, n: 1024}

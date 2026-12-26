@@ -19,7 +19,8 @@ struct NumericFiles {
 struct NumericModule {
     void* handle{};
     const NumericProvider* api{};
-    std::string path, library, version;
+    decltype(&axon_numeric_matmul_threads_v2) threaded_matmul{};
+    std::string path, library, version, threading_library;
     std::uintmax_t binary_bytes{}; // file footprint, not RSS
 
     NumericModule() = default;

@@ -1,0 +1,75 @@
+# 고정 슬롯 작업자와 CPU 격리 진단
+
+[SlotWorker](../include/axon/task/slot_worker.hpp)는 한 생산자가 한 작업자에게 짧은 요청을 넘기고, 같은 생산자가 순서대로 완료를 회수한다. 1회 제출마다 프레임이나 요청 풀을 대여할 필요가 없다. 인터페이스는 C++23이고 `axon::runtime`에 연결한다. Local, Bulk, CUDA는 선택 사항이다.
+
+## 사용 예
+
+```cpp
+#include <axon/task/slot_worker.hpp>
+#include <chrono>
+#include <cstdint>
+
+int main() {
+    using namespace axon;
+    using namespace std::chrono_literals;
+    auto budget = std::make_shared<memory::MemoryBudget>(1 << 20);
+    task::SlotOptions cfg{.slots = 4, .budget = budget};
+    task::SlotWorker<unsigned, unsigned> worker(cfg,
+        [](context, unsigned value, task::SlotTicket) { return value + 1; });
+
+    auto job = worker.try_submit(context::for_timeout(1s), 41);
+    if (!job) return 1;
+    // 이 예제는 일반 스레드에서 완료를 기다린다.
+    for (;;) {
+        auto done = worker.try_take();
+        if (done) return done->ticket == *job && done->outcome == 42 ? 0 : 2;
+        if (done.error() != status::busy) return 3;
+        std::this_thread::yield();
+    }
+}
+```
+
+실시간 생산자는 제어 주기마다 정해진 횟수만 `try_take()`를 호출하고 응답이 늦으면 애플리케이션의 기한 초과 정책을 따른다. 작업자보다 높은 우선순위로 같은 코어에서 결과를 기다리는 루프는 작업자 실행을 막을 수 있다.
+
+## 소유권과 완료
+
+- 생성 스레드가 제출·취소·회수·종료를 담당한다. 입력과 출력은 자명하게 복사할 수 있는 작은 값이다. 대량 데이터는 미리 확보한 외부 블록의 인덱스로 전달하고, 원본을 포함한 소유권은 애플리케이션이 유지한다.
+- 제출과 완료는 순서가 같아 두 방향의 SPSC 전달에 같은 물리 슬롯을 쓴다. 생산자가 빈 슬롯에 요청을 게시하고 작업자가 처리 후 완료를 게시한다. 생산자가 결과를 복사해 가져가야 해당 슬롯을 다시 쓸 수 있다. 모든 슬롯이 점유되면 `busy/not_sent`로 거절한다.
+- 티켓에 작업자 ID, 슬롯 인덱스와 세대가 들어 있다. 다른 작업자나 이전 세대의 티켓으로 취소할 수 없다. `cancel(ticket)`이 성공한 요청도 완료를 회수해야 한다. 작업 시작 전의 취소나 만료는 콜백을 생략하고 완료에 `cancelled/not_sent` 또는 `expired/not_sent`를 기록한다.
+- 실행 중 취소가 늦으면 `busy/uncertain`을 돌려준다. `context.stop`으로 협력적 취소를 구현할 수 있다. 실행 중 기한이 지나면 실제 결과를 보존하고 `late`를 기록한다. 호출자는 회수 시점의 기한도 따로 확인한다. 예외는 `internal/uncertain`으로 변환한다.
+- 작업자가 콜백 반환 직후 완료를 게시한다. GPU 작업을 맡길 때는 일반 우선순위의 별도 작업자가 장치의 마지막 접근까지 확인한 후 반환해야 한다. CUDA 제출 함수만 호출하고 즉시 반환하면 외부 저장소를 안전하게 재사용할 수 없다. 오류로 완료를 보장할 수 없는 외부 블록은 어댑터가 격리한다. 이 작업자 자체는 CUDA 이벤트를 조회하지 않는다.
+- `close()`는 새 제출을 막고 수락된 요청 처리를 계속한다. 이후 `try_take()`가 `closed`를 반환하면 완료 회수가 끝난 상태다. 소멸자는 작업자 종료를 기다리고 미회수 결과를 폐기하므로 기한 밖에서 호출한다. 콜백에서 작업자를 파괴하거나 생산자가 접근하는 중에 파괴하지 않는다.
+
+## 메모리와 스케줄러
+
+슬롯 제어 정보와 값 저장소는 초기화 시 두 곳에 독립 매핑하고 페이지 단위로 예산을 잡는다. 전체 페이지를 미리 접근하고 `reserved_bytes()`에 두 매핑의 합을 제공한다. 사용자 데이터, 작업자 객체와 스택, 스레드와 외부 라이브러리 내부 비용은 별도다. `Runtime`과 같이 사용할 때는 `cfg.budget = rt.managed_budget()`로 같은 예산을 전달할 수 있다.
+
+`cfg.realtime`의 `lock_queue`는 제어 정보, `lock_pools`는 입출력 값 저장소에 Linux `mlock`을 적용한다. CUDA 호스트 메모리 등록은 별도다. 슬롯 작업자는 항상 SPSC로 처리하며 스택 사전 접근·잠금, RT 커널 필수 조건, 스케줄러와 우선순위에는 [기존 실행 정책](execution.ko.md)을 적용한다. 필수 조건 실패 시 시작하지 않는다.
+
+준비 후 생산자의 정상 제출·완료 경로는 C++ 동적 할당과 일반 풀 뮤텍스를 쓰지 않는다. 요청 알림에는 POSIX 세마포어를 사용하므로 커널 깨우기와 스케줄링 비용이 남는다. 콜백, 호출자 입력 준비, 사용자 중단 토큰 생성, 외부 블록 할당은 별도다. 하드 실시간 보장은 실물에서 별도로 검증한다.
+
+## 읽기 전용 CPU 진단
+
+```sh
+axon_rt_profile
+axon_rt_profile --rt-cpu 2 --helper-cpu 4 --pci-device 0000:41:00.0
+```
+
+인수가 없으면 첫 허용 CPU를 조회한다. 예시 ID는 실제 환경에 맞춘다. [진단 코드](../src/isolation.cpp)는 CPU 마스크, 스케줄러, IRQ 또는 시스템 한도를 변경하지 않는다.
+
+- `allowed`는 현재 스레드의 유효 마스크에 포함되는지 나타낸다. `share_core`는 커널의 SMT 형제 목록으로 확인한다. 가상 환경의 토폴로지가 호스트 물리 구조와 다를 수 있다.
+- `isolated`와 `nohz_full`은 sysfs에 표시된 CPU 목록이다. `effective_irqs`는 읽을 수 있는 IRQ의 유효 대상과 겹치는 번호다. 발생 횟수와 실제 처리 시간을 측정하지 않는다. `irq_readable`, `irq_visible`, `irq_enumerated`로 누락 가능성을 확인한다.
+- `device_numa`는 지정한 PCI 장치의 노드다. 전송용 메모리와 보조 작업자의 노드 선택에 활용한다. AXON은 이 값으로 페이지를 자동 이동하지 않는다.
+- `l3_cat_way_mask`, `l3_cat_min_bits`, `mba_min_bandwidth`, `mba_bandwidth_granularity`는 이미 마운트된 Linux resctrl에서 읽은 캐시 및 대역폭 제어 정보다. 읽을 수 없으면 `null`이다. AXON은 마운트하거나 시스템 할당 정책을 바꾸지 않는다.
+- `cap_sys_nice`, `cap_ipc_lock`, 소프트 한도 `rtprio`, `rttime_us`, `memlock_bytes`, 현재 `locked_bytes`와 커널의 `sched_rt_period_us`, `sched_rt_runtime_us`는 준비 조건을 점검하기 위한 값이다. 실제 성공 여부는 작업자 초기화에서 확인한다. 조회할 수 없는 값은 JSON `null`, 무제한 소프트 한도는 `"unlimited"`로 표시한다.
+- `worker_cpu`는 생성 스레드의 허용 마스크 안에서 고른다. GPU 보조 작업자를 만든 후 생산자 코어를 좁혀야 서로 다른 코어를 사용할 수 있다. 이 옵션은 다른 작업자와의 CPU 충돌을 자동 예약하지 않는다. 앱이 런타임별 CPU 배치를 조정해야 한다.
+
+## 검증
+
+```sh
+cmake --build build --target axon_slot_worker_test axon_slot_worker_bench axon_rt_profile
+ctest --test-dir build -R '^slot_worker$' --output-on-failure
+build/axon_slot_worker_bench
+```
+
+벤치는 일반 스케줄러에서 8바이트를 넘기고 그대로 돌려받는다. 첫 두 허용 CPU로 생산자와 작업자를 각각 고정한다. CPU가 하나면 같은 CPU를 쓴다. 예열 100회 후 한 번에 요청 한 개로 5,000회 수행한다. `wall_ns`는 제출부터 생산자가 완료를 확인할 때까지, `queue_ns`는 작업 시작 전, `service_ns`는 작업자 처리 구간이다. `expired`는 시작 전 만료, `wall_deadline_misses`는 종료 관측까지 10ms를 넘긴 요청 수다.

@@ -2,6 +2,7 @@
 #include "hardware_detail.hpp"
 #include "paired.hpp"
 #include "tbb_backend.hpp"
+#include "placement.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -103,6 +104,7 @@ thread_local bool inside_batch = false;
 namespace detail {
 
 class Executor {
+    std::vector<int> cpus_;
     void* module_ = nullptr;
     const Backend* api_ = nullptr;
     void* arena_ = nullptr;
@@ -110,7 +112,7 @@ class Executor {
     std::atomic<bool> stale_{false};
     std::array<std::atomic<std::int64_t>, max_shapes> last_ns_{};
 public:
-    Executor() = default;
+    explicit Executor(const std::vector<int>& cpus) : cpus_(cpus) {}
     Executor(const Executor&) = delete;
     ~Executor() {
         if (limits_ >= 0) close(limits_);
@@ -186,11 +188,25 @@ public:
     }
     template<class F>
     bool run(unsigned threads, std::size_t n, F& fn) {
+        struct Work {
+            F& fn;
+            std::span<const int> cpus;
+            std::atomic<bool> failed{false};
+        } work{fn, cpus_};
+        // Restrict only the executing pieces, never leave a borrowed TBB
+        // thread pinned when returning it to the process-wide scheduler.
         return api_->run(arena_, threads, n, [](void* ctx, std::size_t begin, std::size_t end) noexcept {
+            auto& work = *static_cast<Work*>(ctx);
+            Placement scope;
+            if (!scope.bind(work.cpus)) {
+                work.failed.store(true, std::memory_order_relaxed);
+                return;
+            }
             const auto nested = std::exchange(inside_batch, true);
-            for (auto i = begin; i < end; ++i) (*static_cast<F*>(ctx))(i);
+            for (auto i = begin; i < end; ++i) work.fn(i);
             inside_batch = nested;
-        }, &fn);
+            if (!scope.restore()) work.failed.store(true, std::memory_order_relaxed);
+        }, &work) && !work.failed.load(std::memory_order_relaxed);
     }
 };
 
@@ -207,13 +223,14 @@ std::shared_ptr<Executor> prepare_shapes(const RuntimeOptions& o, RuntimePlan& p
     if (forced && o.pool_policy == PoolPolicy::required)
         throw std::invalid_argument("oneTBB may allocate outside required pools");
     if (o.shapes.size() > max_shapes) throw std::invalid_argument("at most eight math shapes");
-    const auto cap = std::min({o.max_threads ? o.max_threads : std::size_t{4},
-                              p.hardware.worker_limit(), static_cast<std::size_t>(INT_MAX)});
-    // Automatic trials use a bounded ceiling of four, including the caller.
-    const auto limit = forced ? cap : std::min<std::size_t>(4, cap);
+    const auto cap = std::min<std::size_t>(p.cpu_limit, INT_MAX);
+    // Keep existing defaults. A throughput runtime can opt into wider
+    // automatic trials by setting max_threads, bounded to 16 partitions.
+    const auto limit = forced && o.max_threads ? cap :
+        std::min<std::size_t>(o.profile == Profile::throughput && o.max_threads ? 16 : 4, cap);
     if (forced || (o.backend == Parallel::automatic && automatic && limit > 1 &&
                    o.pool_policy != PoolPolicy::required && o.calibration_budget_bytes)) {
-        auto exec = std::make_shared<Executor>();
+        auto exec = std::make_shared<Executor>(p.execution_cpus);
         if (const auto* version = exec->open(static_cast<int>(limit), p.hardware)) {
             p.tbb_version = version;
             p.thread_limit = limit;
@@ -394,10 +411,10 @@ void detail::tune_shapes(const RuntimeOptions& o, RuntimePlan& p, Executor* exec
             if (n > p.thread_limit || n > s.batch) continue;
             auto& sample = entry.parallel[j];
             if (!cached) sample = trial->compare(entry.kernel, entry.kernel, exec, n);
-            if (!tuner::faster(sample, Profile::embedded) || !tuner::faster(sample, o.profile)) continue;
+            if (!tuner::accept_parallel(sample, o.profile)) continue;
             auto& confirmation = entry.dispatch[j];
             if (!cached) confirmation = trial->confirm(p, exec, n);
-            if (tuner::faster(confirmation, Profile::embedded) && tuner::faster(confirmation, o.profile) &&
+            if (tuner::accept_parallel(confirmation, o.profile) &&
                 confirmation.candidate_median_ns < best) {
                 best = confirmation.candidate_median_ns;
                 entry.threads = n;
@@ -435,6 +452,71 @@ BatchResult Runtime::run_batch(std::span<const MathJob> jobs) const {
                     options_.backend == Parallel::tbb ? static_cast<unsigned>(plan().thread_limit) : 0);
 }
 
+
+BatchResult Runtime::run_numeric_batch(const NumericPlan& operation,
+                                        std::span<const NumericJob> jobs) const {
+    const auto& p = plan();
+    if (jobs.empty() || !operation.belongs_to(p)) return {AXON_BAD_LAYOUT, 0};
+    const auto& spec = operation.options();
+    if (spec.inplace) return {AXON_BAD_LAYOUT, 0};
+    if (jobs.size() > PTRDIFF_MAX / sizeof(NumericJob) ||
+        jobs.size_bytes() > UINTPTR_MAX - reinterpret_cast<std::uintptr_t>(jobs.data()))
+        return {AXON_OVERFLOW, 0};
+    // Validate the entire batch before any write, including descriptors and
+    // cross-job input/output overlaps. Read-only inputs can be shared.
+    const auto bytes = spec.precision / 8;
+    for (const auto& job : jobs) {
+        const int code = operation.validate(job.a, job.a_count, job.b, job.b_count,
+                                            job.output, job.output_count);
+        if (code) return {code, 0};
+    }
+    const auto req = operation.requirements();
+    for (const auto& j : jobs) {
+        if (overlap(j.output, req.output_bytes, jobs.data(), jobs.size_bytes())) return {AXON_ALIAS, 0};
+        for (const auto& k : jobs) {
+            if (&j == &k) continue;
+            if (overlap(j.output, req.output_bytes, k.output, req.output_bytes) ||
+                overlap(j.output, req.output_bytes, k.a, req.a_count * bytes) ||
+                (req.b_count && overlap(j.output, req.output_bytes, k.b, req.b_count * bytes)))
+                return {AXON_ALIAS, 0};
+        }
+    }
+
+    // Threaded BLAS performs its own admission. Independent single-thread
+    // plans can instead use the outer arena. Never nest the two schedulers.
+    const bool inner = spec.vendor_threads > 1;
+    const bool outer = options_.backend == Parallel::tbb ||
+        (options_.backend == Parallel::automatic && p.profile == Profile::throughput);
+    std::size_t n = !inner && outer && !inside_batch && executor_ ?
+        std::min(p.thread_limit, jobs.size()) : 1;
+    if (spec.op != AXON_NUMERIC_MATMUL && operation.provider() == AXON_NUMERIC_ONEMKL)
+        n = std::min<std::size_t>(n, spec.slots);
+    if (n > 1 && !executor_->fresh(p.hardware)) n = 1;
+    if (!inner && !p.cpu_slots->try_acquire(n)) return {AXON_NUMERIC_BUSY, 0};
+    struct Guard {
+        detail::CpuSlots* slots;
+        std::size_t count;
+        ~Guard() { if (slots) slots->release(count); }
+    } guard{inner ? nullptr : p.cpu_slots.get(), n};
+    std::atomic<int> status{AXON_OK};
+    auto one = [&](std::size_t i) noexcept {
+        if (status.load(std::memory_order_relaxed)) return;
+        const auto& j = jobs[i];
+        auto code = operation.try_execute(j.a, j.a_count, j.b, j.b_count, j.output, j.output_count);
+        if (code != AXON_OK) status.store(code.value_or(AXON_NUMERIC_BUSY), std::memory_order_relaxed);
+    };
+    const auto workers = static_cast<unsigned>(n);
+    if (workers > 1) {
+        if (!executor_->run(workers, jobs.size(), one)) return {AXON_INTERNAL, workers};
+    } else {
+        detail::Placement scope;
+        if (!scope.bind(p.execution_cpus)) return {AXON_INTERNAL, 0};
+        for (std::size_t i = 0; i < jobs.size(); ++i) one(i);
+        if (!scope.restore()) return {AXON_INTERNAL, 1};
+    }
+    return {status.load(std::memory_order_relaxed), workers};
+}
+
 namespace {
 BatchResult dispatch(const RuntimePlan& p, detail::Executor* executor,
                      std::span<const MathJob> jobs, unsigned forced_threads) {
@@ -453,6 +535,14 @@ BatchResult dispatch(const RuntimePlan& p, detail::Executor* executor,
     if (n > 1 && (inside_batch || !executor || (timed && !executor->warm(slot)) ||
                   !executor->fresh(p.hardware))) n = 1;
 
+    // Preserve legacy integer-batch admission for unconstrained callers.
+    // Explicit shared resource domains also account for this outer arena.
+    if (p.cpu_lease && !p.cpu_slots->try_acquire(n)) return {AXON_NUMERIC_BUSY, 0};
+    struct Admission {
+        const RuntimePlan& plan;
+        unsigned threads;
+        ~Admission() { if (plan.cpu_lease) plan.cpu_slots->release(threads); }
+    } admission{p, n};
     std::atomic<int> status{AXON_OK};
     auto one = [&](std::size_t i) noexcept {
         const auto& j = jobs[i];
@@ -464,7 +554,10 @@ BatchResult dispatch(const RuntimePlan& p, detail::Executor* executor,
     if (n > 1) {
         if (!executor->run(n, batch, one)) return {AXON_INTERNAL, n};
     } else {
+        detail::Placement scope;
+        if (!scope.bind(p.execution_cpus)) return {AXON_INTERNAL, 0};
         for (std::size_t i = 0; i < batch; ++i) one(i);
+        if (!scope.restore()) return {AXON_INTERNAL, 1};
     }
     if (timed && executor) executor->completed(slot);
     return {status.load(std::memory_order_relaxed), n};

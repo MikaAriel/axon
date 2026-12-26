@@ -15,7 +15,31 @@
 
 static_assert(sizeof(MKL_INT) == 4);
 
+#ifdef AXON_ONEMKL_THREADED
+extern "C" int omp_in_parallel();
+extern "C" int omp_get_thread_limit();
+#endif
+
 namespace {
+constexpr auto multiply = axon::detail::gemm<cblas_sgemm, cblas_dgemm, cblas_sgemv, cblas_dgemv>;
+#ifdef AXON_ONEMKL_THREADED
+// oneMKL returns the previous local setting (zero means inherit). Restore it
+// before a caller-owned worker thread executes another application task.
+struct LocalThreads {
+    int previous;
+    explicit LocalThreads(int count) : previous(MKL_Set_Num_Threads_Local(count)) {}
+    LocalThreads(const LocalThreads&) = delete;
+    ~LocalThreads() { MKL_Set_Num_Threads_Local(previous); }
+};
+int serial_product(std::uint32_t precision, int m, int n, int k, const void* a,
+                   int lda, const void* b, int ldb, void* out) noexcept {
+    const LocalThreads single(1);
+    return multiply(precision, m, n, k, a, lda, b, ldb, out);
+}
+#else
+constexpr auto serial_product = multiply;
+#endif
+
 struct Transform {
     DFTI_DESCRIPTOR_HANDLE handle{};
     bool inverse, inplace;
@@ -26,6 +50,9 @@ int create_fft(std::uint32_t precision, int n, bool real, bool inverse, bool inp
                void** state) noexcept {
     *state = nullptr;
     if ((precision != 32 && precision != 64) || (real && inplace)) return AXON_BAD_LAYOUT;
+#ifdef AXON_ONEMKL_THREADED
+    const LocalThreads single(1);
+#endif
     auto* t = new(std::nothrow) Transform{{}, inverse, inplace};
     if (!t) return AXON_INTERNAL;
     auto& h = t->handle;
@@ -45,6 +72,9 @@ int create_fft(std::uint32_t precision, int n, bool real, bool inverse, bool inp
 }
 
 int fft(void* state, const void* input, void* output) noexcept {
+#ifdef AXON_ONEMKL_THREADED
+    const LocalThreads single(1);
+#endif
     const auto* t = static_cast<Transform*>(state);
     const auto compute = t->inverse ? DftiComputeBackward : DftiComputeForward;
     // DFTI takes void* even when DFTI_DESTROY_INPUT is disabled.
@@ -73,7 +103,11 @@ int inspect(dl_phdr_info* info, std::size_t, void* context) noexcept {
     if (!realpath(info->dlpi_name, file) || directory(file) != check.root) return 1;
     unsigned flag = 0;
     if (name.starts_with("libmkl_intel_lp64.so")) flag = 1;
+#ifdef AXON_ONEMKL_THREADED
+    else if (name.starts_with("libmkl_gnu_thread.so")) flag = 2;
+#else
     else if (name.starts_with("libmkl_sequential.so")) flag = 2;
+#endif
     else if (name.starts_with("libmkl_core.so")) flag = 4;
     else if (name.starts_with("libmkl_avx") || name.starts_with("libmkl_def.") ||
              name.starts_with("libmkl_mc") || name.starts_with("libmkl_vml_")) return 0;
@@ -109,13 +143,33 @@ bool compatible(const char* library) noexcept {
 }
 } // namespace
 
+#ifdef AXON_ONEMKL_THREADED
+extern "C" int axon_numeric_matmul_threads_v2(unsigned threads, std::uint32_t precision,
+        int m, int n, int k, const void* a, int lda, const void* b, int ldb, void* out) noexcept {
+    if (threads < 2 || threads > unsigned(omp_get_thread_limit()) || omp_in_parallel())
+        return AXON_NUMERIC_UNAVAILABLE;
+    const LocalThreads limit(static_cast<int>(threads));
+    if (MKL_Get_Max_Threads() != int(threads)) return AXON_NUMERIC_UNAVAILABLE;
+    return multiply(precision, m, n, k, a, lda, b, ldb, out);
+}
+#endif
+
 extern "C" const axon::detail::NumericProvider* axon_numeric_provider_v1() noexcept {
     using namespace axon::detail;
     const char* library = same_library(cblas_sgemm, cblas_dgemm, cblas_sgemv, cblas_dgemv,
+#ifdef AXON_ONEMKL_THREADED
+        MKL_Set_Num_Threads_Local,
+#endif
         MKL_Get_Max_Threads,
         MKL_Get_Version, MKL_Get_Version_String, DftiCreateDescriptor, DftiSetValue,
         DftiCommitDescriptor, DftiComputeForward, DftiComputeBackward, DftiFreeDescriptor);
-    if (!library || !compatible(library) || MKL_Get_Max_Threads() != 1) return nullptr;
+    if (!library || !compatible(library)) return nullptr;
+#ifdef AXON_ONEMKL_THREADED
+    const char* omp = same_library(omp_in_parallel, omp_get_thread_limit);
+    if (!omp || !Path(omp).substr(Path(omp).rfind('/') + 1).starts_with("libgomp.so.")) return nullptr;
+    const LocalThreads single(1);
+#endif
+    if (MKL_Get_Max_Threads() != 1) return nullptr;
     static const NumericProvider provider = [library]() noexcept -> NumericProvider {
         MKLVersion v{};
         MKL_Get_Version(&v);
@@ -124,7 +178,7 @@ extern "C" const axon::detail::NumericProvider* axon_numeric_provider_v1() noexc
         static char version[256]{};
         MKL_Get_Version_String(version, sizeof(version));
         return {sizeof(NumericProvider), 1, AXON_NUMERIC_ONEMKL, 32, 1, version,
-                library, gemm<cblas_sgemm, cblas_dgemm, cblas_sgemv, cblas_dgemv>,
+                library, serial_product,
                 create_fft, fft, destroy_fft};
     }();
     return provider.library ? &provider : nullptr;

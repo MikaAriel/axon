@@ -54,6 +54,7 @@ class NumericPlan {
     struct Impl;
     std::shared_ptr<const Impl> impl_;
     friend class Runtime;
+    [[nodiscard]] bool belongs_to(const RuntimePlan&) const noexcept;
     NumericPlan(const RuntimeOptions&, const RuntimePlan&, NumericOptions, detail::NumericFiles*,
                 NumericAlignment = {});
 public:
@@ -63,9 +64,12 @@ public:
     [[nodiscard]] const std::string& library_path() const noexcept;
     [[nodiscard]] const std::string& diagnostics() const noexcept;
     [[nodiscard]] NumericRequirements requirements() const noexcept;
+    // Check layout and aliasing without acquiring slots or touching user data.
+    [[nodiscard]] int validate(const void* a, std::uint64_t a_count,
+        const void* b, std::uint64_t b_count, void* out, std::uint64_t out_count) const noexcept;
     [[nodiscard]] int execute(const void* a, std::uint64_t a_count,
         const void* b, std::uint64_t b_count, void* out, std::uint64_t out_count) const noexcept;
-    // An empty result means every FFT descriptor is in use. No input was
+    // An empty result means no FFT descriptor or CPU slots are free. No input was
     // consumed and no output was written. Direct execute keeps its wait policy.
     [[nodiscard]] std::optional<int> try_execute(const void* a, std::uint64_t a_count,
         const void* b, std::uint64_t b_count, void* out, std::uint64_t out_count) const noexcept;

@@ -8,6 +8,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <climits>
 #include <limits>
 #include <sstream>
 #include <string_view>
@@ -228,6 +229,24 @@ Profile detect() {
     Profile p;
     read_isa(p);
     p.cpus = task::allowed_cpus();
+    if (const auto rt = number(read_line("/sys/kernel/realtime")); rt && *rt <= 1)
+        p.realtime_kernel = *rt == 1;
+    std::error_code ec;
+    for (fs::directory_iterator it("/sys/devices/system/node", ec), end;
+         !ec && it != end; it.increment(ec)) {
+        const auto name = it->path().filename().string();
+        if (!name.starts_with("node")) continue;
+        const auto id = number(string_view(name).substr(4));
+        if (!id || *id > INT_MAX) continue;
+        NumaNode node{static_cast<int>(*id), {}};
+        for (auto cpu : p.cpus) {
+            std::error_code error;
+            if (fs::exists(it->path() / ("cpu" + std::to_string(cpu)), error))
+                node.cpus.push_back(cpu);
+        }
+        if (!node.cpus.empty()) p.numa_nodes.push_back(std::move(node));
+    }
+    std::ranges::sort(p.numa_nodes, {}, &NumaNode::id);
     if (!p.cpus.empty()) {
         if (p.model.empty()) p.model = model_name(p.cpus.front());
         read_cache(p, p.cpus.front());

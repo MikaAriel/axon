@@ -1,4 +1,6 @@
 #include "runtime_detail.hpp"
+#include "placement.hpp"
+#include <cmath>
 #include "numeric_module.hpp"
 #include "reservation.hpp"
 #include "paired.hpp"
@@ -35,6 +37,21 @@ void validate(const RuntimeOptions& o) {
 #ifndef AXON_RUNTIME_PEER
     if (o.workload == Workload::thread) throw std::invalid_argument("thread tuning requires AXON_WITH_BULK or AXON_WITH_LOCAL");
 #endif
+    if (o.realtime) {
+#ifndef AXON_RUNTIME_LOCAL
+        throw std::invalid_argument("realtime requires AXON_WITH_LOCAL");
+#endif
+        task::validate_realtime(*o.realtime);
+        if (o.workload != Workload::thread || o.pool_policy != PoolPolicy::required ||
+            o.tune_affinity || o.tune_requests)
+            throw std::invalid_argument("realtime requires thread workload, fixed pools and no peer tuning");
+    }
+    if (o.lock_frame_pool && (o.workload != Workload::frames || o.pool_policy != PoolPolicy::required))
+        throw std::invalid_argument("lock_frame_pool requires fixed frame workload");
+    if (o.worker_cpu && o.workload != Workload::thread)
+        throw std::invalid_argument("worker_cpu requires thread workload");
+    if (o.tune_affinity && (o.worker_cpu || !o.cpus.empty() || o.numa_node))
+        throw std::invalid_argument("affinity tuning conflicts with explicit placement");
     if ((o.tune_affinity || o.tune_requests) && o.workload != Workload::thread)
         throw std::invalid_argument("request/affinity tuning requires thread workload");
     if (o.cache_only && o.retune) throw std::invalid_argument("cache_only conflicts with retune");
@@ -176,7 +193,22 @@ bool tuner::faster(const benchmark::Samples& s, Profile profile) noexcept {
     return false;
 }
 
-Runtime::Runtime(RuntimeOptions o) : options_(std::move(o)) { validate(options_); }
+bool tuner::accept_parallel(const benchmark::Samples& s, Profile profile) noexcept {
+    if (!faster(s, profile)) return false;
+    if (profile == Profile::throughput)
+        return static_cast<double>(s.candidate_p95_ns) / s.base_p95_ns <= 1.10;
+    return profile == Profile::latency || faster(s, Profile::embedded);
+}
+
+Runtime::Runtime(RuntimeOptions o) : options_(std::move(o)) {
+    if (options_.resources) {
+        const auto budget = options_.resources->budget();
+        if (options_.managed_budget && options_.managed_budget != budget)
+            throw std::invalid_argument("two different managed budgets");
+        options_.managed_budget = budget;
+    }
+    validate(options_);
+}
 
 const RuntimePlan& Runtime::initialize() {
     if (plan_) return *plan_;
@@ -184,6 +216,43 @@ const RuntimePlan& Runtime::initialize() {
     benchmark::detail::TrialWindow window(o.prepare_budget_us);
     RuntimePlan p;
     p.hardware = hardware::detect();
+    p.profile = o.profile;
+    p.realtime = o.realtime;
+    p.numa_node = o.numa_node;
+    p.execution_cpus = o.cpus;
+    const auto& allowed = p.hardware.cpus;
+    const auto* eligible = &allowed;
+    if (o.numa_node) {
+        const auto& nodes = p.hardware.numa_nodes;
+        auto it = std::ranges::find(nodes, *o.numa_node, &hardware::NumaNode::id);
+        if (it == nodes.end()) throw std::invalid_argument("NUMA node unavailable");
+        eligible = &it->cpus;
+        if (p.execution_cpus.empty() && !o.worker_cpu) p.execution_cpus = *eligible;
+    }
+    if (p.execution_cpus.empty() && o.worker_cpu) p.execution_cpus.push_back(*o.worker_cpu);
+    if (!p.execution_cpus.empty()) {
+        auto& cpus = p.execution_cpus;
+        std::ranges::sort(cpus);
+        if (std::adjacent_find(cpus.begin(), cpus.end()) != cpus.end())
+            throw std::invalid_argument("duplicate CPU in runtime placement");
+        for (int cpu : cpus)
+            if (cpu < 0 || cpu >= CPU_SETSIZE || std::ranges::find(*eligible, cpu) == eligible->end())
+                throw std::invalid_argument("CPU outside allowed mask or NUMA node");
+        if (o.workload == Workload::thread) {
+            p.peer_cpu = o.worker_cpu.value_or(cpus.front());
+            if (!std::ranges::binary_search(cpus, *p.peer_cpu))
+                throw std::invalid_argument("worker CPU outside runtime placement");
+        }
+    }
+    if (o.resources) {
+        if (p.execution_cpus.empty()) throw std::invalid_argument("shared resources require explicit CPU placement");
+        p.cpu_lease = o.resources->claim(p.execution_cpus, p.hardware.cpu_quota &&
+            *p.hardware.cpu_quota <= CPU_SETSIZE ? static_cast<std::size_t>(std::ceil(*p.hardware.cpu_quota)) : 0);
+    }
+    p.cpu_limit = p.hardware.worker_limit();
+    if (!p.execution_cpus.empty()) p.cpu_limit = std::min(p.cpu_limit, p.execution_cpus.size());
+    if (o.max_threads) p.cpu_limit = std::min(p.cpu_limit, o.max_threads);
+    p.cpu_slots = std::make_shared<detail::CpuSlots>(p.cpu_limit);
     p.kernel = math::preferred();
     const bool automatic = o.optimization == Optimization::automatic;
     if (automatic && !o.numeric_only) p.candidate = candidate();
@@ -201,8 +270,15 @@ const RuntimePlan& Runtime::initialize() {
     const bool caching = tune_runtime && numeric_caching;
     std::optional<memory::Pool> pool;
     auto reserve = [&] {
+        detail::Placement placement;
+        if (!placement.bind(p.execution_cpus)) throw std::runtime_error("pool placement failed");
         pool.emplace(memory::detail::reserve_pool("frame pool", {&*p.pool, 1},
                                                   o.local_frame_pool, o.managed_budget));
+        if (o.lock_frame_pool) {
+            pool->lock_pages();
+            p.frame_pool_locked = true;
+        }
+        if (!placement.restore()) throw std::runtime_error("cannot restore pool creator affinity");
     };
     if (o.workload == Workload::frames && p.pool) reserve();
 
@@ -262,7 +338,7 @@ const RuntimePlan& Runtime::initialize() {
             p.cache = detail::save_samples(o, p) ? CacheStatus::written : CacheStatus::unavailable;
     } else detail::tune_shapes(o, p, executor.get(), true);
 
-    if (numeric_caching && o.pool_policy != PoolPolicy::required)
+    if (automatic && !o.cache_directory.empty() && o.pool_policy != PoolPolicy::required)
         numeric_files_ = std::make_shared<detail::NumericFiles>();
     for (const auto& shape : o.numeric)
         p.numeric.push_back(NumericPlan(o, p, shape, numeric_files_.get()));
@@ -335,12 +411,23 @@ void Runtime::apply(bulk::Config& config) const {
             throw std::invalid_argument("conflicting managed budgets");
         c.managed_budget = options_.managed_budget;
     }
+    if (p.realtime) {
+        if (c.realtime && *c.realtime != *p.realtime)
+            throw std::invalid_argument("conflicting realtime settings");
+        c.realtime = p.realtime;
+    }
+    if (!p.execution_cpus.empty()) {
+        if ((c.peer_cpu && c.peer_cpu != p.peer_cpu) || (c.cpu_lease && c.cpu_lease != p.cpu_lease))
+            throw std::invalid_argument("conflicting worker CPU reservation");
+        c.cpu_lease = p.cpu_lease;
+    }
     const bool required = options_.pool_policy == PoolPolicy::required;
     if (!required && (options_.optimization == Optimization::manual || c.peer_cpu ||
                       !c.frame_pool.empty() || c.local_frame_pool || c.request_slots)) {
         // Explicit settings suppress automatic pool and CPU selection.
         bulk::detail::check_storage(c);
-        config.managed_budget = std::move(c.managed_budget);
+        if (!p.execution_cpus.empty()) c.peer_cpu = p.peer_cpu;
+        config = std::move(c);
         return;
     }
     if (required) {

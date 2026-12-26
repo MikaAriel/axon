@@ -13,7 +13,7 @@
 
 ## 빌드
 
-각 옵션은 `AUTO`가 기본이다. `ON`은 필요한 파일이나 연결 검사가 실패하면 빌드를 중단하고 `OFF`는 해당 모듈을 제외한다. Linux 네이티브 구성은 모듈 질의도 실행한다. 교차 빌드는 연결을 검사한 뒤 대상 시스템의 계획 생성 시 호환성을 확인한다. 명시한 SDK는 대상 ABI용이어야 한다.
+`AXON_WITH_OPENBLAS`와 `AXON_WITH_ONEMKL`의 기본값은 `AUTO`다. `ON`은 필요한 파일이나 연결 검사가 실패하면 빌드를 중단하고 `OFF`는 해당 모듈을 제외한다. Linux 네이티브 구성은 모듈 질의도 실행한다. 교차 빌드는 연결을 검사한 뒤 대상 시스템의 계획 생성 시 호환성을 확인한다. 명시한 SDK는 대상 ABI용이어야 한다.
 
 OpenBLAS 0.3.33 소스 디렉터리에서 실행하는 단일 CPU 타깃 빌드 예시다. `TARGET`은 실행 CPU에 맞춰 고른다. 여기서 사용한 x86-64 `HASWELL` 빌드는 AVX2·FMA 호환 CPU용이다. ARMv7과 AArch64의 시험용 타깃은 각각 `ARMV7`, `CORTEXA53`이었다. 다른 CPU까지 배포하려면 호환 타깃이나 OpenBLAS의 동적 아키텍처 빌드를 별도로 검증한다.
 
@@ -25,7 +25,7 @@ make -j4 "${args[@]}" libs
 make -j4 "${args[@]}" install
 ```
 
-AXON 루트로 이동한다. `MKLROOT`는 호환되는 oneMKL CPU SDK의 루트다. 시험에는 2025.3.0을 썼다. 모듈은 LP64·순차 실행·코어 계층에 연결하고 CPU별 커널과 VML 파일도 확인한다. oneTBB는 정수 연산의 병렬 처리 설정이다. 수치 연산 공급자는 호출당 스레드 한 개를 사용한다.
+AXON 루트로 이동한다. `MKLROOT`는 호환되는 oneMKL CPU SDK의 루트다. 시험에는 2025.3.0을 썼다. 기본 모듈은 LP64·순차 실행·코어 계층에 연결하고 CPU별 커널과 VML 파일도 확인한다. 기본값과 자동 선택에서는 공급자 호출당 스레드 한 개를 사용한다.
 
 ```bash
 cmake -S . -B build-numeric -DCMAKE_BUILD_TYPE=Release -DAXON_WITH_BULK=OFF \
@@ -39,6 +39,22 @@ build-numeric/axon_numeric_provider_bench fft 64 4096 onemkl 4
 ```
 
 보드용 빌드에는 `-DAXON_WITH_ONEMKL=OFF`를 지정한다. 자체 구현만 필요하면 `-DAXON_WITH_OPENBLAS=OFF -DAXON_WITH_TBB=OFF`도 지정한다. OpenBLAS는 전용 접두어와 잠금이 있는 PIC 정적 아카이브를 요구한다. 시스템의 일반 BLAS와 NumPy의 전용 ILP64 라이브러리를 자동으로 연결하지 않는다. 빌더는 타깃의 `objcopy`로 전용 아카이브 복사본의 C 함수 이름을 정리하고 모듈에서 공급자 질의 함수만 공개한다.
+
+## 서버에서 oneMKL 내부 병렬 처리 사용
+
+큰 행렬곱 한 건을 병렬로 실행하려면 Linux x86-64에서 다음처럼 빌드한다. 기본값이 `OFF`인 `AXON_ONEMKL_THREADED`를 켜면 oneMKL GNU 스레드 계층과 `libgomp.so.1`이 필요하다.
+
+```bash
+cmake -S . -B build-threaded -DCMAKE_BUILD_TYPE=Release -DAXON_WITH_BULK=OFF \
+    -DAXON_WITH_ONEMKL=ON -DAXON_ONEMKL_ROOT="$MKLROOT" -DAXON_ONEMKL_THREADED=ON
+cmake --build build-threaded --target axon_profile --parallel 4
+build-threaded/axon_profile --backend serial --max-threads 4 --vendor-threads 4 \
+    --numeric matmul,f32,onemkl,1024,1024,1024
+```
+
+`--backend serial`은 배치의 외부 병렬 처리를 끈다. `--vendor-threads`와 YAML의 `runtime.numeric.vendor_threads`는 공급자로 `onemkl`을 직접 고른 행렬곱에만 적용된다. C와 C++에서는 `provider=AXON_NUMERIC_ONEMKL`, `vendor_threads=4`로 계획을 준비한다. FFT는 스레드 한 개를 유지한다. 여러 독립 작업을 `Runtime::run_numeric_batch`로 실행하면 내부 병렬 행렬곱은 한 번에 한 건씩 처리하고 단일 스레드 계획은 설정에 따라 oneTBB로 병렬 처리할 수 있다.
+
+스레드 수는 호출당 상한이다. oneMKL은 작업량에 따라 더 적은 스레드를 쓸 수 있다. AXON은 호출 후 이전 스레드별 설정을 복구한다. 초기화한 CPU 예산과 준비 시 확인한 CPU 한도를 넘는 요청, CPU 목록이나 NUMA 노드를 지정한 런타임의 내부 병렬 요청은 거절한다. 실행 시 호출 스레드의 CPU 집합이 부족하거나 OpenMP 병렬 영역 안에서 중첩 실행을 요청하면 `AXON_NUMERIC_UNAVAILABLE`이 반환된다. 다른 작업이 CPU 예산을 점유 중이면 출력에 쓰기 전에 `execute`는 `AXON_NUMERIC_BUSY`를, `try_execute`는 빈 값을 반환한다.
 
 ## C++ 사용법
 
@@ -84,8 +100,24 @@ build-numeric/axon_profile --profile embedded --backend serial --cache-dir .nume
 
 YAML은 Bulk 빌드에서 지원한다. `runtime.numeric.shapes`에 등록한 계획을 입력 순서대로 `runtime.initialize().numeric`에서 얻는다. CLI와 YAML은 최대 8개를 미리 등록한다. 개별 `prepare_numeric`은 별도로 호출할 수 있다.
 
-자동 보정은 독립 참조값, 입력 보존, 20쌍의 성능 비교와 공개 경로의 20쌍 확인 측정을 거친다. 두 비교에서 모두 12승 이상, 중앙값 5% 이상 단축, p95 증가 없음이 필요하다. 지연 우선 설정은 p95도 5% 이상 단축해야 한다. 통과한 후보를 확인 측정 중앙값, p95, 모듈과 필요한 라이브러리 파일 크기 순서로 비교한다. 파일 크기는 실제 상주 메모리와 다르다.
+자동 보정은 독립 참조값과 입력 보존을 검사한다. 커널 비교를 통과한 후보는 공개 호출 경로에서 다시 확인한다. 두 비교 모두 20쌍 중 12승 이상이어야 하고 다음 조건을 만족해야 한다.
 
-`calibration_budget_bytes` 기본값은 4 MiB다. 보정 배열의 크기가 한도를 넘거나 예산이 0이면 자동 선택은 자체 경로를 유지한다. 명시한 공급자는 보정 없이 준비한다. 캐시는 실제 라이브러리 파일과 빌드, CPU·한도, 크기와 배치 조건이 일치할 때 측정값을 재사용한다. 초기화 중 별도 디렉터리에서만 읽고 쓴다. 실행 시 재측정하지 않는다.
+| 프로필 | 중앙값 | p95 |
+|---|---|---|
+| `embedded`, `balanced` | 5% 이상 단축 | 증가 없음 |
+| `throughput` | 5% 이상 단축 | 최대 10% 증가 |
+| `latency` | 최대 2% 증가 | 5% 이상 단축 |
+
+통과한 후보를 확인 측정 중앙값, p95, 모듈과 필요한 라이브러리 파일 크기 순서로 비교한다. 파일 크기는 실제 상주 메모리와 다르다. `expected_calls`를 지정하면 예상 총시간에 준비 비용을 포함한다.
+
+`calibration_budget_bytes` 기본값은 4 MiB다. 예를 들어 패딩과 정렬 힌트가 없는 FP32 정방행렬 1024×1024의 보정에는 두 입력, 출력과 참조값을 합쳐 16 MiB가 필요하다. 여유가 있을 때만 한도를 올려 보정하고 동일한 캐시 디렉터리를 사용하면 이후 보정 예산을 0으로 낮춰도 저장한 측정값을 재사용할 수 있다.
+
+```bash
+args=(--backend serial --cache-dir .numeric-cache --numeric matmul,f32,auto,1024,1024,1024)
+build-numeric/axon_profile "${args[@]}" --calibration-budget-bytes 16777216
+build-numeric/axon_profile "${args[@]}" --calibration-budget-bytes 0
+```
+
+측정값을 재사용하기 전에 라이브러리 파일, 빌드, CPU·한도, 프로필, 행 간격과 정렬 힌트를 검증한다. 검증 비용은 후보별 `fingerprint_ns`에 표시된다. 캐시가 맞으면 `cache`가 `hit`이고 `calibration_peak_bytes`가 0이다. 모듈 매핑과 계획 메타데이터에는 여전히 메모리가 필요하다. 검증된 캐시도 없고 보정 예산도 부족하면 자동 선택은 자체 경로를 유지한다. 명시한 공급자는 보정 없이 준비한다. 실행 시 재측정하지 않는다.
 
 모듈 누락·호환성 오류는 자동 모드에서 후보 제외 사유가 된다. 명시적으로 요청한 공급자가 없으면 준비 단계에서 오류가 난다. 입력 검사는 쓰기 전에 끝낸다. 계산 도중 오류가 나면 결과를 버리고 제자리 입력으로 다시 시도하지 않는다. 배포 시 `libaxon_math.so`와 같은 디렉터리에 승인된 모듈을 둔다. oneMKL은 내부 상태의 수명 때문에 프로세스 종료까지 매핑이 남을 수 있다.

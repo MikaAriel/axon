@@ -12,6 +12,7 @@
 #include <condition_variable>
 #include <cstring>
 #include <mutex>
+#include <sched.h>
 #include <sstream>
 #include <string_view>
 #include <utility>
@@ -27,7 +28,7 @@ constexpr const char* caches[] = {"disabled", "hit", "written", "unavailable"};
 
 bool automatic_trials(const RuntimeOptions& options, const NumericOptions& o) {
     return !o.provider && !o.kernel && options.optimization == Optimization::automatic &&
-           options.calibration_budget_bytes && (options.tune_kernels ||
+           (options.calibration_budget_bytes || !options.cache_directory.empty()) && (options.tune_kernels ||
            (!o.axon_only && options.pool_policy != PoolPolicy::required));
 }
 
@@ -104,6 +105,7 @@ struct Operation {
     NumericOptions o{};
     detail::NumericExtents counts;
     detail::NumericModule module;
+    std::shared_ptr<detail::CpuSlots> cpu_slots;
     Descriptors descriptors;
     detail::NumericKernel bound;
     std::optional<detail::NumericStorage> owned;
@@ -128,37 +130,50 @@ struct Operation {
     }
 
     template<class T>
-    std::optional<int> run(const T* a, U ac, const T* b, U bc, T* out, U oc,
-                           bool validate, bool wait) const {
+    int check_buffers(const T* a, U ac, const T* b, U bc, T* out, U oc) const noexcept {
+        if (o.op == AXON_NUMERIC_MATMUL)
+            return product(o.m,o.n,o.k,a,ac,o.lda,b,bc,o.ldb,out,oc);
+        if (b || bc) return AXON_BAD_LAYOUT;
+        if (int s = buffer_status(a, ac, counts.a)) return s;
+        if (int s = buffer_status(out, oc, counts.out)) return s;
+        if (o.inplace ? a != out : overlaps(a, ac, out, oc)) return AXON_ALIAS;
+        const auto* roots = static_cast<const T*>(table ? table : o.twiddles);
+        if (roots && (overlaps(roots, o.n, a, ac) || overlaps(roots, o.n, out, oc))) return AXON_ALIAS;
+        return AXON_OK;
+    }
+
+    int validate(const void* a, U ac, const void* b, U bc, void* out, U oc) const noexcept {
+        if (o.precision == 32)
+            return check_buffers(static_cast<const float*>(a),ac,static_cast<const float*>(b),bc,
+                                 static_cast<float*>(out),oc);
+        return check_buffers(static_cast<const double*>(a),ac,static_cast<const double*>(b),bc,
+                             static_cast<double*>(out),oc);
+    }
+
+    std::optional<int> execute(const void* a, U ac, const void* b, U bc, void* out, U oc,
+                               bool checked, bool wait = true) const noexcept try {
+        if (checked)
+            if (const auto status = validate(a, ac, b, bc, out, oc)) return status;
         if (o.op == AXON_NUMERIC_MATMUL) {
-            if (validate)
-                if (int s = product(o.m,o.n,o.k,a,ac,o.lda,b,bc,o.ldb,out,oc)) return s;
             if (!module.api) {
                 bound.run(o, nullptr, a, b, out);
                 return AXON_OK;
             }
+            if (o.vendor_threads > 1) {
+                cpu_set_t mask{};
+                if (sched_getaffinity(0, sizeof(mask), &mask) ||
+                    unsigned(CPU_COUNT(&mask)) < o.vendor_threads) return AXON_NUMERIC_UNAVAILABLE;
+                if (!cpu_slots->try_acquire(o.vendor_threads)) return {};
+                const int status = module.threaded_matmul(o.vendor_threads, o.precision, int(o.m),
+                    int(o.n), int(o.k), a, int(o.lda), b, int(o.ldb), out);
+                cpu_slots->release(o.vendor_threads);
+                return status;
+            }
             return module.api->matmul(o.precision,int(o.m),int(o.n),int(o.k),a,int(o.lda),b,int(o.ldb),out);
         }
-        const auto* roots = static_cast<const T*>(table ? table : o.twiddles);
-        if (validate) {
-            if (b || bc) return AXON_BAD_LAYOUT;
-            if (int s = buffer_status(a, ac, counts.a)) return s;
-            if (int s = buffer_status(out, oc, counts.out)) return s;
-            if (o.inplace ? a != out : overlaps(a, ac, out, oc)) return AXON_ALIAS;
-            if (roots && (overlaps(roots, o.n, a, ac) || overlaps(roots, o.n, out, oc))) return AXON_ALIAS;
-        }
         if (module.api) return descriptors.run(a, out, wait);
-        bound.run(o, roots, a, b, out);
+        bound.run(o, table, a, b, out);
         return AXON_OK;
-    }
-
-    std::optional<int> execute(const void* a, U ac, const void* b, U bc, void* out, U oc,
-                               bool validate, bool wait = true) const noexcept try {
-        if (o.precision == 32)
-            return run(static_cast<const float*>(a),ac,static_cast<const float*>(b),bc,
-                       static_cast<float*>(out),oc,validate,wait);
-        return run(static_cast<const double*>(a),ac,static_cast<const double*>(b),bc,
-                   static_cast<double*>(out),oc,validate,wait);
     } catch (...) { return AXON_INTERNAL; }
 
     static int trial(void* context, bool validate, const void* a, const void* b, void* out) noexcept {
@@ -195,6 +210,7 @@ struct Preparation {
     detail::NumericCalibration results;
     detail::NumericCalibration kernels;
     std::array<U, 4> setup{};
+    std::array<U, 4> fingerprint_ns{};
     using Clock = std::chrono::steady_clock;
     const Clock::time_point started = Clock::now();
     static U elapsed(Clock::time_point when) {
@@ -233,13 +249,15 @@ struct Preparation {
             << R"(,"cache":)" << quote(caches[static_cast<unsigned>(results.cache)])
             << R"(,"calibration_peak_bytes":)" << std::max(kernels.peak_bytes, results.peak_bytes)
             << R"(,"table_bytes":)" << (ops[id]->table ? o.n * (o.precision / 8) : 0)
-            << R"(,"vendor_threads":1,"slots":)" << o.slots << R"(,"candidates":{)";
+            << R"(,"vendor_threads":)" << o.vendor_threads
+            << R"(,"slots":)" << o.slots << R"(,"candidates":{)";
         for (unsigned i = 1; i <= 3; ++i) {
             if (i > 1) out << ',';
             const auto& why = results.reasons[i].empty() ? reasons[i] : results.reasons[i];
             const auto* mod = ops[i] ? &ops[i]->module : nullptr;
             out << quote(names[i]) << R"(:{"reason":)" << quote(why)
                 << R"(,"prepare_ns":)" << setup[i]
+                << R"(,"fingerprint_ns":)" << fingerprint_ns[i]
                 << R"(,"path":)" << quote(mod ? mod->path : "")
                 << R"(,"library":)" << quote(mod ? mod->library : "")
                 << R"(,"binary_bytes":)" << (mod ? mod->binary_bytes : 0)
@@ -259,7 +277,9 @@ struct Preparation {
             throw NumericError(AXON_BAD_ABI, "invalid numeric ABI");
         if (o.op < AXON_NUMERIC_MATMUL || o.op > AXON_NUMERIC_IRFFT ||
             (o.precision != 32 && o.precision != 64) || o.provider > AXON_NUMERIC_ONEMKL ||
-            o.vendor_threads != 1 || o.slots > 64 || o.inplace > 1 || o.axon_only > 1 ||
+            !o.vendor_threads || o.vendor_threads > INT_MAX ||
+            (o.vendor_threads > 1 && (o.provider != AXON_NUMERIC_ONEMKL || o.op != AXON_NUMERIC_MATMUL)) ||
+            o.slots > 64 || o.inplace > 1 || o.axon_only > 1 ||
             (o.provider >= AXON_NUMERIC_OPENBLAS && (o.kernel || o.axon_only)) ||
             (o.provider == AXON_NUMERIC_OPENBLAS && o.op != AXON_NUMERIC_MATMUL))
             throw NumericError(AXON_BAD_LAYOUT, "invalid numeric options");
@@ -278,12 +298,17 @@ struct Preparation {
             std::max<U>({o.lda, o.ldb, extents.out, extents.a, extents.b}) <= INT_MAX : 2 * o.n <= INT_MAX;
         if (strict && o.provider >= AXON_NUMERIC_OPENBLAS)
             throw NumericError(AXON_NUMERIC_UNAVAILABLE, "vendor incompatible with required pool");
+        if (o.vendor_threads > 1 && (!plan.cpu_slots || !plan.execution_cpus.empty() ||
+            o.vendor_threads > plan.cpu_limit || o.vendor_threads > plan.hardware.worker_limit()))
+            throw NumericError(AXON_NUMERIC_UNAVAILABLE, "vendor threads exceed CPU or placement policy");
         if (strict && o.op != AXON_NUMERIC_MATMUL && !o.twiddles)
             throw NumericError(AXON_BAD_LAYOUT, "caller FFT table required");
         if (!lp64 && o.provider >= AXON_NUMERIC_OPENBLAS)
             throw NumericError(AXON_OVERFLOW, "LP64 dimension overflow");
 
         const auto& budget = options.managed_budget;
+        const bool fits = detail::fits_numeric_budget(options, plan, o, alignment);
+        const bool can_restore = !options.retune && !options.cache_directory.empty();
         std::unique_lock<std::mutex> guard;
         if (budget && automatic_trials(options, o))
             guard = std::unique_lock(budget->calibration_mutex());
@@ -311,8 +336,7 @@ struct Preparation {
 
             // First compare AXON implementations, even without a vendor.
             // The challenger borrows the same table and never reinitializes it.
-            if (options.tune_kernels && automatic_trials(options, o) &&
-                detail::fits_numeric_budget(options, plan, o, alignment)) {
+            if (options.tune_kernels && automatic_trials(options, o) && (fits || can_restore)) {
                 auto baseline = o;
                 baseline.kernel = AXON_MATH_KERNEL_BASELINE;
                 Operation challenger(baseline, budget);
@@ -337,12 +361,15 @@ struct Preparation {
         else if (o.kernel) reason = "explicit_kernel";
         else if (!lp64) reason = "lp64_overflow";
         else if (options.optimization == Optimization::manual) reason = "manual";
-        else if (!detail::fits_numeric_budget(options, plan, o, alignment)) reason = "calibration_budget";
+        else if (!fits && !can_restore) reason = "calibration_budget";
         else if (benchmark::detail::TrialWindow::expired()) reason = "time_budget";
+        else if (options.expected_calls && options.expected_calls < 20) reason = "short_lifetime";
         unsigned eligible = 3;
-        if (reason.empty() && (options.cache_only || (options.expected_calls && options.expected_calls < 20))) {
+        // A reduced scratch allowance may replay verified samples. Consult
+        // the lightweight index before loading any module in this case.
+        if (reason.empty() && (options.cache_only || !fits)) {
             eligible = detail::cached_providers(options, plan, o, candidates[1], alignment);
-            if (!eligible) reason = options.cache_only ? "cache_miss" : "short_lifetime";
+            if (!eligible) reason = !fits ? "calibration_budget" : "cache_miss";
         }
         if (!o.provider && !reason.empty()) {
             reasons[2] = reasons[3] = reason;
@@ -366,17 +393,27 @@ struct Preparation {
                 op = create();
                 auto& module = op->module;
                 reasons[id] = module.load(id);
+                if (reasons[id].empty() && o.vendor_threads > 1) {
+                    if (!module.threaded_matmul) reasons[id] = "threaded_matmul_unavailable";
+                }
                 if (reasons[id].empty() && o.op != AXON_NUMERIC_MATMUL &&
                     !op->descriptors.prepare(module.api, o)) reasons[id] = "descriptor_failed";
                 if (reasons[id].empty()) {
                     auto& c = candidates[id];
-                    if (!o.provider && files) c.fingerprint = module.fingerprint(*files);
+                    if (!o.provider && files) {
+                        const auto fingerprint_start = Clock::now();
+                        c.fingerprint = module.fingerprint(*files);
+                        fingerprint_ns[id] = elapsed(fingerprint_start);
+                    }
                     c.extra_bytes = module.binary_bytes;
                     c.prepare_ns = setup[id] = elapsed(start);
                     c.context = op.get();
                     c.run = Operation::trial;
                     reasons[id] = o.provider ? "selected" : "available";
                 }
+            } catch (benchmark::detail::Timeout) {
+                reason = reasons[id] = "time_budget";
+                return;
             } catch (const std::bad_alloc&) { reasons[id] = "allocation_failed"; }
             if (o.provider && !candidates[id].run)
                 throw NumericError(AXON_NUMERIC_UNAVAILABLE, std::string(names[id]) + " " + reasons[id]);
@@ -401,6 +438,7 @@ struct Preparation {
 } // namespace
 
 struct NumericPlan::Impl {
+    std::shared_ptr<void> cpu_lease;
     std::shared_ptr<Operation> operation;
     unsigned provider;
     std::size_t calibration_bytes;
@@ -408,7 +446,7 @@ struct NumericPlan::Impl {
     std::string report;
 
     Impl(const RuntimeOptions& options, const RuntimePlan& plan, NumericOptions o,
-         detail::NumericFiles* files, NumericAlignment alignment) {
+         detail::NumericFiles* files, NumericAlignment alignment) : cpu_lease(plan.cpu_lease) {
         benchmark::detail::TrialWindow window(options.prepare_budget_us);
         Preparation state;
         state.alignment = alignment;
@@ -417,6 +455,7 @@ struct NumericPlan::Impl {
         provider = state.results.selected;
         auto text = state.report(o, options);
         operation = std::move(state.ops[provider]);
+        operation->cpu_slots = plan.cpu_slots;
         state.ops = {}; // discard nonselected metadata before committing the report
         if (options.managed_budget)
             report_charge = options.managed_budget->reserve(text.capacity() + 1);
@@ -437,7 +476,7 @@ NumericPlan Runtime::prepare_numeric(NumericOptions options, NumericAlignment al
     const auto& p = plan();
     // Both vendor and AXON-only trials must use this preparing thread's CPU
     // set, even when the runtime was initialized before an affinity change.
-    if (automatic_trials(options_, options)) {
+    if (automatic_trials(options_, options) || options.vendor_threads > 1) {
         auto current = hardware::detect();
         if (!detail::same_numeric_hardware(current, p.hardware)) {
             auto snapshot = p;
@@ -468,6 +507,9 @@ template NumericPlan Runtime::prepare_matmul<float>(math::MatrixView<float>, mat
 template NumericPlan Runtime::prepare_matmul<double>(math::MatrixView<double>, math::MatrixView<double>,
                                                      std::span<double>) const;
 
+bool NumericPlan::belongs_to(const RuntimePlan& plan) const noexcept {
+    return impl_ && impl_->operation->cpu_slots == plan.cpu_slots;
+}
 std::uint32_t NumericPlan::provider() const noexcept { return impl_->provider; }
 const NumericOptions& NumericPlan::options() const noexcept { return impl_->operation->o; }
 const std::string& NumericPlan::module_path() const noexcept { return impl_->operation->module.path; }
@@ -479,8 +521,11 @@ NumericRequirements NumericPlan::requirements() const noexcept {
     return {op.counts.a, op.counts.b, op.counts.out, op.counts.out * unit,
             0, impl_->calibration_bytes, op.table ? std::size_t(op.o.n) * unit : 0};
 }
+int NumericPlan::validate(const void* a, U ac, const void* b, U bc, void* out, U oc) const noexcept {
+    return impl_->operation->validate(a, ac, b, bc, out, oc);
+}
 int NumericPlan::execute(const void* a, U ac, const void* b, U bc, void* out, U oc) const noexcept {
-    return impl_->operation->execute(a, ac, b, bc, out, oc, true).value_or(AXON_INTERNAL);
+    return impl_->operation->execute(a, ac, b, bc, out, oc, true).value_or(AXON_NUMERIC_BUSY);
 }
 std::optional<int> NumericPlan::try_execute(const void* a, U ac, const void* b, U bc,
                                             void* out, U oc) const noexcept {

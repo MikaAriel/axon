@@ -1,5 +1,4 @@
 #include <axon/net/slot_hub.hpp>
-#include <axon/task/channel.hpp>
 
 #include "net/constraints.hpp"
 
@@ -7,6 +6,7 @@
 #include <condition_variable>
 #include <cstring>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <thread>
 #include <utility>
@@ -27,56 +27,90 @@ struct Ticket {
 };
 struct Job {
     context ctx;
-    std::size_t index;
+    Ticket* ticket;
 };
-using Inbox = task::channel<Job>;
+std::optional<status> interrupted(const context& ctx) {
+    if (ctx.stop.stop_requested()) return status::cancelled;
+    if (clock::now() >= ctx.deadline) return status::expired;
+    return {};
+}
 }
 
 struct SlotHub::State {
     struct Worker {
         std::unique_ptr<TrustedSlots> slots;
-        memory::Reservation storage;
-        Inbox inbox;
+        std::vector<Job, memory::BudgetAllocator<Job>> inbox;
         std::mutex mutex;
+        std::condition_variable ready;
         std::condition_variable_any completed;
-        // One extra entry covers a dequeued job waiting for the mutex.
-        std::array<Ticket*, detail::max_pending + 1> tickets{};
-        std::size_t next{};
+        std::size_t count{}, queued_bytes{};
+        bool closed{};
         std::jthread thread;
 
         Worker(std::unique_ptr<TrustedSlots> endpoint, std::size_t count,
                const std::shared_ptr<memory::MemoryBudget>& budget)
-            : slots(std::move(endpoint)), storage(budget->reserve(Inbox::slot_bytes * count)),
-              inbox(count, detail::pending_bytes), thread([this] { run(); }) {}
+            : slots(std::move(endpoint)), inbox(count, memory::BudgetAllocator<Job>{budget}),
+              thread([this] { run(); }) {}
         ~Worker() { close(); }
         void close() noexcept {
-            inbox.close();
+            {
+                std::lock_guard lock(mutex);
+                closed = true;
+            }
+            ready.notify_one();
             slots->interrupt();
+        }
+        // All mutations are under the same lock as the queued -> active
+        // transition. Compact at most 31 entries, retaining FIFO order.
+        Job remove(std::size_t index) {
+            Job job = std::move(inbox[index]);
+            queued_bytes -= job.ticket->frame.bytes().size();
+            --count;
+            for (auto i = index; i < count; ++i) {
+                inbox[i] = std::move(inbox[i + 1]);
+                inbox[i].ticket->index = i;
+            }
+            inbox[count] = {};
+            return job;
+        }
+        void reject_queued(std::size_t index, status reason) {
+            auto* ticket = remove(index).ticket;
+            ticket->frame = {};
+            *ticket->outcome = rejected(reason);
+            ticket->phase = Ticket::complete;
         }
         void submit(context ctx, const Frame& frame, Ticket& ticket, result<LoanReply>& output) {
             std::lock_guard lock(mutex);
-            if (slots->quarantined()) { output = rejected(status::closed); return; }
-            if (ctx.stop.stop_requested()) { output = rejected(status::cancelled); return; }
-            if (clock::now() >= ctx.deadline) { output = rejected(status::expired); return; }
-            auto sent = inbox.try_send({ctx, next}, frame.bytes().size());
-            if (!sent) { output = rejected(sent.error()); return; }
-            ticket = {Ticket::queued, next, &output, frame};
-            tickets[next] = &ticket;
-            next = (next + 1) % tickets.size();
+            if (closed || slots->quarantined()) { output = rejected(status::closed); return; }
+            if (auto reason = interrupted(ctx)) { output = rejected(*reason); return; }
+            const auto bytes = frame.bytes().size();
+            if (bytes > detail::pending_bytes) { output = rejected(status::invalid); return; }
+            auto full = [&] { return count == inbox.size() || bytes > detail::pending_bytes - queued_bytes; };
+            if (full()) {
+                // An expired publisher might still be awaiting another target.
+                const auto before = count;
+                for (auto i = count; i > 0; --i) {
+                    if (auto reason = interrupted(inbox[i - 1].ctx)) reject_queued(i - 1, *reason);
+                }
+                if (count != before) completed.notify_all();
+                if (full()) { output = rejected(status::busy); return; }
+            }
+            ticket = {Ticket::queued, count, &output, frame};
+            inbox[count++] = {ctx, &ticket};
+            queued_bytes += bytes;
+            ready.notify_one();
         }
         void wait(context ctx, Ticket& ticket) {
             std::unique_lock lock(mutex);
-            const auto ready = [&] { return ticket.phase == Ticket::complete; };
-            if (ready() || completed.wait_until(lock, ctx.stop, ctx.deadline, ready)) return;
+            const auto done = [&] { return ticket.phase == Ticket::complete; };
+            if (done() || completed.wait_until(lock, ctx.stop, ctx.deadline, done)) return;
             if (ticket.phase == Ticket::queued) {
-                tickets[ticket.index] = nullptr;
-                ticket.frame = {};
-                *ticket.outcome = rejected(ctx.stop.stop_requested() ? status::cancelled : status::expired);
+                reject_queued(ticket.index, ctx.stop.stop_requested() ? status::cancelled : status::expired);
                 return;
             }
             // The active transport observes the same deadline and stop token.
             // Wait for its real delivery state before releasing output storage.
-            completed.wait(lock, ready);
+            completed.wait(lock, done);
         }
         result<LoanReply> send(context ctx, Frame& frame) {
             auto bytes = frame.bytes();
@@ -90,19 +124,24 @@ struct SlotHub::State {
             return ack;
         }
         void run() {
-            while (auto job = inbox.receive({clock::time_point::max()})) {
-                Ticket* ticket;
+            for (;;) {
+                Job job;
                 {
-                    std::lock_guard lock(mutex);
-                    ticket = std::exchange(tickets[job->index], nullptr);
-                    if (!ticket) continue;
-                    ticket->phase = Ticket::active;
+                    std::unique_lock lock(mutex);
+                    ready.wait(lock, [&] { return count || closed; });
+                    if (closed) {
+                        while (count) reject_queued(count - 1, status::closed);
+                        completed.notify_all();
+                        return;
+                    }
+                    job = remove(0);
+                    job.ticket->phase = Ticket::active;
                 }
-                auto reply = send(job->ctx, ticket->frame);
+                auto reply = send(job.ctx, job.ticket->frame);
                 {
                     std::lock_guard lock(mutex);
-                    *ticket->outcome = std::move(reply);
-                    ticket->phase = Ticket::complete;
+                    *job.ticket->outcome = std::move(reply);
+                    job.ticket->phase = Ticket::complete;
                 }
                 completed.notify_all();
             }

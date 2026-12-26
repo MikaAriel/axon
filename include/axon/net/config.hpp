@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../memory/pool.hpp"
+#include "../task/realtime.hpp"
 #include "discovery.hpp"
 #include "features.hpp"
 #include "policy.hpp"
@@ -45,6 +46,10 @@ struct Config {
     std::shared_ptr<memory::MemoryBudget> managed_budget{};
     std::shared_ptr<memory::MemoryBudget> shm_budget{};
     bool trace_transfers = false;
+    // LocalPeer only. SPSC submissions must come from the creating thread.
+    std::optional<task::RealtimeOptions> realtime{};
+    // Keep a runtime-assigned CPU reserved while the endpoint is alive.
+    std::shared_ptr<void> cpu_lease{};
 };
 
 // Validation throws std::invalid_argument for invalid settings. LocalPeer

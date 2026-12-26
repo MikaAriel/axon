@@ -2,6 +2,7 @@
 
 #include "config.hpp"
 #include "types.hpp"
+#include "../task/in_flight.hpp"
 
 #include <cstddef>
 #include <expected>
@@ -31,6 +32,7 @@ public:
     // Success consumes the handle. A rejected submission leaves it intact.
     [[nodiscard]] result<void> send(context, Frame&&);
     [[nodiscard]] result<Pending> ask(context, Frame&&);
+    [[nodiscard]] result<Pending> ask_tracked(context, Frame&&, task::detail::InFlight);
     [[nodiscard]] std::size_t failed_sends() const noexcept;
     [[nodiscard]] TransferStats diagnostics() const noexcept;
     [[nodiscard]] bool on_worker_thread() const noexcept;

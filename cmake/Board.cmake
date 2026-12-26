@@ -17,13 +17,13 @@ foreach(target IN LISTS board_targets)
     set_target_properties(${target} PROPERTIES EXPORT_NAME "${exported}")
 endforeach()
 set_target_properties(axon_all PROPERTIES EXPORT_NAME axon)
-set_target_properties(axon_profile axon_counters PROPERTIES
+set_target_properties(axon_profile axon_rt_profile axon_counters PROPERTIES
     INSTALL_RPATH "$ORIGIN/../${CMAKE_INSTALL_LIBDIR}")
 install(TARGETS ${board_targets} EXPORT axonTargets
     ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
     LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
     INCLUDES DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
-install(TARGETS axon_profile axon_counters RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+install(TARGETS axon_profile axon_rt_profile axon_counters RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
 install(DIRECTORY include/axon DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}" PATTERN "features.hpp" EXCLUDE)
 # The installed board SDK also works with a plain -I include path.
 set(AXON_HAS_LOCAL ${AXON_WITH_LOCAL})

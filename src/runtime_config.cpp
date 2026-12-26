@@ -113,6 +113,7 @@ NumericOptions numeric_shape(const YAML::Node& fields) {
 void parse_numeric(const YAML::Node& fields, RuntimeOptions& options) {
     if (!fields.IsMap()) throw std::invalid_argument("expected numeric mapping");
     unsigned mm = 0, fft = 0;
+    std::uint32_t threads = 1;
     std::set<std::string> keys{"matmul", "fft", "vendor_threads", "shapes"};
     for (const auto& field : fields) {
         const auto key = scalar(field.first);
@@ -123,11 +124,12 @@ void parse_numeric(const YAML::Node& fields, RuntimeOptions& options) {
             for (const auto& item : field.second) options.numeric.push_back(numeric_shape(item));
         } else if (key == "matmul") mm = detail::numeric_provider(scalar(field.second));
         else if (key == "fft") fft = detail::numeric_provider(scalar(field.second));
-        else if (scalar(field.second) != "1") throw std::invalid_argument("vendor_threads must be 1");
+        else threads = decimal<std::uint32_t>(scalar(field.second));
     }
     if (fft == AXON_NUMERIC_OPENBLAS) throw std::invalid_argument("OpenBLAS has no FFT");
     for (auto& shape : options.numeric)
         shape.provider = shape.op == AXON_NUMERIC_MATMUL ? mm : fft;
+    detail::set_vendor_threads(options.numeric, threads);
 }
 
 RuntimeOptions parse(const YAML::Node& fields) {

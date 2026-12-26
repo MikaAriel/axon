@@ -155,6 +155,21 @@ void aligned_trials() {
     check(initial.compute[internal_baseline].pairs == 20 && !initial.compute[AXON_NUMERIC_OPENBLAS].pairs);
     runner.calls = 0;
     check(tune().cache == CacheStatus::hit && !runner.calls);
+    // A smaller scratch allowance can replay the very same measurements.
+    // It cannot authorize a new trial, a different binary, or a profile change.
+    options.calibration_budget_bytes = 0;
+    auto replay = tune();
+    check(replay.cache == CacheStatus::hit && !replay.peak_bytes && !runner.calls);
+    c[internal_baseline].fingerprint = "replaced";
+    check(tune().skipped == "calibration_budget" && !runner.calls);
+    c[internal_baseline].fingerprint = "baseline";
+    options.retune = true;
+    check(tune().skipped == "calibration_budget" && !runner.calls);
+    options.retune = false;
+    options.profile = Profile::throughput;
+    check(tune().skipped == "calibration_budget" && !runner.calls);
+    options.profile = Profile::balanced;
+    options.calibration_budget_bytes = 1180;
     options.cache_only = true;
     positions.a = 0;
     check(tune().skipped == "cache_miss" && !runner.calls);
@@ -200,9 +215,9 @@ void rejection() {
 
 // Use deterministic synthetic timings only for decision tests. Files hold
 // measurements, and selection must be recomputed on every cache hit.
-void cached() {
+void cached(Profile profile = Profile::balanced) {
     Temp directory;
-    RuntimeOptions o{.cache_directory = directory.path};
+    RuntimeOptions o{.profile = profile, .cache_directory = directory.path};
     RuntimePlan p;
     MatrixRunner runner;
     Candidates c{};
@@ -229,6 +244,16 @@ void cached() {
         std::ofstream(path) << out.str() << digest << '\n';
         return tune();
     };
+    if (profile == Profile::throughput || profile == Profile::embedded) {
+        auto tail = win;
+        tail.candidate_p95_ns = 121;
+        auto decision = fixture(tail, tail);
+        check(decision.cache == CacheStatus::hit);
+        check(decision.selected == (profile == Profile::throughput ? 3u : 1u));
+        ++tail.candidate_p95_ns;
+        check(fixture(tail, tail).selected == 1);
+        return;
+    }
     check(fixture(win, win).selected == 3);  // equal timings, lower memory
     o.cache_only = true;
     o.expected_calls = 25;
@@ -310,5 +335,7 @@ int main() {
     aligned_trials();
     rejection();
     cached();
+    cached(Profile::embedded);
+    cached(Profile::throughput);
     transforms();
 }

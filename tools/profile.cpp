@@ -140,6 +140,13 @@ void inspect(const hardware::Profile& h) {
               << " l2_bytes=" << h.l2_bytes << " l3_bytes=" << h.l3_bytes
               << "\navx2=" << h.avx2 << " fma=" << h.fma << " bmi1=" << h.bmi1 << " bmi2=" << h.bmi2 << " avx512f=" << h.avx512f
               << " neon=" << h.neon << " sve=" << h.sve << " sve2=" << h.sve2 << '\n';
+    std::cout << "preempt_rt=" << (h.realtime_kernel ? (*h.realtime_kernel ? "yes" : "no") : "unknown")
+              << " numa_nodes=" << h.numa_nodes.size() << '\n';
+    for (const auto& node : h.numa_nodes) {
+        std::cout << "numa_node=" << node.id << " cpus=";
+        for (int id : node.cpus) std::cout << (id == node.cpus.front() ? "" : ",") << id;
+        std::cout << '\n';
+    }
     // Resolve the shared-library symbol, avoiding a possible caller-side PLT address.
     Dl_info info{};
     const auto symbol = dlsym(RTLD_DEFAULT, "axon_math_fill_forward_positive_i64_v1");
@@ -161,6 +168,7 @@ void inspect(const hardware::Profile& h) {
 
 int main(int argc, char** argv) try {
     RuntimeOptions o;
+    std::uint32_t vendor_threads = 0;
     bool inspect_only = false;
     bool explicit_shapes = false;
     for (int i = 1; i < argc; ++i) {
@@ -175,7 +183,9 @@ int main(int argc, char** argv) try {
                          "  [--pool-policy auto|required] [--calibration-budget-bytes N]\n"
                          "  [--managed-budget-bytes N] [--cache-only] [--tune-kernels]\n"
                          "  [--expected-calls N] [--prepare-budget-us N] [--mixed-fft N]\n"
+                         "  [--cpu ID (repeatable)] [--numa-node ID] [--lock-frame-pool]\n"
                          "  [--backend auto|serial|tbb] [--max-threads auto|N]\n"
+                         "  [--vendor-threads N] (explicit oneMKL matmul shapes only)\n"
                          "  [--numeric matmul,f32|f64,PROVIDER,M,N,K[,LDA,LDB]]\n"
                          "  [--numeric fft|ifft|rfft|irfft,f32|f64,PROVIDER,N[,INPLACE]]\n"
                          "    PROVIDER is auto, axon, openblas (matmul only), or onemkl.\n"
@@ -192,6 +202,9 @@ int main(int argc, char** argv) try {
                 ;
             return 0;
         } else if (arg == "--inspect") inspect_only = true;
+        else if (arg == "--numa-node") o.numa_node = number<int>(next(), true);
+        else if (arg == "--cpu") o.cpus.push_back(number<int>(next(), true));
+        else if (arg == "--lock-frame-pool") o.lock_frame_pool = true;
         else if (arg == "--cache-dir") o.cache_directory = next();
         else if (arg == "--managed-budget-bytes")
             o.managed_budget = std::make_shared<memory::MemoryBudget>(number(next(), true));
@@ -216,6 +229,8 @@ int main(int argc, char** argv) try {
         } else if (arg == "--max-threads") {
             const auto value = next();
             o.max_threads = value == "auto" ? 0 : number(value);
+        } else if (arg == "--vendor-threads") {
+            vendor_threads = number<std::uint32_t>(next());
         } else if (arg == "--pool-policy") {
             const auto value = next();
             if (value == "auto") o.pool_policy = PoolPolicy::automatic;
@@ -247,6 +262,7 @@ int main(int argc, char** argv) try {
             else throw std::invalid_argument("invalid profile");
         } else throw std::invalid_argument("unknown or misplaced option, see --help");
     }
+    if (vendor_threads) detail::set_vendor_threads(o.numeric, vendor_threads);
     if (inspect_only) {
         inspect(hardware::detect());
         show_rss();
@@ -257,6 +273,11 @@ int main(int argc, char** argv) try {
     const auto& p = runtime.initialize();
     const auto elapsed = std::chrono::steady_clock::now() - begin;
     inspect(p.hardware);
+    std::cout << "cpu_limit=" << p.cpu_limit << " selected_numa_node=" << p.numa_node.value_or(-1)
+              << " locked_payload=" << p.frame_pool_locked << " placement=";
+    if (p.execution_cpus.empty()) std::cout << "inherit";
+    for (int id : p.execution_cpus) std::cout << (id == p.execution_cpus.front() ? "" : ",") << id;
+    std::cout << '\n';
     for (const auto& plan : p.numeric) std::cout << "numeric=" << plan.diagnostics() << '\n';
     constexpr const char* states[] = {"disabled", "hit", "written", "unavailable"};
     std::cout << "cache=" << states[static_cast<unsigned>(p.cache)] << " init_us="

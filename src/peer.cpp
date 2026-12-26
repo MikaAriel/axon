@@ -200,13 +200,14 @@ struct Peer::State {
             closed = true;
             active.reset();
         }
-        queue.inbox.close();
+        queue.close();
         changed.notify_all();
         monitor.request_stop();
         watcher.reset();
     }
 
-    result<void> submit(context ctx, Frame&& frame, Pending* pending) {
+    result<void> submit(context ctx, Frame&& frame, Pending* pending,
+                        task::detail::InFlight in_flight = {}) {
         ctx.deadline = std::min(ctx.deadline, clock::now() + milliseconds(config.timeout_ms));
         if (auto error = interrupted(ctx)) return reject(*error);
         const auto bytes = frame.bytes().size();
@@ -218,7 +219,8 @@ struct Peer::State {
         if (!active) return reject(status::unavailable);
         const auto selected = active->path(bytes);
         if (selected == route::reject) return reject(status::invalid);
-        return queue.post(ctx, std::move(frame), selected, pending, active, std::move(completion));
+        return queue.post(ctx, std::move(frame), selected, pending, active, std::move(completion),
+                          std::move(in_flight));
     }
 
     result<Receipt> dispatch(const Work& work) {
@@ -356,8 +358,11 @@ result<void> Peer::send(context ctx, Frame&& frame) {
     return state_->submit(ctx, std::move(frame), nullptr);
 }
 result<Pending> Peer::ask(context ctx, Frame&& frame) {
+    return ask_tracked(ctx, std::move(frame), {});
+}
+result<Pending> Peer::ask_tracked(context ctx, Frame&& frame, task::detail::InFlight in_flight) {
     Pending pending;
-    auto submitted = state_->submit(ctx, std::move(frame), &pending);
+    auto submitted = state_->submit(ctx, std::move(frame), &pending, std::move(in_flight));
     if (!submitted) return std::unexpected(submitted.error());
     return pending;
 }

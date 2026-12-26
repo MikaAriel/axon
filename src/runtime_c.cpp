@@ -6,12 +6,7 @@
 #include <string_view>
 #include <utility>
 
-struct axon_runtime_v1 {
-    axon::Runtime runtime;
-    explicit axon_runtime_v1(axon::RuntimeOptions options) : runtime(std::move(options)) {
-        runtime.initialize();
-    }
-};
+#include "runtime_handle.hpp"
 
 extern "C" const char* axon_runtime_math_build_id_v1() noexcept {
     return AXON_MATH_BUILD_ID;

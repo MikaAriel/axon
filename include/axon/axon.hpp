@@ -6,11 +6,15 @@
 #include "memory.hpp"
 #include "net/features.hpp"
 #include "runtime.hpp"
+#include "array.hpp"
 #include "task.hpp"
+#include "task/isolation.hpp"
+#include "task/slot_worker.hpp"
 #include "task/graph.hpp"
 
 #ifdef AXON_HAS_LOCAL
 #include "net/local.hpp"
+#include "task/numeric_worker.hpp"
 #endif
 #ifdef AXON_HAS_SHM_SLOTS
 #include "net/slot_hub.hpp"

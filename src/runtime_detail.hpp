@@ -10,7 +10,7 @@ namespace cache {
 // Only store measurements. Verify the identity, sample invariants and
 // canonical encoding before allowing a cached sample to reach the tuner.
 std::uint64_t checksum(std::string_view);
-std::string identity(const RuntimeOptions&, const RuntimePlan&);
+std::string identity(const RuntimeOptions&, const RuntimePlan&, bool numeric = false);
 std::string load(const RuntimeOptions&, std::string_view key, std::size_t capacity);
 bool save(const RuntimeOptions&, std::string_view key, std::string_view text);
 void write_sample(std::ostream&, const benchmark::Samples&);

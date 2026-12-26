@@ -1,0 +1,182 @@
+#include <axon/task/graph.hpp>
+#include <algorithm>
+#include <atomic>
+#include <bit>
+#include <stdexcept>
+#include <vector>
+
+namespace axon::task {
+namespace {
+using Kind = GraphValue::Kind;
+using Budget = std::shared_ptr<memory::MemoryBudget>;
+using memory::BudgetAllocator;
+template<class T> using List = std::vector<T,BudgetAllocator<T>>;
+constexpr auto none = std::size_t(-1);
+void expect(bool condition) {
+    if (!condition) throw std::invalid_argument("invalid AXON array graph");
+}
+struct Region {
+    std::size_t last;
+    ArrayDescriptor shape;
+};
+struct Step {
+    ArrayPlan plan;
+    GraphValue a, b;
+    std::size_t dest;
+};
+struct FrameSlot {
+    List<Array> buffers;
+    List<ArrayRead> leases;
+    FrameSlot(const Budget& budget,std::size_t inputs)
+        : buffers(BudgetAllocator<Array>{budget}), leases(inputs,BudgetAllocator<ArrayRead>{budget}) {}
+    const Array& value(GraphValue id, std::span<const Array> inputs) const {
+        static const Array missing;
+        if (id.kind == Kind::none) return missing;
+        return id.kind == Kind::input ? inputs[id.index] : buffers[id.index];
+    }
+};
+} // namespace
+
+struct ArrayGraphPlan::Storage {
+    List<Step> steps;
+    List<FrameSlot> frames;
+    std::size_t count{}, bytes{};
+    std::atomic<std::uint64_t> available{};
+
+    Storage(const ArrayContext& ctx,std::span<const ArrayNode> nodes,
+            std::span<const Array> inputs,const Array& output,unsigned slots,bool bulk)
+        : steps(BudgetAllocator<Step>{ctx.managed_budget()}),
+          frames(BudgetAllocator<FrameSlot>{ctx.managed_budget()}),count(inputs.size()) {
+        expect(!nodes.empty() && slots && slots<=64 && count && output);
+        int target=ctx.preferred_device();
+        auto observe=[&](const Array& v) {
+            expect(bool(v));
+            const auto device=v.descriptor().device;
+            if (device>=0) {
+                if (target==-2) target=device;
+                expect(target==device);
+            }
+        };
+        observe(output);
+        for (const auto& v : inputs) observe(v);
+        if (target==-2) target=-1;
+        // Iterative topological order also rejects cycles and disconnected sinks.
+        auto budget=ctx.managed_budget();
+        BudgetAllocator<std::size_t> indices{budget};
+        List<std::size_t> order(indices), degrees(nodes.size(),indices), last(nodes.size(),indices),
+                          dest(nodes.size(),none,indices);
+        List<List<std::size_t>> successors{BudgetAllocator<List<std::size_t>>{budget}};
+        successors.reserve(nodes.size());
+        for (std::size_t i=0;i<nodes.size();++i) successors.emplace_back(indices);
+        List<unsigned char> used(count,BudgetAllocator<unsigned char>{budget});
+        for (std::size_t i=0;i<nodes.size();++i) {
+            const auto& node=nodes[i];
+            expect(node.a.kind!=Kind::none && ((node.b.kind!=Kind::none)==(node.options.op==AXON_NUMERIC_MATMUL)));
+            for (auto v : {node.a,node.b}) {
+                if (v.kind==Kind::input) {
+                    expect(v.index<count);
+                    used[v.index]=true;
+                } else if (v.kind==Kind::node) {
+                    expect(v.index<nodes.size());
+                    ++degrees[i];
+                    successors[v.index].push_back(i);
+                } else expect(v.kind==Kind::none);
+            }
+            if (!degrees[i]) order.push_back(i);
+        }
+        expect(std::ranges::find(used,false)==used.end());
+        std::size_t sinks=0;
+        for (std::size_t i=0;i<order.size();++i) {
+            const auto j=order[i];
+            if (successors[j].empty()) ++sinks;
+            for (auto v : {nodes[j].a,nodes[j].b}) if (v.kind==Kind::node) last[v.index]=i;
+            for (auto k : successors[j]) if (!--degrees[k]) order.push_back(k);
+        }
+        expect(order.size()==nodes.size() && sinks==1);
+        frames.reserve(slots);
+        for (unsigned i=0;i<slots;++i) frames.emplace_back(budget,count);
+        List<Region> regions{BudgetAllocator<Region>{budget}};
+        for (std::size_t i=0;i<order.size();++i) {
+            const auto j=order[i];
+            auto [o,a,b]=nodes[j];
+            if (a.kind==Kind::node) a.index=dest[a.index];
+            if (b.kind==Kind::node) b.index=dest[b.index];
+            if (i+1<order.size()) {
+                ArrayDescriptor d{};
+                d.device=target;
+                d.precision=o.precision;
+                d.rows=o.op==AXON_NUMERIC_MATMUL ? o.m : o.op==AXON_NUMERIC_RFFT ? o.n/2+1 : o.n;
+                d.columns=d.stride=o.op==AXON_NUMERIC_MATMUL ? o.n : 1;
+                d.complex_data=o.op!=AXON_NUMERIC_MATMUL && o.op!=AXON_NUMERIC_IRFFT;
+                std::size_t k=0;
+                for (;k<regions.size();++k) {
+                    const auto& r=regions[k];
+                    if (r.last<i && r.shape.rows==d.rows && r.shape.columns==d.columns &&
+                        r.shape.precision==d.precision && r.shape.complex_data==d.complex_data) break;
+                }
+                if (k==regions.size()) {
+                    for (auto& f : frames) f.buffers.push_back(ctx.empty(d));
+                    auto size=frames[0].buffers.back().descriptor().bytes;
+                    expect(size<=SIZE_MAX-bytes);
+                    bytes+=size;
+                    regions.push_back({last[j],d});
+                } else regions[k].last=last[j];
+                dest[j]=k;
+            }
+            o.slots=slots;
+            const auto& f=frames.front();
+            auto plan=ctx.prepare(o,f.value(a,inputs),f.value(b,inputs),
+                                  dest[j]==none ? output : f.buffers[dest[j]],bulk);
+            steps.push_back({std::move(plan),a,b,dest[j]});
+        }
+        available=~std::uint64_t{}>>(64-slots);
+    }
+};
+
+ArrayGraphPlan::ArrayGraphPlan(const ArrayContext& ctx,std::span<const ArrayNode> nodes,
+                               std::span<const Array> inputs,const Array& output,unsigned slots,bool bulk)
+    : state_(std::allocate_shared<Storage>(BudgetAllocator<Storage>{ctx.managed_budget()},
+                                          ctx,nodes,inputs,output,slots,bulk)) {}
+
+std::size_t ArrayGraphPlan::intermediate_bytes_per_slot() const noexcept { return state_->bytes; }
+
+int ArrayGraphPlan::try_execute(std::span<const Array> inputs, Array& output) const {
+    auto& p=*state_;
+    expect(inputs.size()==p.count && output);
+    const auto& y=output.descriptor();
+    for (const auto& input : inputs) {
+        const auto& d=input.descriptor();
+        const auto xaddr=reinterpret_cast<uintptr_t>(d.data), yaddr=reinterpret_cast<uintptr_t>(y.data);
+        if (y.device==d.device && xaddr<yaddr+y.bytes && yaddr<xaddr+d.bytes) return AXON_ALIAS;
+    }
+    auto bits=p.available.load(std::memory_order_relaxed);
+    do {
+        if (!bits) return AXON_NUMERIC_BUSY;
+    } while (!p.available.compare_exchange_weak(bits,bits&(bits-1),std::memory_order_acquire));
+    struct Release {
+        Storage& p;
+        std::uint64_t mask;
+        ~Release() { p.available.fetch_or(mask,std::memory_order_release); }
+    } guard{p,bits&(~bits+1)};
+    auto& slot=p.frames[std::countr_zero(bits)];
+    struct Unlock {
+        FrameSlot& frame;
+        ~Unlock() { for (auto& lease : frame.leases) lease=ArrayRead{}; }
+    } unlock{slot};
+    for (std::size_t i=0;i<inputs.size();++i) {
+        int status;
+        slot.leases[i]=inputs[i].try_read(status);
+        if (!slot.leases[i]) return status;
+    }
+    for (bool run : {false,true}) {
+        for (const auto& step : p.steps) {
+            const auto& a=slot.value(step.a,inputs);
+            const auto& b=slot.value(step.b,inputs);
+            auto& out=step.dest==none ? output : slot.buffers[step.dest];
+            if (!run) step.plan.validate(a,b,out);
+            else if (auto status=step.plan.try_execute(a,b,out)) return status;
+        }
+    }
+    return AXON_OK;
+}
+} // namespace axon::task

@@ -107,6 +107,9 @@ public:
         return local(std::span(classes), std::move(budget));
     }
 
+    // Setup only, for an idle fixed pool. Move payloads to dedicated locked
+    // pages retained through the last outstanding lease. Throws on failure.
+    void lock_pages();
     // Invalid size or wrong thread -> invalid, exhausted -> busy, growth failure -> internal.
     // Writable bytes start at zero. No fallback to another class or the heap.
     [[nodiscard]] std::expected<Buffer, status> try_acquire(std::size_t size) const;

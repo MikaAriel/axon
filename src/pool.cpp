@@ -5,6 +5,9 @@
 #include <atomic>
 #include <cstdint>
 #include <cstring>
+#include <cerrno>
+#include <system_error>
+#include <sys/mman.h>
 #include <limits>
 #include <mutex>
 #include <new>
@@ -43,7 +46,12 @@ struct Block {
 };
 
 struct FreeAligned {
+    std::size_t mapped_bytes{};
     void operator()(std::byte* p) const noexcept {
+        if (mapped_bytes) {
+            ::munmap(p, mapped_bytes); // Also releases the mapping's lock.
+            return;
+        }
         ::operator delete(p, std::align_val_t{block_alignment});
     }
 };
@@ -352,6 +360,43 @@ std::span<std::byte> Buffer::bytes() & noexcept {
     return {block_->data, block_->size};
 }
 std::size_t Buffer::capacity() const noexcept { return block_ ? block_->bin->spec.bytes : 0; }
+
+void Pool::lock_pages() {
+    std::lock_guard guard(state_->mutex);
+    // Lock dedicated mappings only: munlock of a shared malloc page can
+    // silently remove another owner's lock. Never relocate a live lease.
+    if (state_->stats.in_use_blocks)
+        throw std::logic_error("cannot lock a pool with live leases");
+    for (const auto& bin : state_->bins)
+        if (bin.spec.initial != bin.spec.limit)
+            throw std::invalid_argument("locking requires a fixed pool");
+    if (state_->bins.front().slabs.front().data.get_deleter().mapped_bytes) return;
+
+    using Mapping = std::unique_ptr<std::byte, detail::FreeAligned>;
+    // Charge both payloads until the original storage has been freed.
+    auto temporary = state_->budget ? state_->budget->reserve(state_->stats.reserved_bytes)
+                                    : Reservation{};
+    std::vector<Mapping, BudgetAllocator<Mapping>> next{BudgetAllocator<Mapping>{state_->budget}};
+    next.reserve(state_->bins.size());
+    for (const auto& bin : state_->bins) {
+        const auto bytes = bin.spec.bytes * bin.spec.initial;
+        auto* p = ::mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (p == MAP_FAILED) throw std::system_error(errno, std::generic_category(), "pool mmap");
+        next.emplace_back(static_cast<std::byte*>(p), detail::FreeAligned{bytes});
+        std::memset(p, 0, bytes);
+        if (::mlock(p, bytes)) throw std::system_error(errno, std::generic_category(), "pool mlock");
+    }
+    auto it = next.begin();
+    for (auto& bin : state_->bins) {
+        auto& slab = bin.slabs.front();
+        slab.data = std::move(*it++);
+        auto* p = slab.data.get();
+        for (auto& block : slab.blocks) {
+            block.data = p;
+            p += bin.spec.bytes;
+        }
+    }
+}
 
 Pool::Pool(std::span<const SizeClass> classes, std::shared_ptr<MemoryBudget> budget) {
     validate_pool(classes);

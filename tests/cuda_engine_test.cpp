@@ -1,0 +1,210 @@
+#include "../src/cuda_engine.hpp"
+
+#include <cuda.h>
+
+#include <algorithm>
+#include <array>
+#include <climits>
+#include <cmath>
+#include <cstring>
+#include <iostream>
+#include <source_location>
+#include <stdexcept>
+#include <thread>
+
+namespace {
+using namespace axon;
+using namespace axon::detail;
+void expect(bool ok, std::source_location loc = std::source_location::current()) {
+    if (!ok) throw std::runtime_error("CUDA test failed at line " + std::to_string(loc.line()));
+}
+template<class F> void invalid(F f) {
+    try { f(); } catch (const std::invalid_argument&) { return; }
+    throw std::runtime_error("CUDA accepted an invalid argument");
+}
+void context(CUcontext expected = nullptr) {
+    CUcontext current{};
+    expect(cuCtxGetCurrent(&current) == CUDA_SUCCESS && current == expected);
+}
+
+struct Memory {
+    CudaEngine& engine;
+    size_t bytes;
+    std::shared_ptr<void> pinned, gpu;
+    Memory(CudaEngine& e, size_t n) : engine(e), bytes(n),
+        pinned(e.allocate(n, true)), gpu(e.allocate(n, false)) {}
+    void* device() const { return gpu.get(); }
+    template<class T> T* host() const { return static_cast<T*>(pinned.get()); }
+    void upload(bool bulk) { engine.copy(device(), pinned.get(), bytes, Transfer::h2d, bulk); }
+    void download(bool bulk) {
+        engine.copy(pinned.get(), device(), bytes, Transfer::d2h, bulk);
+        engine.synchronize(bulk);
+    }
+};
+
+void transfer(CudaEngine& e, bool green) {
+    Memory a(e, 37), b(e, 37);
+    expect(std::all_of(a.host<char>(), a.host<char>() + a.bytes, [](auto v) { return !v; }));
+    std::memset(a.host<char>(), 17, a.bytes);
+    a.download(false);
+    expect(std::all_of(a.host<char>(), a.host<char>() + a.bytes, [](auto v) { return !v; }));
+    std::memset(a.host<char>(), 13, a.bytes);
+    a.upload(true);
+    e.copy(b.device(), a.device(), b.bytes, Transfer::d2d, true);
+    b.download(true);
+    expect(std::all_of(b.host<char>(), b.host<char>() + b.bytes, [](auto v) { return v == 13; }));
+    expect(e.diagnostics().find("\"bulk_chunks\":9,") != std::string::npos);
+    auto ptr = static_cast<char*>(a.device());
+    expect(e.owns(ptr + 3, a.bytes - 3) && !e.owns(ptr + 3, a.bytes));
+    expect(!e.owns(ptr + a.bytes, 1) && !e.owns(a.host<char>(), 1) && !e.owns(nullptr, 1));
+    invalid([&] { e.allocate(0, true); });
+    invalid([&] { e.copy(ptr, ptr + 1, 4, Transfer::d2d, false); });
+    invalid([&] { e.copy(ptr, b.host<char>(), 38, Transfer::h2d, false); });
+    invalid([&] { e.copy(ptr, a.host<char>(), 1, Transfer::d2h, false); });
+    invalid([&] { e.copy(ptr, nullptr, 1, Transfer::d2d, false); });
+    invalid([&] { e.copy(ptr, &b, 1, Transfer::h2d, false); });
+    context();
+
+    CUdevice device{};
+    CUcontext primary{}, popped{};
+    CUdeviceptr external{};
+    expect(cuDeviceGet(&device, 0) == CUDA_SUCCESS);
+    expect(cuDevicePrimaryCtxRetain(&primary, device) == CUDA_SUCCESS);
+    expect(cuCtxPushCurrent(primary) == CUDA_SUCCESS);
+    std::array<CUgreenCtx, 2> attached{};
+    for (bool bulk : {false, true}) {
+        auto stream = reinterpret_cast<CUstream>(e.stream(bulk));
+        expect(cuStreamGetGreenCtx(stream, &attached[bulk]) == CUDA_SUCCESS);
+        expect(bool(attached[bulk]) == green);
+    }
+    if (green) expect(attached[0] != attached[1]);
+    expect(cuMemAlloc(&external, 256) == CUDA_SUCCESS);
+    expect(e.owns(reinterpret_cast<void*>(external + 64), 192));
+    expect(!e.owns(reinterpret_cast<void*>(external + 64), 193));
+    expect(!e.owns(reinterpret_cast<void*>(external + 64), SIZE_MAX));
+    context(primary);
+    expect(cuMemFree(external) == CUDA_SUCCESS);
+    expect(cuCtxPopCurrent(&popped) == CUDA_SUCCESS && primary == popped);
+    expect(cuDevicePrimaryCtxRelease(device) == CUDA_SUCCESS);
+    context();
+}
+
+template<class T> void product(CudaEngine& e, bool bulk, bool vector) {
+    NumericOptions op = numeric_options(AXON_NUMERIC_MATMUL, 8 * sizeof(T), vector ? 1 : 2);
+    op.m = 2;
+    op.k = 3;
+    op.lda = 4;
+    op.ldb = 3;
+    auto plan = e.prepare(op, bulk);
+    Memory a(e, 7 * sizeof(T)), b(e, 8 * sizeof(T)), y(e, 2 * op.n * sizeof(T));
+    const std::array<T, 7> matrix{1,2,3,99,4,5,6};
+    const std::array<T, 8> right{2,1,99,4,2,99,6,3};
+    std::memcpy(a.host<T>(), matrix.data(), sizeof(matrix));
+    std::memcpy(b.host<T>(), right.data(), sizeof(right));
+    auto workspace = e.allocate(plan->workspace_bytes(), false);
+    invalid([&] { plan->execute(a.device(), b.device(), y.device(), nullptr); });
+    invalid([&] { plan->execute(a.device(), b.device(), b.device(), workspace.get()); });
+    invalid([&] { plan->execute(y.device(), b.device(), a.device(), workspace.get()); });
+    invalid([&] { plan->execute(a.device(), b.device(), y.device(), y.device()); });
+    a.upload(bulk);
+    b.upload(bulk);
+    plan->execute(a.device(), b.device(), y.device(), workspace.get());
+    y.download(bulk);
+    expect(y.host<T>()[0] == 28 && y.host<T>()[op.n] == 64);
+    if (!vector) expect(y.host<T>()[1] == 14 && y.host<T>()[3] == 32);
+    context();
+}
+
+template<class T> void transform(CudaEngine& e, bool real, bool inplace) {
+    constexpr size_t n = 16;
+    auto f = numeric_options(real ? AXON_NUMERIC_RFFT : AXON_NUMERIC_FFT, sizeof(T)*8, n);
+    auto r = numeric_options(real ? AXON_NUMERIC_IRFFT : AXON_NUMERIC_IFFT, sizeof(T)*8, n);
+    f.inplace = r.inplace = inplace;
+    auto forward = e.prepare(f, false), reverse = e.prepare(r, false);
+    Memory signal(e, (real ? n : n*2) * sizeof(T)), spec(e, (real ? n+2 : n*2) * sizeof(T));
+    auto work = e.allocate(std::max(forward->workspace_bytes(), reverse->workspace_bytes()), false);
+    std::array<T, n*2> original{}, spectrum{};
+    original[0] = T{2};
+    if (!real) original[1] = T{-1};
+    std::memcpy(signal.host<T>(), original.data(), signal.bytes);
+    signal.upload(false);
+    Memory& frequency = inplace ? signal : spec;
+    forward->execute(signal.device(), nullptr, frequency.device(), work.get());
+    frequency.download(false);
+    std::memcpy(spectrum.data(), frequency.host<T>(), frequency.bytes);
+    for (size_t i = 0; i < frequency.bytes / sizeof(T); i += 2) {
+        expect(spectrum[i] == T{2} && spectrum[i+1] == (real ? T{0} : T{-1}));
+    }
+    reverse->execute(frequency.device(), nullptr, signal.device(), work.get());
+    signal.download(false);
+    for (size_t i = 0; i < signal.bytes / sizeof(T); ++i)
+        expect(std::abs(signal.host<T>()[i] - original[i]) < T(1e-5));
+    if (!inplace) {
+        frequency.download(false);
+        expect(!std::memcmp(spectrum.data(), frequency.host<T>(), frequency.bytes));
+    }
+    context();
+}
+
+int run(bool green) {
+    const auto init = cuInit(0);
+    if (init == CUDA_ERROR_NO_DEVICE) return 77;
+    expect(init == CUDA_SUCCESS);
+    int count{};
+    expect(cuDeviceGetCount(&count) == CUDA_SUCCESS);
+    if (!count) return 77;
+    context();
+    invalid([] { make_cuda_engine({-1}); });
+    invalid([] { make_cuda_engine({0, UINT_MAX}); });
+    auto e = make_cuda_engine({0, green ? 2u : 0u, 16});
+    expect(e->stream(false) && e->stream(true) && e->stream(true) != e->stream(false));
+    expect(e->diagnostics().find(green ? "\"green\":true" : "\"green\":false") != std::string::npos);
+    std::cout << e->diagnostics() << std::endl;
+    context();
+    transfer(*e, green);
+    invalid([&] { e->prepare(numeric_options(AXON_NUMERIC_RFFT, 32, 7), false); });
+    invalid([&] { e->prepare(numeric_options(AXON_NUMERIC_MATMUL, 32, 2), true); });
+    invalid([&] { e->prepare(numeric_options(AXON_NUMERIC_IFFT, 16, 2), false); });
+    invalid([&] {
+        auto o = numeric_options(AXON_NUMERIC_RFFT, 32, 8);
+        o.inplace = 1;
+        e->prepare(o, false);
+    });
+    invalid([&] {
+        auto o = numeric_options(AXON_NUMERIC_MATMUL, 64, UINT64_MAX);
+        o.m = o.k = 1;
+        e->prepare(o, false);
+    });
+    product<float>(*e, false, true);
+    product<double>(*e, true, false);
+    transform<float>(*e, true, false);
+    transform<double>(*e, false, false);
+    if (!green) {
+        product<double>(*e, false, true);
+        product<float>(*e, true, false);
+        transform<float>(*e, false, true);
+        transform<double>(*e, true, false);
+    }
+    auto keep = e->allocate(128, true);
+    std::weak_ptr<CudaEngine> engine = e;
+    e.reset();
+    expect(!engine.expired());
+    std::thread worker([&] {
+        keep.reset();
+        context();
+    });
+    worker.join();
+    expect(engine.expired());
+    context();
+    return 0;
+}
+} // namespace
+
+int main(int argc, char**) {
+    try {
+        return run(argc > 1);
+    } catch (const std::exception& ex) {
+        std::cerr << ex.what() << '\n';
+        return 1;
+    }
+}

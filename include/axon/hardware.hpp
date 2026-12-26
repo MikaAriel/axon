@@ -10,6 +10,11 @@ namespace axon::hardware {
 
 // Snapshot of what Linux exposes to this thread. A VM can expose a subset
 // of the host ISA and synthetic topology. Unknown sizes are zero.
+struct NumaNode {
+    int id;
+    std::vector<int> cpus;
+};
+
 struct Profile {
     std::string arch, model;
     std::vector<int> cpus;
@@ -25,6 +30,8 @@ struct Profile {
     std::uint64_t physical_memory{};  // Guest total, before cgroup limits.
 
     bool bmi1{}, bmi2{};
+    std::optional<bool> realtime_kernel; // unknown when the kernel indicator is not exposed
+    std::vector<NumaNode> numa_nodes; // only visible CPUs permitted by affinity
 
     // Suggested ceiling for CPU-bound parallelism, not a reservation.
     [[nodiscard]] std::size_t worker_limit() const noexcept;

@@ -123,6 +123,7 @@ Config parse(const YAML::Node& fields) {
 
 void validate(const Config& c) {
     detail::check_storage(c);
+    require(!c.realtime, "realtime options require LocalPeer");
     if (c.discovery) {
         require(c.transport == Transport::grpc, "mDNS requires grpc");
         discovery::validate_service(*c.discovery);

@@ -2,6 +2,8 @@
 
 #include "benchmark.hpp"
 #include "hardware.hpp"
+#include "resources.hpp"
+#include "task/realtime.hpp"
 #include "memory/pool.hpp"
 #include "memory/budget.hpp"
 #include "runtime.h"
@@ -50,10 +52,27 @@ struct RuntimeOptions {
     std::size_t mixed_fft_points{}; // optional thread affinity calibration
     // Skip i64 benchmarks and oneTBB setup. Integer calls remain usable serially.
     bool numeric_only{};
+
+    // Optional placement of managed workers and batch jobs. A NUMA node
+    // restricts placement to its allowed CPUs and first-touches frame pools there.
+    std::vector<int> cpus{};
+    std::optional<int> numa_node{}, worker_cpu{};
+    std::shared_ptr<RuntimeResources> resources{};
+    std::optional<task::RealtimeOptions> realtime{};  // LocalPeer only
+    bool lock_frame_pool{};  // standalone frames, fixed capacity only
 };
 
 using MathShape = axon_shape_v1;
 using MathJob = axon_math_job_v1;
+// One call of a prepared out-of-place plan. Counts are real scalar elements.
+struct NumericJob {
+    const void* a;
+    std::uint64_t a_count;
+    const void* b;
+    std::uint64_t b_count;
+    void* output;
+    std::uint64_t output_count;
+};
 struct BatchResult {
     std::int32_t status;
     unsigned threads; // requested partitions for this invocation, 0 if rejected
@@ -68,8 +87,8 @@ struct ShapePlan {
     bool skipped{}; // calibration payload exceeds its budget
     unsigned threads = 1;
     std::array<benchmark::Samples, positive_percent.size()> distributions{};
-    std::array<benchmark::Samples, 2> parallel{}; // serial vs 2 and 4
-    std::array<benchmark::Samples, 2> dispatch{}; // confirm full-call latency
+    std::array<benchmark::Samples, 4> parallel{}; // serial vs 2, 4, 8, 16
+    std::array<benchmark::Samples, 4> dispatch{}; // confirm full-call latency
 };
 
 struct RuntimePlan {
@@ -92,6 +111,14 @@ struct RuntimePlan {
     std::vector<NumericPlan> numeric;
     bool calibration_incomplete{};
     std::optional<int> compute_cpu;
+    Profile profile = Profile::balanced;
+    std::size_t cpu_limit = 1;
+    std::vector<int> execution_cpus;
+    std::optional<int> numa_node{};
+    std::optional<task::RealtimeOptions> realtime{};
+    std::shared_ptr<void> cpu_lease;
+    std::shared_ptr<detail::CpuSlots> cpu_slots;
+    bool frame_pool_locked{};
 };
 
 namespace detail { class Executor; }
@@ -99,11 +126,15 @@ namespace detail { class Executor; }
 namespace tuner {
 // Pure decision rule. The current implementation wins ambiguous comparisons.
 [[nodiscard]] bool faster(const benchmark::Samples&, Profile) noexcept;
+[[nodiscard]] bool accept_parallel(const benchmark::Samples&, Profile) noexcept;
 }  // namespace tuner
 
 // Initialize before sharing. Decisions and storage are private to this instance.
 // No process globals, background measurements or changes to the calling mask.
+class ArrayContext;
+struct ArrayOptions;
 class Runtime {
+    friend class ArrayContext;
     RuntimeOptions options_;
     std::optional<RuntimePlan> plan_;
     std::optional<memory::Pool> pool_;
@@ -112,6 +143,8 @@ class Runtime {
 public:
     explicit Runtime(RuntimeOptions options = {});
     const RuntimePlan& initialize();
+    [[nodiscard]] ArrayContext arrays(const ArrayOptions&) const;
+    [[nodiscard]] ArrayContext arrays() const;
     [[nodiscard]] const RuntimePlan& plan() const;
     [[nodiscard]] NumericPlan prepare_numeric(NumericOptions) const;
     [[nodiscard]] NumericPlan prepare_numeric(NumericOptions, NumericAlignment) const;
@@ -130,6 +163,8 @@ public:
     // before execution. Keep every buffer and descriptor alive until return.
     [[nodiscard]] std::int32_t fill_forward_batch(std::span<const MathJob>) const;
     [[nodiscard]] BatchResult run_batch(std::span<const MathJob>) const;
+    // Uses one parallel layer only. Inputs may be shared, outputs must be disjoint.
+    [[nodiscard]] BatchResult run_numeric_batch(const NumericPlan&, std::span<const NumericJob>) const;
     // Recheck cgroup/affinity after a limits change. A stale executor stays
     // serial until a new runtime is initialized.
     [[nodiscard]] bool refresh_limits() const;

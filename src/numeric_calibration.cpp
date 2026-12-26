@@ -29,7 +29,7 @@ constexpr unsigned base = AXON_NUMERIC_AXON;
 constexpr std::array<unsigned, 3> challengers{internal_baseline, AXON_NUMERIC_OPENBLAS, AXON_NUMERIC_ONEMKL};
 
 bool faster(const benchmark::Samples& s, Profile profile) {
-    return tuner::faster(s, Profile::embedded) && tuner::faster(s, profile);
+    return tuner::accept_parallel(s, profile);
 }
 
 void select(NumericCalibration& result, const Candidates& candidates, const RuntimeOptions& o) {
@@ -62,7 +62,7 @@ std::string cache_key(const RuntimeOptions& o, const RuntimePlan& p, const Shape
     if (o.cache_directory.empty()) return {};
     std::ostringstream out;
     out.imbue(std::locale::classic());
-    out << "AXON-numeric/3 " << cache::identity(o, p)
+    out << "AXON-numeric/4 " << cache::identity(o, p, true)
         << s.op << ' ' << s.precision << ' ' << s.kernel << ' ' << s.inplace << ' '
         << s.m << ' ' << s.n << ' ' << s.k << ' ' << s.lda << ' ' << s.ldb << ' '
         << s.vendor_threads << ' ' << s.slots << ' ' << bool(s.twiddles) << ' ' << std::fegetround()
@@ -73,7 +73,9 @@ std::string cache_key(const RuntimeOptions& o, const RuntimePlan& p, const Shape
         if (i != base && c.fingerprint.empty()) return {};
         out << ' ' << i << '=' << cache::checksum(c.fingerprint) << ' ' << c.extra_bytes;
     }
-    for (auto name : {"MKL_CBWR", "MKL_ENABLE_INSTRUCTIONS"}) {
+    for (auto name : {"MKL_CBWR", "MKL_ENABLE_INSTRUCTIONS", "MKL_DYNAMIC", "OMP_DYNAMIC",
+                      "OMP_THREAD_LIMIT", "OMP_PROC_BIND", "OMP_PLACES", "OMP_WAIT_POLICY",
+                      "GOMP_SPINCOUNT"}) {
         if (const auto* value = std::getenv(name)) out << ' ' << name << '=' << cache::checksum(value);
     }
     out << '\n';
@@ -125,6 +127,22 @@ long double matrix_reference(const Shape& s, std::span<T> a, std::span<T> b,
     };
     std::ranges::generate(a, next);
     std::ranges::generate(b, next);
+    // These dyadic inputs have exact products and sums through 2^18 terms
+    // in FP32. Accumulate contiguous B rows into the independent reference
+    // without an additional transpose, packing buffer or vendor call.
+    if (s.k <= (1ULL << (std::numeric_limits<T>::digits - 6))) {
+        std::ranges::fill(expected, T{});
+        for (std::size_t i = 0; i < s.m; ++i) {
+            benchmark::detail::TrialWindow::check();
+            auto* row = expected.data() + i * s.n;
+            for (std::size_t k = 0; k < s.k; ++k) {
+                const T left = a[i * s.lda + k];
+                const auto* right = b.data() + k * s.ldb;
+                for (std::size_t j = 0; j < s.n; ++j) row[j] += left * right[j];
+            }
+        }
+        return 0;
+    }
     for (std::size_t i = 0; i < s.m; ++i) {
         benchmark::detail::TrialWindow::check();
         for (std::size_t j = 0; j < s.n; ++j) {
@@ -134,7 +152,6 @@ long double matrix_reference(const Shape& s, std::span<T> a, std::span<T> b,
             expected[i * s.n + j] = static_cast<T>(sum);
         }
     }
-    if (s.k <= (1ULL << (std::numeric_limits<T>::digits - 6))) return 0;
     return std::numeric_limits<T>::epsilon() * s.k * std::bit_width(s.k);
 }
 
@@ -286,7 +303,7 @@ std::string hint_key(const RuntimeOptions& o, const RuntimePlan& p, const Shape&
                      const NumericCandidate& own, NumericAlignment alignment) {
     Candidates candidates{};
     candidates[base] = own;
-    return "AXON-provider-index/2 " + cache_key(o, p, s, candidates, alignment);
+    return "AXON-provider-index/3 " + cache_key(o, p, s, candidates, alignment);
 }
 
 std::string encode_hint(const std::string& key, unsigned mask, const std::string& full) {
@@ -325,13 +342,17 @@ void remember_providers(const RuntimeOptions& o, const RuntimePlan& p, const Sha
 NumericCalibration calibrate_numeric(const RuntimeOptions& o, const RuntimePlan& p, const Shape& s,
                                      const Candidates& candidates, NumericAlignment alignment) {
     NumericCalibration result;
-    if (!fits_numeric_budget(o, p, s, alignment) || !candidates[base].run) {
-        for (unsigned i : challengers)
-            if (candidates[i].run) result.reasons[i] = "calibration_budget";
-        return result;
-    }
+    if (!candidates[base].run) return result;
     const auto key = cache_key(o, p, s, candidates, alignment);
     if (key.empty() || o.retune || !restore(key, o, candidates, result)) {
+        // A cache hit above does not reserve the synthetic calibration
+        // workspace. Never run a trial when its current cap is too small.
+        if (!fits_numeric_budget(o, p, s, alignment)) {
+            result.skipped = "calibration_budget";
+            for (unsigned i : challengers)
+                if (candidates[i].run) result.reasons[i] = result.skipped;
+            return result;
+        }
         if (o.cache_only || (o.expected_calls && o.expected_calls < 20)) {
             result.skipped = o.cache_only ? "cache_miss" : "short_lifetime";
             return result;

@@ -11,6 +11,7 @@
 #include <cstring>
 #include <latch>
 #include <source_location>
+#include <type_traits>
 
 namespace {
 using namespace axon;
@@ -21,6 +22,124 @@ void check(bool value, std::source_location line = std::source_location::current
     if (!value) throw std::runtime_error("pipeline line " + std::to_string(line.line()));
 }
 context ctx() { return {axon::clock::now() + 5s}; }
+
+static_assert(std::is_nothrow_move_constructible_v<task::PipelineCompletion>);
+static_assert(!std::is_copy_constructible_v<task::PipelineCompletion>);
+
+template<class Endpoint> void asynchronous(Runtime& runtime) {
+    auto opts = numeric_options(AXON_NUMERIC_MATMUL, 32, 1);
+    opts.m = opts.k = 2;
+    opts.provider = AXON_NUMERIC_AXON;
+    auto plan = runtime.prepare_numeric(opts);
+    const std::array<float, 4> matrix{1, 2, 3, 4};
+    const math::MatrixView<float> a{matrix, 2, 2};
+    std::array<float, 2> x{2, 3};
+    Config cfg;
+    cfg.target = "pipeline-async";
+    cfg.frame_pool = {{64, 4, 4}};
+    cfg.request_slots = 4;
+    cfg.queue_slots = 1;
+    auto budget = std::make_shared<memory::MemoryBudget>(4096);
+    task::NumericPipeline pipe(plan, 1, budget);
+    const auto reserved = budget->stats().reserved_bytes;
+    check(reserved > 0);
+    std::latch entered(1), release(1);
+    Endpoint peer(cfg, [&](context, Bytes bytes) {
+        entered.count_down();
+        release.wait();
+        float first{};
+        std::memcpy(&first, bytes.data(), sizeof(first));
+        return static_cast<std::uint64_t>(first);
+    });
+    auto expired = pipe.submit(peer, {}, a, x);
+    check(!expired && expired.error().reason == status::expired &&
+          expired.error().sent == delivery::not_sent && !pipe.in_flight());
+    std::optional<int> code;
+    auto sent = pipe.submit(peer, ctx(), a, x, &code);
+    entered.wait();
+    x[0] = 9; // Submission borrowed the inputs only for the computation.
+    task::PipelineCompletion pending = std::move(sent.value());
+    check(!sent->valid() && pending.valid() && !pending.ready() && code == AXON_OK);
+    auto poll = pending.try_get();
+    check(!poll && poll.error().reason == status::busy && poll.error().sent == delivery::uncertain);
+    auto timeout = pending.wait_until(axon::clock::now() + 2ms);
+    check(!timeout && timeout.error().reason == status::expired &&
+          timeout.error().sent == delivery::uncertain && pending.valid());
+    std::stop_source stop;
+    stop.request_stop();
+    auto stopped = pending.wait({ctx().deadline, stop.get_token()});
+    check(!stopped && stopped.error().reason == status::cancelled &&
+          stopped.error().sent == delivery::uncertain && pending.valid());
+    auto full = pipe.execute<float>(peer, ctx(), matrix, x);
+    check(!full && full.error().reason == status::busy && full.error().sent == delivery::not_sent);
+
+    // The worker cannot dispatch the queued item before its request deadline.
+    // A wait timeout is nonterminal. Later we get a definite not_sent.
+    task::NumericPipeline queued(plan, 2);
+    auto limit = context::for_timeout(20ms);
+    auto waiting = queued.submit<float>(peer, limit, matrix, x).value();
+    auto rejected = queued.submit<float>(peer, ctx(), matrix, x);
+    check(!rejected && rejected.error().reason == status::busy &&
+          rejected.error().sent == delivery::not_sent && queued.in_flight() == 1);
+    auto early = waiting.wait(limit);
+    check(!early && early.error().reason == status::expired &&
+          early.error().sent == delivery::uncertain && waiting.valid());
+    release.count_down();
+    check(pending.wait(ctx()).value().reply == 8 && !pending.valid());
+    check(!pipe.in_flight() && !pending.try_get());
+    auto final = waiting.wait(ctx());
+    check(!final && final.error().reason == status::expired &&
+          final.error().sent == delivery::not_sent && !waiting.valid() && !queued.in_flight());
+    check(budget->stats().reserved_bytes == reserved);
+
+    for (bool destroy_pipeline : {false, true}) {
+        std::latch started(1), unblock(1);
+        std::atomic<unsigned> calls{};
+        Endpoint slow(cfg, [&](context, Bytes) {
+            if (++calls == 1) {
+                started.count_down();
+                unblock.wait();
+            }
+            return 7;
+        });
+        task::PipelineCompletion detached;
+        std::stop_source request_stop;
+        if (destroy_pipeline) {
+            {
+                task::NumericPipeline temporary(plan, 1, budget);
+                detached = temporary.submit<float>(slow, {ctx().deadline, request_stop.get_token()},
+                                                   matrix, x).value();
+                started.wait();
+            }
+            check(budget->stats().reserved_bytes > reserved);
+            request_stop.request_stop();
+            auto cancelled = detached.wait({ctx().deadline, request_stop.get_token()});
+            check(!cancelled && cancelled.error().reason == status::cancelled &&
+                  cancelled.error().sent == delivery::uncertain && detached.valid());
+        } else {
+            {
+                auto abandoned = pipe.submit<float>(slow, ctx(), matrix, x).value();
+                started.wait();
+            }
+            auto busy = pipe.submit<float>(slow, ctx(), matrix, x);
+            check(!busy && busy.error().reason == status::busy && pipe.in_flight() == 1);
+        }
+        unblock.count_down();
+        // A subsequent reply from this worker is a barrier for the first.
+        auto barrier = slow.ask(ctx(), slow.prepare(1, [](auto) {})).value();
+        check(barrier.get().value().reply == 7 && !pipe.in_flight());
+        if (destroy_pipeline) {
+            // Cancellation came while the handler was running. Its final
+            // delivery status, once observable, supersedes the provisional one.
+            check(detached.ready());
+            auto late = detached.try_get();
+            check(!late && late.error().reason == status::cancelled &&
+                  late.error().sent == delivery::replied && !detached.valid());
+        }
+        check(budget->stats().reserved_bytes == reserved);
+        check(pipe.submit<float>(slow, ctx(), matrix, x).value().get().value().reply == 7);
+    }
+}
 
 template<class Endpoint> void typed(Runtime& runtime) {
     const std::array<float,6> padded{1,2,0,3,4,0};
@@ -157,9 +276,11 @@ int main() {
 #ifdef AXON_TEST_LOCAL
     run<axon::bulk::LocalPeer>(runtime);
     typed<axon::bulk::LocalPeer>(runtime);
+    asynchronous<axon::bulk::LocalPeer>(runtime);
 #endif
 #ifdef AXON_TEST_BULK
     run<axon::bulk::Peer>(runtime);
     typed<axon::bulk::Peer>(runtime);
+    asynchronous<axon::bulk::Peer>(runtime);
 #endif
 }

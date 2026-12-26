@@ -1,0 +1,97 @@
+#pragma once
+#include "array.h"
+#include "runtime.hpp"
+#include <span>
+#include <vector>
+
+namespace axon {
+namespace detail { struct ArrayState; struct ArrayStorage; struct ArrayOperation; }
+
+struct ArrayOptions {
+    static constexpr int automatic = -2, cpu = -1;
+    int device = automatic;                 // nonnegative values select a CUDA ordinal
+    bool copy_never = false;
+    unsigned latency_sms = 0;
+    std::size_t pinned_bytes = SIZE_MAX, device_bytes = SIZE_MAX, chunk_bytes = 0;
+};
+using ArrayDescriptor = axon_array_desc_v1;
+
+// Move-only read lease. Also holds device-only input generations during a graph.
+class ArrayRead {
+    friend class Array;
+    std::shared_ptr<detail::ArrayStorage> storage_;
+    std::span<const std::byte> bytes_;
+    ArrayRead(const std::shared_ptr<detail::ArrayStorage>&, const ArrayDescriptor&, int&);
+public:
+    ArrayRead() = default;
+    ArrayRead(ArrayRead&&) noexcept = default;
+    ArrayRead& operator=(ArrayRead&&) noexcept;
+    ~ArrayRead();
+    explicit operator bool() const noexcept { return bool(storage_); }
+    std::span<const std::byte> bytes() const & noexcept { return storage_ ? bytes_ : std::span<const std::byte>{}; }
+    std::span<const std::byte> bytes() const && = delete;
+};
+
+// One logical value, possibly a row slice of a larger shared allocation.
+// The optional allocation owner outlives every slice. Raw views are synchronous.
+class Array {
+    friend class ArrayContext;
+    friend struct detail::ArrayOperation;
+    std::shared_ptr<detail::ArrayStorage> storage_;
+    ArrayDescriptor desc_{};
+    Array(std::shared_ptr<detail::ArrayStorage>, ArrayDescriptor);
+public:
+    Array() = default;
+    explicit operator bool() const noexcept { return bool(storage_); }
+    [[nodiscard]] const ArrayDescriptor& descriptor() const noexcept { return desc_; }
+    [[nodiscard]] std::uint64_t generation() const noexcept;
+    [[nodiscard]] bool pinned() const noexcept;
+    [[nodiscard]] bool immutable() const noexcept;
+    // Raw snapshot only. Keep the array alive and provide external synchronization.
+    // Use try_read() to retain the allocation and exclude AXON writers.
+    [[nodiscard]] std::span<const std::byte> try_host_view() const & noexcept;
+    [[nodiscard]] ArrayRead try_read() const;
+    // Only AXON_NUMERIC_BUSY allows a retry without replacing invalid input.
+    [[nodiscard]] ArrayRead try_read(int& status) const;
+    std::span<const std::byte> try_host_view() const && = delete;
+    [[nodiscard]] Array rows(std::size_t first, std::size_t count) const;
+};
+
+class ArrayPlan {
+    friend class ArrayContext;
+    std::shared_ptr<detail::ArrayOperation> op_;
+    explicit ArrayPlan(std::shared_ptr<detail::ArrayOperation>);
+public:
+    // Empty b for transforms. Busy is returned before writes, never retried.
+    [[nodiscard]] int try_execute(const Array& a, const Array& b, Array& out) const;
+    void validate(const Array& a,const Array& b,const Array& out) const;
+    void execute(const Array& a, const Array& b, Array& out) const;
+    [[nodiscard]] int device() const;
+    [[nodiscard]] std::string diagnostics() const;
+};
+
+class ArrayContext {
+    std::shared_ptr<detail::ArrayState> state_;
+public:
+    explicit ArrayContext(const Runtime&, ArrayOptions = {});
+    [[nodiscard]] int preferred_device() const noexcept;
+    [[nodiscard]] std::shared_ptr<memory::MemoryBudget> managed_budget() const;
+    [[nodiscard]] Array borrow(ArrayDescriptor, std::shared_ptr<void> owner = {}) const;
+    [[nodiscard]] Array empty(ArrayDescriptor, bool pinned = false) const;
+    [[nodiscard]] Array constant(const Array&) const;
+    void copy(const Array& from, Array& to) const;
+    void to_host(const Array& from, Array& to) const;
+    [[nodiscard]] ArrayPlan prepare(NumericOptions, const Array& a, const Array& b,
+                                    const Array& out, bool bulk = false) const;
+    // Compare complete calls on private synthetic inputs. Selection is local to this context.
+    void tune(NumericOptions, const Array& a, const Array& b, const Array& out,
+              bool bulk = false, int ordinal = 0, unsigned rounds = 7) const;
+    [[nodiscard]] ArrayPlan prepare_gemv(const Array&, const Array&, const Array&) const;
+    [[nodiscard]] ArrayPlan prepare_matmul(const Array&, const Array&, const Array&) const;
+    [[nodiscard]] Array matmul(const Array&, const Array&) const;
+    [[nodiscard]] Array gemv(const Array&, const Array&) const;
+    [[nodiscard]] Array transform(std::uint32_t op, const Array&, std::size_t n) const;
+    [[nodiscard]] std::uintptr_t stream(int device, bool bulk = false) const;
+    [[nodiscard]] std::string diagnostics() const;
+};
+} // namespace axon

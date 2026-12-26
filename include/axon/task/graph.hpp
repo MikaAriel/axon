@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../memory/budget.hpp"
+#include "../array.hpp"
 #include "pipeline.hpp"
 
 #include <initializer_list>
@@ -19,6 +20,21 @@ struct GraphValue {
 struct GraphNode {
     NumericPlan plan;
     GraphValue a, b{};
+};
+// Prepared from operation descriptions. Inputs are examples, never retained.
+struct ArrayNode {
+    NumericOptions options;
+    GraphValue a, b{};
+};
+class ArrayGraphPlan {
+    struct Storage;
+    std::shared_ptr<Storage> state_;
+public:
+    ArrayGraphPlan(const ArrayContext&, std::span<const ArrayNode>,
+                   std::span<const Array> inputs, const Array& output,
+                   unsigned slots = 1, bool bulk = false);
+    [[nodiscard]] int try_execute(std::span<const Array>, Array& output) const;
+    [[nodiscard]] std::size_t intermediate_bytes_per_slot() const noexcept;
 };
 struct GraphFailure {
     static constexpr auto no_node = std::numeric_limits<std::size_t>::max();

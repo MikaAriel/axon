@@ -1,4 +1,5 @@
 #include "numeric_module.hpp"
+#include "paired.hpp"
 #include <axon/numeric.h>
 
 #include <algorithm>
@@ -11,7 +12,12 @@
 namespace axon::detail {
 namespace fs = std::filesystem;
 namespace {
-constexpr std::array mkl_files{"core", "intel_lp64", "sequential", "def", "mc3", "avx2", "avx512",
+#ifdef AXON_ONEMKL_THREADED
+constexpr const char* threading_layer = "gnu_thread";
+#else
+constexpr const char* threading_layer = "sequential";
+#endif
+constexpr std::array mkl_files{"core", "intel_lp64", threading_layer, "def", "mc3", "avx2", "avx512",
                                "vml_def", "vml_mc3", "vml_avx2", "vml_avx512", "vml_cmpt"};
 const char* filename(unsigned id) {
     switch (id) {
@@ -53,6 +59,7 @@ std::string NumericFiles::identify(const fs::path& file) {
     std::uint64_t value = 14695981039346656037ULL;
     std::array<char, 16384> buffer;
     while (stream) {
+        benchmark::detail::TrialWindow::check();
         stream.read(buffer.data(), buffer.size());
         const auto size = stream.gcount();
         std::streamsize i = 0;
@@ -106,6 +113,17 @@ std::string NumericModule::load(unsigned provider) try {
     if (provider == AXON_NUMERIC_OPENBLAS && library != path) return "wrong_blas";
     binary_bytes = fs::file_size(path);
     if (provider == AXON_NUMERIC_ONEMKL) {
+        void* threaded = dlsym(handle, "axon_numeric_matmul_threads_v2");
+#ifdef AXON_ONEMKL_THREADED
+        if (!threaded || origin(threaded) != requested) return "missing_threaded_matmul";
+        const auto omp = origin(dlsym(handle, "omp_get_thread_limit"));
+        if (!omp.filename().string().starts_with("libgomp.so.")) return "incompatible_openmp";
+        threading_library = omp.string();
+        binary_bytes += fs::file_size(omp);
+        threaded_matmul = reinterpret_cast<decltype(threaded_matmul)>(threaded);
+#else
+        if (threaded) return "unexpected_threading_layer";
+#endif
         const auto dir = fs::path(library).parent_path();
         for (std::string name : mkl_files)
             binary_bytes += fs::file_size(dir / ("libmkl_" + name + ".so.2"));
@@ -116,8 +134,10 @@ std::string NumericModule::load(unsigned provider) try {
 } catch (const fs::filesystem_error&) { return "unresolved_path"; }
 
 std::string NumericModule::fingerprint(NumericFiles& cache) const try {
-    std::string key = version + "|lp64|sequential|" + cache.identify(path);
+    std::string key = version + "|lp64|" + cache.identify(path);
     if (api->provider == AXON_NUMERIC_ONEMKL) {
+        key += "|" + std::string(threading_layer);
+        if (!threading_library.empty()) key += "|" + cache.identify(threading_library);
         // Include the dynamic CPU kernels in addition to the three linked
         // layers. A kernel update can change timings without an ABI bump.
         const auto dir = fs::path(library).parent_path();

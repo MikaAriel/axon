@@ -54,6 +54,17 @@ struct GraphPlan::Impl {
           storage(BudgetAllocator<std::optional<memory::Buffer>>{budget}) {
         if (!budget || nodes.empty() || !slots || slots > 64)
             throw std::invalid_argument("graph requires a budget, nodes and 1..64 slots");
+        // Discard planning temporaries before reserving execution storage.
+        compile(nodes, budget);
+        if (bytes) {
+            memory::Pool pool({{bytes, slots, slots}}, budget);
+            storage.resize(slots);
+            if (!pool.try_acquire_batch(bytes, storage)) throw std::bad_alloc{};
+        }
+        free.store(~std::uint64_t{} >> (64 - slots), std::memory_order_relaxed);
+    }
+
+    void compile(std::span<const GraphNode> nodes, const Budget& budget) {
         const auto count = nodes.size();
         steps.reserve(count);
         List<std::size_t> order(count, none, BudgetAllocator<std::size_t>{budget});
@@ -120,12 +131,6 @@ struct GraphPlan::Impl {
             step.offset = best->offset;
             best->last = step.last;
         }
-        if (bytes) {
-            memory::Pool pool({{bytes, slots, slots}}, budget);
-            storage.resize(slots);
-            if (!pool.try_acquire_batch(bytes, storage)) throw std::bad_alloc{};
-        }
-        free.store(~std::uint64_t{} >> (64 - slots), std::memory_order_relaxed);
     }
 };
 

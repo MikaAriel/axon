@@ -1,6 +1,11 @@
 #pragma once
 
+#include "realtime.hpp"
+
+#include <pthread.h>
 #include <sched.h>
+#include <sys/mman.h>
+#include <unistd.h>
 
 #include <cerrno>
 #include <exception>
@@ -66,17 +71,91 @@ inline void pin_current_thread(int cpu) {
         throw std::runtime_error("CPU affinity verification failed for CPU " + std::to_string(cpu));
 }
 
+namespace detail {
+inline void set_scheduler(const RealtimeOptions& options) {
+    const auto policy = scheduler_policy(options.scheduler);
+    const sched_param request{options.priority};
+    sched_param actual{};
+    const auto current = sched_getscheduler(0);
+    if (current < 0 || sched_getparam(0, &actual) != 0)
+        throw std::system_error(errno, std::generic_category(), "worker scheduler query");
+    if (current != policy || actual.sched_priority != request.sched_priority) {
+        if (sched_setscheduler(0, policy, &request) != 0)
+            throw std::system_error(errno, std::generic_category(), "worker sched_setscheduler");
+    }
+    if (sched_getparam(0, &actual) != 0)
+        throw std::system_error(errno, std::generic_category(), "worker sched_getparam");
+    if (sched_getscheduler(0) != policy || actual.sched_priority != options.priority)
+        throw std::runtime_error("worker scheduler verification failed");
+}
+
+// Scope the lock to this newly created worker. Use a separate frame for
+// touching the stack so its space is available again when the handler runs.
+class StackPages {
+    std::uintptr_t locked_address_{};
+    std::size_t locked_bytes_{};
+public:
+    StackPages() = default;
+    StackPages(const StackPages&) = delete;
+    StackPages& operator=(const StackPages&) = delete;
+    ~StackPages() {
+        if (locked_bytes_) ::munlock(reinterpret_cast<void*>(locked_address_), locked_bytes_);
+    }
+
+    [[gnu::noinline]] void prepare(const RealtimeOptions& options) {
+        const auto bytes = options.stack_prefault_bytes;
+        if (!bytes) return;
+        const auto page_size = ::sysconf(_SC_PAGESIZE);
+        if (page_size <= 0) throw std::runtime_error("unknown page size");
+        const auto page = static_cast<std::size_t>(page_size);
+        pthread_attr_t attributes;
+        if (int rc = pthread_getattr_np(pthread_self(), &attributes))
+            throw std::system_error(rc, std::generic_category(), "worker pthread_getattr_np");
+        void* stack{};
+        std::size_t size{}, guard{};
+        auto rc = pthread_attr_getstack(&attributes, &stack, &size);
+        if (!rc) rc = pthread_attr_getguardsize(&attributes, &guard);
+        pthread_attr_destroy(&attributes);
+        if (rc) throw std::system_error(rc, std::generic_category(), "worker stack bounds");
+        // Supported Linux x86 and ARM targets have downward-growing stacks.
+        // Leave room for the guard, page alignment and calls made from here.
+        const auto base = reinterpret_cast<std::uintptr_t>(stack);
+        const auto here = reinterpret_cast<std::uintptr_t>(__builtin_frame_address(0));
+        if (here <= base || here - base > size || bytes > here - base ||
+            guard > here - base - bytes || here - base - bytes - guard < 4 * page)
+            throw std::invalid_argument("prefault exceeds available worker stack");
+        auto* memory = static_cast<unsigned char*>(__builtin_alloca(bytes));
+        volatile unsigned char* touch = memory;
+        for (std::size_t i = 0; i < bytes; i += page) touch[i] = 0;
+        touch[bytes - 1] = 0;
+        if (options.lock_stack) {
+            if (::mlock(memory, bytes) != 0)
+                throw std::system_error(errno, std::generic_category(), "worker stack mlock");
+            locked_address_ = reinterpret_cast<std::uintptr_t>(memory);
+            locked_bytes_ = bytes;
+        }
+    }
+};
+} // namespace detail
+
 // Pin and verify before calling user code. Report startup errors synchronously
 // to the creator. After startup, ordinary std::jthread semantics apply.
 template<class F>
-[[nodiscard]] std::jthread start_thread(F&& fn, std::optional<int> cpu = {}) {
-    if (!cpu) return std::jthread(std::forward<F>(fn));
+[[nodiscard]] std::jthread start_thread(F&& fn, std::optional<int> cpu,
+                                       std::optional<RealtimeOptions> realtime) {
+    if (realtime) validate_realtime(*realtime);
+    if (!cpu && !realtime) return std::jthread(std::forward<F>(fn));
     std::promise<void> ready;
     auto started = ready.get_future();
-    std::jthread worker([id = *cpu, ready = std::move(ready),
+    std::jthread worker([cpu, realtime, ready = std::move(ready),
                          call = std::forward<F>(fn)](std::stop_token stop) mutable {
+        detail::StackPages pages;
         try {
-            pin_current_thread(id);
+            if (cpu) pin_current_thread(*cpu);
+            if (realtime) {
+                pages.prepare(*realtime);
+                detail::set_scheduler(*realtime);
+            }
         } catch (...) {
             ready.set_exception(std::current_exception());
             return;
@@ -89,6 +168,11 @@ template<class F>
     });
     started.get();
     return worker;
+}
+
+template<class F>
+[[nodiscard]] std::jthread start_thread(F&& fn, std::optional<int> cpu = {}) {
+    return start_thread(std::forward<F>(fn), cpu, {});
 }
 
 }  // namespace axon::task

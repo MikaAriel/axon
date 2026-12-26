@@ -4,6 +4,9 @@
 #include <atomic>
 #include <barrier>
 #include <cmath>
+#include <cstdlib>
+#include <dlfcn.h>
+#include <filesystem>
 #include <iostream>
 #include <limits>
 #include <random>
@@ -37,6 +40,8 @@ void matrix(const Runtime& rt, unsigned id, unsigned m, unsigned n, unsigned k, 
     std::ranges::generate(a, value);
     std::ranges::generate(b, value);
     const auto original = a;
+    check(!plan.validate(a.data(), a.size(), b.data(), b.size(), c.data(), c.size()));
+    check(plan.validate(a.data(), a.size(), b.data(), b.size(), a.data(), c.size()) == AXON_ALIAS);
     check(plan.execute(a.data(), a.size()-1, b.data(), b.size(), c.data(), c.size()) == AXON_BAD_LAYOUT);
     check(plan.execute(a.data(), a.size(), b.data(), UINT64_MAX, c.data(), c.size()) == AXON_OVERFLOW);
     check(plan.execute(a.data(), a.size(), b.data(), b.size(), c.data(), c.size()-1) == AXON_BAD_LAYOUT);
@@ -83,6 +88,8 @@ void transforms(const Runtime& rt, unsigned id, unsigned n, bool real, bool inpl
     std::ranges::generate(a, [&] { return (int(random()%501) - 250) / T(333); });
     const auto input = a;
     auto* dest = inplace ? a.data() : y.data();
+    check(!forward.validate(a.data(), a.size(), nullptr, 0, dest, y.size()));
+    check(forward.validate(a.data(), a.size(), nullptr, 0, dest, y.size()-1) == AXON_BAD_LAYOUT);
     check(forward.execute(a.data(), a.size(), nullptr, 0, dest, y.size()-1) == AXON_BAD_LAYOUT);
     check(forward.execute(a.data(), a.size(), nullptr, 0, inplace ? y.data() : a.data(),
                           y.size()) == AXON_ALIAS);
@@ -198,6 +205,111 @@ void try_shared_fft(const Runtime& rt) {
 }
 #endif
 
+void cache_replay() {
+    auto shape = numeric_options(AXON_NUMERIC_MATMUL, 32, 1024);
+    shape.m = shape.k = shape.n;
+    Runtime defaults({.backend=Parallel::serial, .numeric_only=true});
+    defaults.initialize();
+    auto large = defaults.prepare_numeric(shape);
+    check(large.requirements().calibration_bytes == 16 * 1024 * 1024);
+    check(large.diagnostics().contains("\"shortfall_bytes\":12582912"));
+    check(large.diagnostics().contains("\"calibration_peak_bytes\":0"));
+#if defined(EXPECT_OPENBLAS) || defined(EXPECT_ONEMKL)
+    char path[] = "/tmp/axon-replay-XXXXXX";
+    check(mkdtemp(path));
+    struct Temp {
+        const char* path;
+        ~Temp() { std::error_code ec; std::filesystem::remove_all(path, ec); }
+    } directory{path};
+    shape.m = shape.k = shape.n = 64;
+    RuntimeOptions opts{.cache_directory=path, .calibration_budget_bytes=65536,
+                        .backend=Parallel::serial, .numeric_only=true};
+    Runtime trainer(opts);
+    trainer.initialize();
+    auto measured = trainer.prepare_numeric(shape);
+    check(measured.diagnostics().contains("\"cache\":\"written\""));
+    check(measured.diagnostics().contains("\"calibration_peak_bytes\":65536"));
+    opts.calibration_budget_bytes = 0;
+    Runtime reader(opts);
+    reader.initialize();
+    auto replay = reader.prepare_numeric(shape);
+    check(replay.diagnostics().contains("\"cache\":\"hit\""));
+    check(replay.provider() == measured.provider());
+    check(replay.diagnostics().contains("\"calibration_peak_bytes\":0"));
+    auto changed = reader.prepare_numeric(shape, {4, 0, 0});
+    check(changed.provider() == AXON_NUMERIC_AXON);
+    check(changed.diagnostics().contains("\"reason\":\"calibration_budget\""));
+    check(!changed.diagnostics().contains("libaxon_"));
+#endif
+}
+
+void threaded_policy() {
+    auto shape = numeric_options(AXON_NUMERIC_MATMUL, 32, 64);
+    shape.m = shape.k = shape.n;
+    shape.vendor_threads = 2;
+    RuntimeOptions opts{.calibration_budget_bytes=0, .backend=Parallel::serial, .max_threads=1,
+                        .numeric_only=true};
+    Runtime single(opts);
+    single.initialize();
+    rejected(single, shape, AXON_BAD_LAYOUT);
+    shape.provider = AXON_NUMERIC_OPENBLAS;
+    rejected(single, shape, AXON_BAD_LAYOUT);
+    shape.provider = AXON_NUMERIC_ONEMKL;
+    rejected(single, shape, AXON_NUMERIC_UNAVAILABLE);
+    auto fft = numeric_options(AXON_NUMERIC_FFT, 32, 32);
+    fft.provider = AXON_NUMERIC_ONEMKL;
+    fft.vendor_threads = 2;
+    rejected(single, fft, AXON_BAD_LAYOUT);
+    opts.max_threads = 2;
+    Runtime rt(opts);
+    rt.initialize();
+#ifdef EXPECT_ONEMKL_THREADED
+    if (rt.plan().cpu_limit < 2) {
+        rejected(rt, shape, AXON_NUMERIC_UNAVAILABLE);
+        return;
+    }
+    opts.cpus.assign(rt.plan().hardware.cpus.begin(), rt.plan().hardware.cpus.begin() + 2);
+    Runtime placed(opts);
+    placed.initialize();
+    rejected(placed, shape, AXON_NUMERIC_UNAVAILABLE);
+    auto product = rt.prepare_numeric(shape);
+    auto slots = rt.plan().cpu_slots;
+    check(slots->try_acquire(1));
+    std::vector<float> a(4096, 1), y(4096, -1);
+    check(product.validate(a.data(), a.size(), a.data(), a.size(), y.data(), y.size()) == AXON_OK);
+    check(product.try_execute(a.data(), a.size(), a.data(), a.size(), y.data(), 0) == AXON_BAD_LAYOUT);
+    check(!product.try_execute(a.data(), a.size(), a.data(), a.size(), y.data(), y.size()));
+    check(product.execute(a.data(), a.size(), a.data(), a.size(), y.data(), y.size()) == AXON_NUMERIC_BUSY);
+    check(std::ranges::all_of(y, [](float value) { return value == -1; }));
+    slots->release(1);
+    // Per-call limits must preserve the invoking worker's previous MKL policy.
+    void* module = dlopen(product.module_path().c_str(), RTLD_LOCAL | RTLD_NOW | RTLD_NOLOAD);
+    check(module);
+    auto get = reinterpret_cast<int(*)()>(dlsym(module, "MKL_Get_Max_Threads"));
+    auto set = reinterpret_cast<int(*)(int)>(dlsym(module, "MKL_Set_Num_Threads_Local"));
+    auto limit = reinterpret_cast<int(*)()>(dlsym(module, "omp_get_thread_limit"));
+    check(get && set && limit);
+    const int prior = set(1);
+    const int result = product.execute(a.data(), a.size(), a.data(), a.size(), y.data(), y.size());
+    check(get() == 1);
+    if (limit() >= 2) {
+        check(result == AXON_OK);
+        check(std::ranges::all_of(y, [](float value) { return value == 64; }));
+        set(2);
+        shape.vendor_threads = 1;
+        auto serial = rt.prepare_numeric(shape);
+        check(!serial.execute(a.data(), a.size(), a.data(), a.size(), y.data(), y.size()));
+        check(get() == 2);
+    } else check(result == AXON_NUMERIC_UNAVAILABLE);
+    set(prior);
+    dlclose(module);
+    check(slots->try_acquire(2));
+    slots->release(2);
+#else
+    rejected(rt, shape, AXON_NUMERIC_UNAVAILABLE);
+#endif
+}
+
 void policy() {
     Runtime strict({.memory_budget=1024, .pool_policy=PoolPolicy::required, .calibration_budget_bytes=0});
     strict.initialize();
@@ -238,6 +350,8 @@ void policy() {
 
 int main() {
     policy();
+    cache_replay();
+    threaded_policy();
     Runtime rt({.calibration_budget_bytes=65536, .backend=Parallel::serial});
     rt.initialize();
     typed<float>(rt);

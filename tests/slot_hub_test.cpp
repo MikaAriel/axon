@@ -130,6 +130,87 @@ void deadlines() {
     check(!closed && closed.error().reason == status::closed && closed.error().sent == delivery::not_sent);
 }
 
+void recover_queue() {
+    Connections endpoints(2);
+    SlotHub hub(std::move(endpoints.senders), 1, std::make_shared<Budget>(32768));
+    std::latch blocked(1), release(1);
+    auto slow = std::async(std::launch::async, [&] {
+        auto& reader = *endpoints.receivers[0];
+        auto a = reader.consume(ctx(), [&](context c, Bytes input) {
+            blocked.count_down();
+            release.wait();
+            return inspect(c, input);
+        });
+        auto c = reader.consume(ctx(), inspect);
+        check(a.value().reply == 1 && c.value().reply == 4 && c.value().loan.sequence == 2);
+    });
+    // Target 1 receives after target 0's admission has been attempted. This
+    // makes the ordering deterministic even with a heavily loaded scheduler.
+    auto post = [&](unsigned id, context c) {
+        auto pending = std::async(std::launch::async, [&, id, c] {
+            std::array<result<LoanReply>, 2> responses{};
+            hub.publish(c, frame(id), responses).value();
+            return responses;
+        });
+        check(endpoints.receivers[1]->consume(ctx(), inspect).value().reply == id);
+        return pending;
+    };
+    auto a = post(1, ctx());
+    blocked.wait();
+    auto b = post(2, context::for_timeout(100ms)).get();
+    std::stop_source stop;
+    auto cancelled = post(3, {ctx().deadline, stop.get_token()});
+    // Wait for a subsequent ACK on the fast endpoint so cancelling the
+    // queued delivery cannot interrupt that endpoint's previous ACK.
+    auto barrier = post(5, ctx()).get();
+    stop.request_stop();
+    auto d = cancelled.get();
+    auto c = post(4, ctx());
+    release.count_down();
+    check(a.get()[0].value().reply == 1);
+    check(!b[0] && b[0].error().reason == status::expired &&
+          b[0].error().sent == delivery::not_sent);
+    check(!d[0] && d[0].error().reason == status::cancelled &&
+          d[0].error().sent == delivery::not_sent);
+    check(!barrier[0] && barrier[0].error().reason == status::busy &&
+          barrier[1].value().reply == 5);
+    check(c.get()[0].value().reply == 4);
+    slow.get();
+}
+
+void recover_bytes() {
+    constexpr auto bytes = 1U << 20;
+    Connections endpoints(1, bytes);
+    SlotHub hub(std::move(endpoints.senders), 1, std::make_shared<Budget>(32768));
+    std::latch entered(1), release(1);
+    auto reader = std::async(std::launch::async, [&] {
+        return endpoints.receivers[0]->consume(ctx(), [&](context c, Bytes input) {
+            entered.count_down();
+            release.wait();
+            return inspect(c, input);
+        });
+    });
+    auto first = std::async(std::launch::async, [&] {
+        std::array<result<LoanReply>, 1> result{};
+        hub.publish(ctx(), frame(1), result).value();
+        return result.front();
+    });
+    entered.wait();
+    // Reuse the same 1 MiB payload. Failure to refund a timed-out queue
+    // entry's byte charge would hit the 64 MiB cap while the first ACK waits.
+    Frame payload(std::vector<std::byte>(bytes, std::byte{2}));
+    unsigned expired{};
+    for (unsigned i = 0; i < 72; ++i) {
+        std::array<result<LoanReply>, 1> replies{};
+        hub.publish(context::for_timeout(1ms), payload, replies).value();
+        if (!replies[0] && replies[0].error().reason == status::expired &&
+            replies[0].error().sent == delivery::not_sent) ++expired;
+    }
+    release.count_down();
+    check(reader.get().value().reply == 1 && first.get().value().reply == 1);
+    check(expired == 72);
+}
+
 void limits() {
     auto budget = std::make_shared<Budget>(1U << 20);
     {
@@ -148,8 +229,9 @@ void limits() {
 // Two immutable pooled payloads. At concurrency eight each logical producer
 // uses four callers. Timings cover publish through the final ACK, not setup,
 // worker scheduling before admission, or the reply checks.
-void concurrent(unsigned n, unsigned bytes, unsigned outstanding, unsigned calls, bool report) {
-    Connections links(n, bytes, outstanding);
+void concurrent(unsigned n, unsigned bytes, unsigned outstanding, unsigned mapping_slots,
+                unsigned calls, bool report) {
+    Connections links(n, bytes, mapping_slots);
     auto budget = std::make_shared<Budget>(8U << 20);
     memory::Pool pool({{bytes, 2, 2}}, budget);
     std::array<Frame, 2> inputs;
@@ -210,7 +292,7 @@ void concurrent(unsigned n, unsigned bytes, unsigned outstanding, unsigned calls
     if (report) {
         std::ranges::sort(samples, {}, &Sample::us);
         auto p = [&](unsigned q) { return samples[(calls * q + 99) / 100 - 1].us; };
-        std::cout << "2," << n << ',' << bytes << ',' << outstanding << ',' << calls << ','
+        std::cout << "2," << n << ',' << bytes << ',' << outstanding << ',' << mapping_slots << ',' << calls << ','
                   << total.replied << ',' << total.not_sent << ',' << total.uncertain << ','
                   << std::uint64_t(total.replied) * bytes << ',' << p(50) << ',' << p(95) << ',' << p(99)
                   << ',' << managed << ',' << links.shm->stats().reserved_bytes << '\n';
@@ -219,15 +301,22 @@ void concurrent(unsigned n, unsigned bytes, unsigned outstanding, unsigned calls
 }
 }
 int main(int argc, char** argv) {
-    if (argc == 2 && std::string_view(argv[1]) == "--bench") {
-        std::cout << "sources,subscribers,bytes,outstanding,calls,replied,not_sent,uncertain,"
+    if (argc >= 2 && std::string_view(argv[1]) == "--bench") {
+        const std::string_view mode = argc == 3 ? argv[2] : "1";
+        if (argc > 3 || (mode != "1" && mode != "8" && mode != "sweep")) return 2;
+        std::cout << "sources,subscribers,bytes,outstanding,mapping_slots,calls,replied,not_sent,uncertain,"
                      "acked_copy_bytes,p50_us,p95_us,p99_us,managed_bytes,shm_both_sides_bytes\n";
         for (auto n : {1, 2, 4}) for (auto bytes : {1024, 65536, 1048576})
-            for (auto outstanding : {1, 8}) concurrent(n, bytes, outstanding, 256, true);
+            for (auto outstanding : {1, 8}) {
+                if (mode != "8") concurrent(n, bytes, outstanding, 1, 256, true);
+                if (mode != "1") concurrent(n, bytes, outstanding, 8, 256, true);
+            }
         return 0;
     }
     limits();
     independent();
     deadlines();
-    concurrent(4, 1024, 8, 64, false);
+    recover_queue();
+    recover_bytes();
+    concurrent(4, 1024, 8, 1, 64, false);
 }
