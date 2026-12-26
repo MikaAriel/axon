@@ -1,0 +1,28 @@
+name: Feature request
+description: Suggest an AXON capability, portability improvement, or optimization
+title: "[Feature] "
+body:
+  - type: textarea
+    id: use_case
+    attributes:
+      label: Use case / 사용 목적
+      description: What problem should AXON solve? Describe the target workload and hardware.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed capability / 제안
+      description: Describe expected behavior and why an existing API or configuration does not suffice.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria / 검증 기준
+      description: For performance ideas, state the relevant shapes, precision, latency/throughput or memory metric, and a proposed correctness check.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives / 대안
+      description: Include other approaches or constraints if relevant.
