@@ -18,6 +18,7 @@
 
 <p align="center">
   <a href="#빠른-시작"><strong>빠른 시작</strong></a> ·
+  <a href="#라이브러리-구조"><strong>구조</strong></a> ·
   <a href="#애플리케이션에서-사용하기">API</a> ·
   <a href="#라즈베리-파이와-소형-linux-보드">소형&nbsp;보드</a> ·
   <a href="#실행-환경에-맞춰-자동-설정하기">자동&nbsp;설정</a> ·
@@ -51,6 +52,74 @@ ctest --test-dir build -R '^array$' --output-on-failure
 > [!TIP]
 > 메모리가 작은 보드에서는 `--parallel 1`로 빌드하세요. [소형 보드 설치](docs/embedded-runtime.ko.md)와 [CPU별 설정](docs/numeric-kernels.ko.md)에서 메모리 한도와 ARM 컴파일 옵션을 확인할 수 있습니다.
 
+## 라이브러리 구조
+
+AXON에서는 **어디서 계산할지**, **누가 작업을 실행할지**, **결과를 어디로 보낼지**를 따로 정합니다. 예를 들어 센서 신호를 같은 스레드에서 분석한다면 배열과 연산 계획만 있으면 됩니다. 제어 루프에서 계산을 분리할 때는 작업자를 붙이고, 다른 프로세스에 결과를 전달할 때는 통신 모듈을 붙입니다.
+
+```mermaid
+flowchart TB
+    app["애플리케이션"] -->|계산 준비| rt["Runtime · ArrayContext<br/>장치 탐색과 보정"]
+    app -->|작업 위임| worker["LocalPeer · SlotWorker<br/>작업자와 기한 지정"]
+    app -->|결과 전송| peer["Peer · Server<br/>연결과 경로 선택"]
+    rt --> plan["NumericPlan · ArrayPlan<br/>행렬곱과 FFT"]
+    worker --> work["작업자 콜백<br/>계산 후 완료 게시"]
+    peer --> transport["스레드 · UDS · SHM<br/>TCP 또는 RDMA"]
+    plan --> array["Array<br/>호스트 또는 장치 버퍼"]
+    work --> slot["요청과 완료 슬롯<br/>회수 후 재사용"]
+    transport --> frame["Frame · Bytes<br/>전송 중 원본 유지"]
+    classDef main fill:#111e38,stroke:#d9b275,color:#fff4dc
+    classDef compute fill:#113847,stroke:#57bfb5,color:#e6fffc
+    classDef tasks fill:#302451,stroke:#ab91e0,color:#f6f1ff
+    classDef net fill:#442e26,stroke:#cd976f,color:#fff0df
+    classDef memory fill:#142b4f,stroke:#749fdc,color:#edf5ff
+    class app main
+    class rt,plan compute
+    class worker,work tasks
+    class peer,transport net
+    class array,slot,frame memory
+```
+
+위에서 아래로 각 기능의 진입점, 실행 방식, 보관하는 데이터를 표시했습니다. 세 경로는 조합할 수 있습니다. 예를 들어 작업자 콜백이 준비된 계산을 실행하고 결과를 전송 프레임에 직접 쓰면, 계산 슬롯을 먼저 돌려주고 프레임만 응답이 올 때까지 유지할 수 있습니다.
+
+### 소스에서 따라가는 실행 과정
+
+| 단계 | 핵심 구현 | 이 단계에서 정하는 것 |
+|---|---|---|
+| 1. 환경 확인 | [하드웨어 탐색](src/hardware.cpp) · [런타임 초기화](src/runtime.cpp) · [공유 자원](src/resources.cpp) | 허용 CPU, 명령어, 캐시, cgroup 한도와 NUMA 배치를 읽습니다. 같은 `RuntimeResources`를 전달한 런타임끼리 CPU 사용 범위와 관리 메모리 예산을 조정합니다. |
+| 2. 저장 공간 준비 | [풀](src/pool.cpp) · [프레임](src/frame.cpp) · [배열](src/array.cpp) | 메시지 풀은 크기별로 블록을 확보합니다. 수치 배열은 형상·행 간격·장치 정보와 저장소를 함께 관리합니다. 호스트의 고정 메모리와 장치별 VRAM에는 별도 상한을 둘 수 있습니다. |
+| 3. 구현 선택 | [CPU 계획](src/numeric.cpp) · [공급자 비교](src/numeric_calibration.cpp) · [장치 비교](src/array_calibration.inc) | 연산, 정밀도, 배치, 예산에 맞는 후보를 고릅니다. 보정을 요청하면 별도 입력으로 정확도와 실행 비용을 확인합니다. 준비된 계획은 매번 입력값만 바꿔 호출할 수 있습니다. |
+| 4. 계산 연결 | [CPU 그래프](src/graph.cpp) · [배열 그래프](src/array_graph.cpp) · [CUDA 엔진](src/cuda_engine.cpp) | 노드 간 의존성을 정렬하고 중간 결과가 마지막으로 읽힌 뒤 버퍼를 재사용합니다. 실행 슬롯마다 별도 작업 공간을 둡니다. |
+| 5. 작업 제출과 회수 | [작업자](include/axon/task/numeric_worker.hpp) · [슬롯](include/axon/task/slot_worker.hpp) · [파이프라인](include/axon/task/pipeline.hpp) | 계산을 실행할 스레드, 수락할 요청 수와 기한을 정합니다. 제출 실패와 수락 후 응답 지연은 별도로 처리합니다. |
+| 6. 전달 | [송신](src/peer.cpp) · [수신](src/server.cpp) · [공유 슬롯](src/slot_hub.cpp) | 같은 프로세스의 스레드끼리는 프레임을 전달합니다. 같은 호스트의 프로세스 간에는 Unix 도메인 소켓(UDS)이나 공유 메모리(SHM), 원격에서는 TCP gRPC 또는 선택한 RDMA 경로를 사용합니다. |
+
+### 계산과 전송을 조합하는 방법
+
+| 원하는 동작 | 사용할 API | 실제 실행 위치와 수명 |
+|---|---|---|
+| CPU에서 한 번 계산 | [`math::matmul` 등](include/axon/math.hpp) | 호출한 스레드에서 직접 실행합니다. 별도 런타임 초기화 없이 사용할 수 있습니다. |
+| 같은 형상의 입력을 반복 처리 | [`NumericPlan`](include/axon/numeric.hpp) · [`ArrayPlan`](include/axon/array.hpp) | 전자는 CPU 포인터와 길이를, 후자는 장치와 저장소 정보까지 받습니다. `execute`에 실제 입력과 출력을 다시 전달합니다. |
+| 여러 계산을 이어 실행 | [`GraphPlan` · `ArrayGraphPlan`](include/axon/task/graph.hpp) | 전자는 이미 준비한 CPU 계획을 연결하고, 후자는 연산 명세와 예제 배열로 노드별 계획을 만듭니다. 배열 그래프는 각 노드 완료 후 다음 노드를 실행합니다. |
+| 호출자가 계산하고 결과만 보내기 | [`NumericPipeline::submit`](include/axon/task/pipeline.hpp) | 호출자가 전송 프레임에 직접 계산한 뒤 응답 대기 핸들을 받습니다. 핸들을 버려도 수락된 작업의 점유량은 완료까지 유지됩니다. |
+| 입력을 보내 별도 스레드에서 계산 | [`NumericWorker`](include/axon/task/numeric_worker.hpp) | 로컬 작업자가 입력 프레임을 읽고 계산합니다. 출력 뷰는 결과 콜백 안에서만 유효합니다. |
+| 제어 루프에서 작은 요청만 주고받기 | [`SlotWorker`](docs/rt-slots.ko.md) | 한 생산자와 한 작업자가 고정 슬롯을 공유합니다. 큰 배열은 호출자가 유지하고 인덱스만 넘깁니다. 취소한 요청도 `try_take()`로 완료를 회수해야 슬롯을 다시 쓸 수 있습니다. |
+| 여러 로컬 구독자에게 같은 데이터 전달 | [`SlotHub`](docs/local-pipeline.ko.md#여러-작업자에게-보내기) | 수락한 구독자마다 전용 공유 매핑에 한 번 복사합니다. `publish`가 끝나면 구독자별 응답과 거절 여부를 확인합니다. |
+
+### 메모리 소유권과 실패 처리
+
+- **외부 입력**은 `borrow`로 감쌉니다. C++에서 소유자를 함께 넘기거나 마지막 사용까지 원본을 유지합니다. `constant`는 현재 값의 불변 사본을 만듭니다. 일반 계획에 넘긴 예제 배열은 다음 호출의 입력값으로 저장되지 않습니다.
+- **같은 저장소의 슬라이스**는 세대와 접근 상태를 공유합니다. `try_read()` 대여가 살아 있으면 AXON의 쓰기가 거절됩니다. 원시 포인터나 `try_host_view()`로 직접 접근할 때는 호출자가 동기화합니다.
+- **메모리 한도**는 AXON이 관리하는 예약에 적용됩니다. 고정 RAM은 호스트 예산에 한 번 반영하고 고정 영역 한도도 검사합니다. 외부 배열, 작업자 스택, CUDA 드라이버와 수학 라이브러리의 내부 메모리 등은 별도로 산정합니다. [풀 크기와 소진 정책](#버퍼와-객체를-미리-확보하기)
+- **반복 경로**에서는 계획과 출력 버퍼를 미리 확보합니다. `Pool`에서 `initial == limit`이면 해당 크기의 블록을 전부 준비하고, 더 작은 초기값을 쓰면 한도 안에서 추가로 확보합니다. 단발 배열 연산과 새로운 계획 생성, 외부 라이브러리 호출에서는 할당이 발생할 수 있습니다.
+- **실시간 제어와 GPU 계산**을 함께 쓸 때는 일반 작업자가 CUDA 연산 완료를 확인한 뒤 결과를 게시합니다. `RuntimeOptions::realtime`은 Local 스레드와 필수 풀 구성을 요구합니다. 이 구성은 자체 CPU 연산을 사용하며, GPU 계산은 별도 런타임에 둡니다. [실행 정책](docs/execution.ko.md)
+
+| 관측한 상태 | 호출자가 할 일 |
+|---|---|
+| `Pool::try_acquire` 실패 | 요청 크기와 해당 등급의 잔여 블록을 확인합니다. 풀은 소진된 등급을 더 큰 등급이나 힙으로 대신하지 않습니다. |
+| `ArrayPlan::try_execute`가 `AXON_NUMERIC_BUSY` 반환 | 실행 슬롯이나 버퍼의 다른 사용자가 끝난 뒤 다시 제출할 수 있습니다. 호출에 성공하면 GPU 작업까지 완료하고 반환합니다. |
+| 그래프가 `AXON_BAD_LAYOUT` 반환 | 빈 입력, 무효화된 저장소, 형상과 간격을 점검합니다. 손상된 출력은 버리거나 전체를 다시 씁니다. |
+| 제출 전 `busy/not_sent` | 수락되지 않은 요청입니다. 남은 기한과 큐 상태를 확인한 뒤 재시도 여부를 정합니다. |
+| 제출 후 대기 기한 만료 | 작업이 계속될 수 있습니다. 원본을 유지하고 완료 여부를 확인합니다. 같은 요청을 즉시 재전송하면 중복 실행될 수 있습니다. |
+
 ## 연산과 전송량
 
 같은 행렬에 센서 벡터만 바꿔 가며 곱한다면 행렬은 한 번만 복사해 두면 됩니다. 다음은 [통합 배열 예제](docs/arrays.ko.md)의 반복 실행 부분입니다. `a`, `x`, `y`는 같은 배열 컨텍스트에서 준비한 행렬, 입력 벡터, 출력 버퍼입니다.
@@ -61,7 +130,29 @@ auto plan = arrays.prepare_gemv(weights, x, y);
 plan.execute(weights, x, y);  // x를 새로 채운 뒤 같은 계획과 y를 재사용
 ```
 
-CPU와 GPU에서 같은 호출을 사용합니다. CPU 입력은 기본적으로 CPU에서 처리합니다. GPU에서 계산하려면 [CUDA 모듈](docs/cuda-engine.ko.md)을 빌드하고 `runtime.arrays({.device = 0})`으로 장치를 지정하거나, 준비 단계에서 `ArrayContext::tune`으로 두 경로를 비교합니다.
+CPU와 GPU에서 같은 호출을 사용합니다. 자동 모드는 호스트 배열만 있으면 CPU를, CUDA 배열이 있으면 그 장치를 사용합니다. 한 배열 컨텍스트에는 CUDA 장치 하나만 연결됩니다. 호스트 입력을 GPU에서 처리하려면 [CUDA 모듈](docs/cuda-engine.ko.md)을 빌드하고 `runtime.arrays({.device = 0})`으로 장치를 지정하거나, 준비 단계에서 `ArrayContext::tune`으로 두 경로를 비교합니다.
+
+### 한 요청이 지나가는 경로
+
+다음은 [측정기](tests/array_bench.cpp)의 두 번째 작업입니다. 보정 행렬을 입력에 곱하고 주파수 성분을 구합니다. 행렬·벡터 곱(GEMV)과 실수 고속 푸리에 변환(RFFT)을 GPU에서 연달아 실행합니다.
+
+```mermaid
+flowchart LR
+    x["CPU 입력<br/>실수 1,024개"] -->|"4,096 B"| mul
+    subgraph device["GPU에 유지"]
+        a["고정 행렬 A"] --> mul["GEMV"]
+        mul -->|"중간 벡터"| fft["RFFT"]
+    end
+    fft -->|"4,104 B"| y["CPU 출력<br/>복소수 513개"]
+    classDef host fill:#142b4f,stroke:#749fdc,color:#edf5ff
+    classDef kernel fill:#113847,stroke:#57bfb5,color:#e6fffc
+    class x,y host
+    class a,mul,fft kernel
+    style device fill:#e8f1ff,stroke:#7091c0,color:#142b4f
+    linkStyle default stroke:#5681b0,stroke-width:2px
+```
+
+준비할 때 `constant`로 행렬을 올리고, 두 노드를 [`ArrayGraphPlan`](src/array_graph.cpp)으로 연결합니다. 호출자는 미리 확보한 입력을 채워 작업자에 제출합니다. 작업자에서 그래프가 끝난 후 완료를 회수하면 최종 출력 버퍼를 읽을 수 있습니다. 두 노드의 실행 순서와 중간 버퍼의 수명은 AXON이 관리합니다.
 
 | 1,024 × 1,024 FP32 행렬을 GPU에 고정한 경우 | CPU → GPU | GPU → CPU |
 |---|---:|---:|
@@ -69,7 +160,9 @@ CPU와 GPU에서 같은 호출을 사용합니다. CPU 입력은 기본적으로
 | 입력 벡터를 바꿔 행렬·벡터 곱을 한 번 실행 | 4,096 B | 4,096 B |
 | 행렬·벡터 곱에서 실수 FFT로 이어지는 그래프 한 번 | 4,096 B | 4,104 B |
 
-그래프에서는 4,096 B 중간 벡터를 장치에 두고 복소수 513개만 돌려받았습니다. 표는 AXON이 요청한 복사량입니다. 실제 PCIe 트래픽과 라이브러리 내부 이동은 별도 측정이 필요합니다.
+따라서 행렬이 이미 올라간 뒤에는 그래프 한 번에 **8,200 B**가 오갑니다. 중간 벡터를 CPU로 내렸다가 다시 올리면 추가될 8,192 B를 아낍니다. 표는 AXON이 요청한 복사량입니다. 실제 PCIe 트래픽과 라이브러리 내부 이동은 별도 측정이 필요합니다.
+
+입출력도 같은 GPU의 호환 배열이면 AXON의 명시적 복사를 생략할 수 있습니다. `copy_never`로 복사를 금지하면 상수 복제나 입력 보존용 장치 복사가 필요한 연산은 거절됩니다. [배열의 소유권과 복사 정책](docs/arrays.ko.md)
 
 <details>
 <summary><strong>V100에서 전송량과 지연을 함께 확인하는 방법</strong></summary>
@@ -83,8 +176,6 @@ cmake --build build-cuda --target axon_array_bench --parallel 3
 ```
 
 첫 번째 JSON의 `context`에 행렬 초기 전송이 포함됩니다. 두 번째 JSON에서 첫 번째의 누적 카운터를 빼면 그래프 한 번의 전송량을 얻습니다.
-
-2026년 12월 26일, 다른 작업과 공유한 Tesla V100에서 행렬·벡터 곱 1,000회의 총 전송량은 초기 행렬을 포함해 12,386,304 B였습니다. 동기 실행 중앙값은 CPU 0.170 ms, GPU 4.356 ms였습니다. 해당 입력에서는 CPU가 빨랐습니다. [GPU 혼합 부하 시험](docs/cuda-engine.ko.md)에서는 SM 분할을 사용해도 1 ms를 초과한 요청이 있었습니다.
 
 </details>
 
@@ -103,7 +194,7 @@ add_subdirectory(axon)
 target_link_libraries(my_service PRIVATE axon::axon)
 ```
 
-일부 기능만 사용하면 아래에서 해당 헤더와 타깃을 선택합니다.
+일부 기능만 사용하면 아래에서 해당 헤더와 타깃을 선택합니다. [CMake 구성](CMakeLists.txt)에서 `axon::axon`은 선택한 기능을 묶어 주는 인터페이스 타깃입니다. [실험용 공유 슬롯](cmake/Local.cmake)은 `AXON_WITH_SHM_SLOTS=ON`으로 빌드하고 소비자가 `axon::shm_slots`를 추가로 링크합니다.
 
 | 헤더 | CMake 타깃 | 제공 기능 |
 |---|---|---|
@@ -116,15 +207,18 @@ target_link_libraries(my_service PRIVATE axon::axon)
 | [`<axon/counters.hpp>`](include/axon/counters.hpp) | `axon::hardware` | Linux CPU 성능 카운터 6종과 실행 시간 측정 |
 | [`<axon/hardware.hpp>`](include/axon/hardware.hpp) | `axon::hardware` | 허용 CPU, 명령어, 캐시와 cgroup v2 상한 조회 |
 | [`<axon/runtime.hpp>`](include/axon/runtime.hpp) | `axon::runtime` | 실행 환경에 맞춘 수학 연산·메모리 풀·스레드 설정과 [벤치마크](include/axon/benchmark.hpp) |
-| [`<axon/runtime.h>`](include/axon/runtime.h) | `axon::runtime_c` | C ABI v1, v2 런타임 옵션·예산 통계·버퍼 대여 |
+| [`<axon/runtime.h>`](include/axon/runtime.h) · [`numeric.h`](include/axon/numeric.h) · [`array.h`](include/axon/array.h) | `axon::runtime_c` | C 런타임, 예산 통계와 버퍼 대여, 준비된 수치 계획과 배열 핸들 |
 | [`<axon/array.hpp>`](include/axon/array.hpp) | `axon::runtime` | CPU·GPU 배열, 상수 스냅숏과 출력 재사용 |
 | [`<axon/task/graph.hpp>`](include/axon/task/graph.hpp) | `axon::runtime` | 고정 연산 순서와 그래프의 중간 버퍼 재사용 |
 | [`<axon/task/slot_worker.hpp>`](include/axon/task/slot_worker.hpp) | `axon::runtime` | 고정 슬롯을 사용한 작업 제출과 완료 회수 |
-| `<axon/net/local.hpp>` | `axon::local` | gRPC 없이 프로세스 내부 작업자 사용 |
-| `<axon/net/slot_hub.hpp>` | `axon::shm_slots` | 신뢰하는 로컬 연결에 구독자별 전달과 ACK 처리 |
+| [`<axon/net/local.hpp>`](include/axon/net/local.hpp) | `axon::local` | gRPC 없이 프로세스 내부 작업자 사용 |
+| [`<axon/net/slot_hub.hpp>`](include/axon/net/slot_hub.hpp) | `axon::shm_slots` | 신뢰하는 로컬 연결에 구독자별 전달과 ACK 처리 |
 | [`<axon/net.hpp>`](include/axon/net.hpp) | `axon::net` | 경로 선택, YAML 설정, 서비스 탐색, `bulk::Peer`와 `bulk::Server` |
+| [`<axon/db.hpp>`](include/axon/db.hpp) | `axon::db` | 선택적 PostgreSQL 연결 풀과 트랜잭션 |
 
-`-DAXON_WITH_BULK=OFF`로 구성하면 `axon::axon`과 통합 헤더에서 네트워크가 빠집니다. 나머지 모듈은 gRPC 없이 사용할 수 있습니다. 기존 `axon::bulk` 타깃과 `<axon/bulk.hpp>`, `<axon/channel.hpp>`, `<axon/policy.hpp>`, `<axon/config.hpp>`, `<axon/discovery.hpp>` 경로도 유지합니다.
+기본값인 `AXON_WITH_BULK=ON`에서 `axon::runtime`은 Bulk와 YAML에 연결됩니다. OFF로 구성하면 메모리 모듈에 직접 연결되므로 gRPC 없이 실행할 수 있습니다. `AXON_WITH_LOCAL=ON`은 프로세스 내부 작업자를 추가합니다. [설치형 SDK](cmake/Board.cmake)는 AXON을 최상위 프로젝트로 빌드하고 Bulk와 PostgreSQL을 모두 끈 경우에 제공합니다. 선택한 oneTBB·BLAS 모듈은 따로 배포합니다.
+
+기존 `axon::bulk` 타깃과 `<axon/bulk.hpp>`, `<axon/channel.hpp>`, `<axon/policy.hpp>`, `<axon/config.hpp>`, `<axon/discovery.hpp>` 경로도 유지합니다.
 
 ## 라즈베리 파이와 소형 Linux 보드
 
@@ -144,7 +238,16 @@ cmake --build build-board --target axon_memory_bench --parallel 1
 
 ## 실행 환경에 맞춰 자동 설정하기
 
-기본 설정에서 빌드와 실행 모두 oneTBB를 자동으로 확인합니다. 병렬 비교는 독립 행렬을 한꺼번에 전달하는 `Runtime::fill_forward_batch`에 적용됩니다. 단건 호출과 통신 큐는 기존 순서를 유지합니다. [입력별 보정, 고정 풀, 배치 API와 C 브리지](benchmarks/dispatch.ko.md)에 실행 예제와 예산 범위를 정리했습니다.
+자동 설정은 장비가 지원하는 기능을 확인한 뒤, 입력 모양과 자원 한도 안에서 실행할 수 있는 후보를 비교합니다. 라이브러리를 링크하는 것만으로 보정이 시작되지는 않습니다.
+
+| 선택 대상 | 실제 동작 |
+|---|---|
+| [자체 CPU 커널](docs/numeric-kernels.ko.md) | 행렬곱은 여러 행에서 같은 입력을 재사용하고 SIMD 누산기를 병렬로 씁니다. x86은 AVX2와 FMA를 각각 확인하고 ARM은 NEON을 사용합니다. FFT의 비트 역순 계산은 변환 길이와 CPU에 따라 ARM RBIT, x86 BMI1·BMI2 또는 일반 경로를 선택합니다. |
+| [CPU 수학 라이브러리](benchmarks/providers.ko.md) | GEMV·GEMM은 AXON과 사용 가능한 OpenBLAS·oneMKL을, x86-64 FFT는 AXON과 oneMKL DFTI를 비교할 수 있습니다. 필수 풀 정책은 자체 구현을 사용합니다. `embedded`, `balanced`, `latency`, `throughput`에 따라 중앙값과 p95의 채택 기준이 달라집니다. |
+| [배치 병렬화](src/batch.cpp) | 기본 빌드는 oneTBB를 찾으면 별도 모듈을 만듭니다. `fill_forward_batch`는 입력별로 병렬 실행을 비교합니다. `run_numeric_batch`는 oneTBB 지정 또는 `throughput` 자동 모드에서 독립 작업을 나눌 수 있습니다. 다중 스레드 BLAS와 바깥쪽 병렬 분할은 중첩하지 않습니다. `numeric_only`는 oneTBB 초기화를 생략합니다. |
+| [CPU와 GPU](src/array_calibration.inc) | 일반 호스트 입출력에서 `tune()`을 요청하면 준비 비용을 `expected_calls`로 나누고 반복 시간에 더합니다. `latency`는 관측 최대, 그 외에는 중앙값을 씁니다. 선택 결과는 현재 배열 컨텍스트 안에서만 최대 64개 조건까지 재사용합니다. |
+
+CPU 보정 결과를 파일로 저장하는 [프로필 캐시](src/profile_cache.cpp)와 장치 비교 결과의 수명은 다릅니다. 실행 중 후보가 실패해도 이미 제출한 작업을 다른 장치에서 자동으로 다시 실행하지 않습니다. [배치 API와 설정 예제](benchmarks/dispatch.ko.md)
 
 [axon_profile](tools/profile.cpp)은 위의 경량 빌드에 포함됩니다. 첫 명령은 환경만 조회합니다. 다음 두 명령은 같은 조건에서 각각 최초 측정과 저장값 재사용을 확인합니다.
 
@@ -351,10 +454,11 @@ Ubuntu 24.04, g++ 13 환경에서 CMake, pkg-config, libgrpc++-dev, libprotobuf-
 AXON 저장소 루트에서 실행합니다.
 
 ```bash
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DAXON_WITH_RDMA=OFF
-cmake --build build -j4
-ctest --test-dir build --output-on-failure
-bash tests/run.sh build/integration bulk.example.yaml bench
+cmake -S . -B build-bulk -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON \
+  -DAXON_WITH_BULK=ON -DAXON_WITH_MDNS=OFF -DAXON_WITH_RDMA=OFF
+cmake --build build-bulk -j4
+ctest --test-dir build-bulk --output-on-failure
+bash tests/run.sh build-bulk/integration bulk.example.yaml bench
 ```
 
 일반 테스트는 임시 디렉터리의 전용 소켓과 루프백 임시 포트를 사용합니다. 마지막 명령은 전송 성능을 별도로 측정합니다.
@@ -453,7 +557,7 @@ if (peer.wait_ready({axon::clock::now() + std::chrono::seconds(5)})) {
 수신자가 특정 경로를 강제하면 송신자도 같은 필수 모드로 설정합니다. `auto`의 전환 크기는 송신자 설정입니다. 예제의 256KiB는 동작 시험을 위한 값입니다. YAML을 변경하거나 고정 주소의 수신 프로세스를 재기동하면 `Peer`를 새로 만듭니다. mDNS가 찾은 IP도 설정에 고정한 `rdma_ipv4`가 있으면 그 값과 일치해야 합니다.
 
 1. `send()` 성공은 로컬 큐 접수까지 의미합니다. 이후 실패 건수는 `failed_sends()`로 읽습니다. 처리 확인에는 `ask()`를 사용합니다. 반환된 future의 결과는 실제 전송 경로, 바이트 수, 수신자 응답을 담습니다.
-2. 송신 대기열은 Peer당 32건·64MiB로 제한합니다. 접수 거절 시 기존 프레임은 호출자에게 남습니다. `close()` 후에는 신규 접수를 차단하고 접수분을 처리합니다. 송신 중인 데이터, 이미 할당한 프레임과 gRPC 내부 버퍼는 대기열 예산과 별도입니다.
+2. 송신 대기열의 기본 한도는 Peer당 32건·64 MiB입니다. [`queue_slots`](src/net/constraints.hpp)로 건수 한도를 1~32 사이에서 정할 수 있습니다. 접수 거절 시 기존 프레임은 호출자에게 남습니다. `close()` 후에는 신규 접수를 차단하고 접수분을 처리합니다. 송신 중인 데이터, 이미 할당한 프레임과 gRPC 내부 버퍼는 대기열 예산과 별도입니다.
 3. SHM과 RDMA는 수신자가 `Reserve`에서 일회용 32바이트 토큰을 발급합니다. 수신 서버당 예약 및 실행 중인 요청을 합해 32건·64MiB를 허용합니다. 시간 만료, 세대 변경, 크기 불일치, 중복 등록을 차단합니다. 유효한 `Deliver`만 처리기를 호출합니다.
 4. 입력 준비부터 실행까지 기한을 확인합니다. 취소는 실행 전에 확인하며 진행 중인 gRPC에는 취소를 요청합니다. 이미 시작한 처리기나 보조 채널 I/O는 즉시 멈춘다고 보장하지 않습니다. 응답 유실 시 `uncertain`을 보존합니다. 자동 재전송이나 전송 경로 변경은 하지 않습니다. 영구 중복 제거 기능은 없습니다.
 
@@ -496,6 +600,11 @@ AXON_RDMA_SMOKE_IPV4=10.77.0.1 AXON_RDMA_SMOKE_PORT=48541 AXON_RDMA_GRPC_PORT=48
 
 ## v0.5 KVM 게스트 측정 결과 · 2026-12-24
 
+아래 기록은 현재 구현의 전송 시험과 빌드 옵션 및 실행 시점이 다릅니다.
+
+<details>
+<summary><strong>v0.5의 측정 환경과 전송 크기별 왕복 시간</strong></summary>
+
 같은 VM 안의 두 프로세스를 사용했습니다. g++ 13.3 Release, gRPC 1.51.1, protobuf 3.21.12, yaml-cpp 0.8, RDMA 모듈 활성 빌드입니다. 각 조합에서 5번 예열한 뒤 100회씩 세 프로세스 쌍으로 반복했습니다. 각 실행의 p50과 p99를 따로 계산한 뒤 각각의 중앙값을 표시합니다. [실행별 CSV](benchmark-kvm-20261224.csv)에 송신 프로세스의 프레임당 평균 CPU 시간도 포함했습니다.
 
 아래 값은 **p50 / p99 왕복 시간**이며 단위는 ms다.
@@ -512,6 +621,8 @@ AXON_RDMA_SMOKE_IPV4=10.77.0.1 AXON_RDMA_SMOKE_PORT=48541 AXON_RDMA_GRPC_PORT=48
 - 일반 배열 → SHM은 호출마다 memfd를 만들고 본문을 한 번 복사합니다. 준비된 SHM은 측정 전에 작성·봉인한 버퍼를 재사용합니다. 매번 새 데이터를 만들고 봉인하는 비용은 이 열에 포함되지 않습니다. 테스트는 직접 비교를 위해 UDS 본문 한도를 32MiB로 올렸습니다. 운영 서비스의 한도는 변경하지 않았습니다.
 - 이 VM의 측정 지점 중 SHM 두 방식의 p50·p99와 송신 CPU 시간이 모두 UDS보다 낮아지는 첫 크기는 256KiB였습니다. 예제의 임계값을 이 VM에서 검토할 출발점으로 쓸 수 있습니다. 실제 새 프레임 생성 비용, 동시성, VM 간 링크 및 RDMA는 배포 환경에서 따로 측정해야 합니다.
 - 릴리스에서 설정·SHM·RDMA 장치 부재 처리·프로토콜·통합 시험을 각각 3회 통과했습니다. RDMA 비활성 Debug에서 AddressSanitizer와 UndefinedBehaviorSanitizer로 같은 범위를 통과했습니다. 이 게스트에는 활성 RDMA 장치가 없어 실장치 시험을 건너뛰었습니다. 실서비스나 주문 경로에서는 실행하지 않았습니다.
+
+</details>
 
 ## 문서 안내
 
