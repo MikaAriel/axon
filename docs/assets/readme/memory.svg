@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 228 134" width="228" height="134" role="img" aria-label="MEMORY">
+  <defs>
+    <radialGradient id="sky" cx=".5" cy=".23" r=".86">
+      <stop stop-color="#204e80"/>
+      <stop offset=".59" stop-color="#0d1a35"/>
+      <stop offset="1" stop-color="#060b1b"/>
+    </radialGradient>
+    <linearGradient id="metal" gradientTransform="rotate(70 .5 .5)">
+      <stop stop-color="#fffff4"/>
+      <stop offset=".75" stop-color="#93c9ff"/>
+    </linearGradient>
+    <path id="star" d="M0-6Q0 0 5 0Q0 0 0 6Q0 0-5 0Q0 0 0-6" fill="#ffe6ba"/>
+  </defs>
+  <rect width="228" height="134" rx="8" fill="url(#sky)"/>
+  <g fill="none" stroke="#93c9ff" stroke-width=".8">
+    <rect x="6" y="6" width="216" height="122" rx="3" opacity=".44"/>
+    <path d="M6 75 37 35 58 52 28 64 6 27M166 12l36 26-30 19 50 10M37 35 56 6M202 38l20-17" opacity=".24"/>
+    <ellipse cx="114" cy="50" rx="66" ry="25" transform="rotate(-16 114 50)" opacity=".31"/>
+    <circle cx="114" cy="50" r="38" stroke-dasharray="1 4" opacity=".5"/>
+  </g>
+  <g fill="#93c9ff">
+    <circle cx="58" cy="52" r="1.5"/><circle cx="28" cy="64" r="1.5"/>
+    <circle cx="172" cy="57" r="1.3"/><circle cx="28" cy="18" r=".9"/>
+    <circle cx="45" cy="85" r="1"/><circle cx="184" cy="75" r="1.2"/>
+    <circle cx="160" cy="27" r=".9"/><circle cx="76" cy="23" r="1.2"/>
+  </g>
+  <use href="#star" x="37" y="35"/><use href="#star" x="202" y="38"/>
+  <g transform="translate(114 50)" fill="none" stroke="url(#metal)" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+    <path d="m-27-12 27-13 27 13L0 1zM-27 0 0 13 27 0M-27 12 0 25 27 12M-27-12v5l27 13 27-13v-5M-27 0v5l27 13 27-13V0" fill="#12274a"/><path d="M-13-18 13-6M-13-6l26-12"/>
+  </g>
+  <text x="114" y="113" text-anchor="middle" fill="#fff1d5" font-family="DejaVu Serif,Georgia,serif" font-size="19" letter-spacing="2">MEMORY</text>
+</svg>

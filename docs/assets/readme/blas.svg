@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="126" height="28" viewBox="0 0 126 28" role="img" aria-label="BLAS · FFT">
+  <rect x=".5" y=".5" width="125" height="27" rx="6" fill="#0c1629" stroke="#374662"/>
+  <g transform="translate(9 5) scale(.9)" fill="none" stroke="#90bcff" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M1 10h18M1 10C4 10 3 3 6 3s4 14 7 14 3-7 6-7"/>
+  </g>
+  <text x="34" y="18.5" fill="#edf2ff" font-family="DejaVu Sans,Arial,sans-serif" font-size="13" font-weight="bold">BLAS · FFT</text>
+</svg>

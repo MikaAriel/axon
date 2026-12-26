@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="120" height="28" viewBox="0 0 120 28" role="img" aria-label="ARM · x86">
+  <rect x=".5" y=".5" width="119" height="27" rx="6" fill="#0c1629" stroke="#374662"/>
+  <g transform="translate(9 5) scale(.9)" fill="none" stroke="#86deee" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="4" y="4" width="12" height="12" rx="2"/><path d="M8 8h4v4H8zM8 1v3m4-3v3M8 16v3m4-3v3M1 8h3m-3 4h3m12-4h3m-3 4h3"/>
+  </g>
+  <text x="34" y="18.5" fill="#edf2ff" font-family="DejaVu Sans,Arial,sans-serif" font-size="13" font-weight="bold">ARM · x86</text>
+</svg>

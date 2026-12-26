@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="94" height="28" viewBox="0 0 94 28" role="img" aria-label="C++23">
+  <rect x=".5" y=".5" width="93" height="27" rx="6" fill="#0c1629" stroke="#374662"/>
+  <g transform="translate(9 5) scale(.9)" fill="none" stroke="#b1acff" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+    <path d="m10 1 8 4.5v9L10 19l-8-4.5v-9zM2 5.5l8 4.6 8-4.6m-8 4.6V19"/>
+  </g>
+  <text x="34" y="18.5" fill="#edf2ff" font-family="DejaVu Sans,Arial,sans-serif" font-size="13" font-weight="bold">C++23</text>
+</svg>
