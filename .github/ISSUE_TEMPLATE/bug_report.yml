@@ -13,7 +13,7 @@ body:
     id: environment
     attributes:
       label: Environment / 실행 환경
-      description: AXON commit/tag, OS/kernel, architecture, CPU/GPU, compiler, CMake options and optional providers.
+      description: AXON commit/tag, OS/kernel (standard Linux or PREEMPT_RT), architecture, CPU/GPU, compiler, CMake options and optional providers. For real-time issues, include scheduler, priority and CPU affinity.
       placeholder: |
         AXON commit:
         OS / kernel:
@@ -21,6 +21,8 @@ body:
         Compiler:
         CMake options:
         Optional provider / driver:
+        Scheduler / priority / CPU affinity (if relevant):
+        Deadline / workload (if relevant):
     validations:
       required: true
   - type: textarea

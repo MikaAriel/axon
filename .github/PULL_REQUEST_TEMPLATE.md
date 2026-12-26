@@ -11,7 +11,7 @@ Describe the problem and the focused change.
 
 ## Performance impact / 성능 영향 (if applicable)
 
-Record the same hardware, build flags, workload, sizes/precision, and concurrency for before and after. Include sample count, correctness, median/tail latency, throughput and memory as relevant. State clearly if measurements are not available.
+Record the same hardware, build flags, workload, sizes/precision, and concurrency for before and after. Include sample count, correctness, median/tail latency, throughput and memory as relevant. For real-time changes, report kernel/scheduler, affinity, memory settings, deadline, and missed deadlines or worst observed latency where applicable. State clearly if measurements are not available.
 
 ## Checklist
 

@@ -6,7 +6,7 @@ body:
     id: use_case
     attributes:
       label: Use case / 사용 목적
-      description: What problem should AXON solve? Describe the target workload and hardware.
+      description: What problem should AXON solve? Describe the target workload, hardware, and any deadline or deterministic resource constraints.
     validations:
       required: true
   - type: textarea
@@ -20,7 +20,7 @@ body:
     id: acceptance
     attributes:
       label: Acceptance criteria / 검증 기준
-      description: For performance ideas, state the relevant shapes, precision, latency/throughput or memory metric, and a proposed correctness check.
+      description: For performance ideas, state the relevant shapes, precision, latency/throughput or memory metric, deadline misses if applicable, and a proposed correctness check.
   - type: textarea
     id: alternatives
     attributes:
