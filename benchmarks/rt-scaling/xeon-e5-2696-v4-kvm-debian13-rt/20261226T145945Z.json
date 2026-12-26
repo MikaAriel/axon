@@ -1,0 +1,2627 @@
+{
+  "schema": "axon.rt-scaling.v1",
+  "target": "xeon-e5-2696-v4-kvm-debian13-rt",
+  "started_utc": "2026-12-26T14:59:45.502030+00:00",
+  "protocol": {
+    "workload": "inline-gemv-f32-256x256-1khz",
+    "cpus": [
+      0,
+      1,
+      2,
+      3
+    ],
+    "counts": [
+      1,
+      2,
+      3,
+      4
+    ],
+    "rounds": 4,
+    "iterations": 10000,
+    "fifo": 50,
+    "guard_us": 0,
+    "period_ns": 1000000,
+    "lead_ms": 1000,
+    "external_load": "none_injected",
+    "thread_env": {
+      "OMP_NUM_THREADS": "1",
+      "OPENBLAS_NUM_THREADS": "1",
+      "MKL_NUM_THREADS": "1",
+      "MALLOC_ARENA_MAX": "2"
+    }
+  },
+  "hardware": {
+    "kernel": "6.12.122+deb13-rt-amd64",
+    "arch": "x86_64",
+    "model": "Intel(R) Xeon(R) CPU E5-2696 v4 @ 2.20GHz",
+    "board": null,
+    "os": "Debian GNU/Linux 13 (trixie)",
+    "hypervisor_flag": "1",
+    "topology": {
+      "0": {
+        "siblings": "0",
+        "governor": null
+      },
+      "1": {
+        "siblings": "1",
+        "governor": null
+      },
+      "2": {
+        "siblings": "2",
+        "governor": null
+      },
+      "3": {
+        "siblings": "3",
+        "governor": null
+      }
+    },
+    "isa": [
+      "avx2",
+      "fma",
+      "bmi1",
+      "bmi2"
+    ],
+    "memory_bytes": 4111757312,
+    "cache_bytes": {
+      "line_bytes": "64",
+      "l1d_bytes": "32768",
+      "l2_bytes": "4194304",
+      "l3_bytes": "16777216"
+    },
+    "allowed_cpus": [
+      0,
+      1,
+      2,
+      3
+    ],
+    "cpu_quota": null,
+    "sched_rt_runtime_us": 950000,
+    "sched_rt_period_us": 1000000,
+    "memlock_bytes": 268435456,
+    "rtprio": 50
+  },
+  "binaries": {
+    "build_id": "3869a1bda96cfc6bd6424b5e62d83d2aa97811a86ccf0f6491e5beff2618053a-Release",
+    "gemv_kernel": "gemv_avx2_fma",
+    "sha256": {
+      "axon_periodic_bench": "977e3c649a7203a105478aa1004fe34c8ced1753bb30cc673689ce2297772d4e",
+      "axon_rt_profile": "e9f4162cb95f2996905ab2ab6839296af21f42a5e6e4d9ef10465cf96a4b7f36",
+      "axon_profile": "4302f9e9695ce22ea99536defdd67013a5833e4233564563317843b02862b7dd",
+      "libaxon_math.so": "26556dbde43a46cf0bb623555549667d34430099875f37abd9f4eaaee188b412"
+    }
+  },
+  "host_placement": null,
+  "blocks": [
+    {
+      "cpus": [
+        0
+      ],
+      "origin_mono_ns": 33551237877249,
+      "workers": [
+        {
+          "dispatch": "inline",
+          "cpu": 0,
+          "worker_cpu": -1,
+          "rt_kernel": true,
+          "fifo_priority": 50,
+          "lock_current": true,
+          "period_ns": 1000000,
+          "guard_us": 0,
+          "iterations": 10000,
+          "skipped_releases": 0,
+          "expired_before_submission": 0,
+          "accepted_slots": 0,
+          "returned_slots": 0,
+          "expired_before_dispatch": 0,
+          "verified": 10000,
+          "completed_late": 0,
+          "on_time_verified": 10000,
+          "deadline_misses": 0,
+          "elapsed_ns": 9999048386,
+          "origin_mono_ns": 33551237877249,
+          "measured_end_mono_ns": 33561236925635,
+          "pinned_cpu": 0,
+          "process_cpu_us": 289379,
+          "voluntary_switches": 10000,
+          "involuntary_switches": 0,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "resume_delay_ns": {
+            "count": 10000,
+            "p50": 27574,
+            "p99": 43412,
+            "p999": 77489,
+            "max": 182462
+          },
+          "release_delay_ns": {
+            "count": 10000,
+            "p50": 27574,
+            "p99": 43412,
+            "p999": 77489,
+            "max": 182462
+          },
+          "queue_ns": null,
+          "service_ns": {
+            "count": 10000,
+            "p50": 12562,
+            "p99": 19259,
+            "p999": 26858,
+            "max": 37033
+          },
+          "scheduled_to_completion_ns": {
+            "count": 10000,
+            "p50": 41704,
+            "p99": 62166,
+            "p999": 97868,
+            "max": 198859
+          }
+        }
+      ]
+    },
+    {
+      "cpus": [
+        0,
+        1
+      ],
+      "origin_mono_ns": 33562242573779,
+      "workers": [
+        {
+          "dispatch": "inline",
+          "cpu": 0,
+          "worker_cpu": -1,
+          "rt_kernel": true,
+          "fifo_priority": 50,
+          "lock_current": true,
+          "period_ns": 1000000,
+          "guard_us": 0,
+          "iterations": 10000,
+          "skipped_releases": 0,
+          "expired_before_submission": 0,
+          "accepted_slots": 0,
+          "returned_slots": 0,
+          "expired_before_dispatch": 0,
+          "verified": 10000,
+          "completed_late": 0,
+          "on_time_verified": 10000,
+          "deadline_misses": 0,
+          "elapsed_ns": 9999046224,
+          "origin_mono_ns": 33562242573779,
+          "measured_end_mono_ns": 33572241620003,
+          "pinned_cpu": 0,
+          "process_cpu_us": 328196,
+          "voluntary_switches": 10001,
+          "involuntary_switches": 0,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "resume_delay_ns": {
+            "count": 10000,
+            "p50": 32868,
+            "p99": 45358,
+            "p999": 83900,
+            "max": 100528
+          },
+          "release_delay_ns": {
+            "count": 10000,
+            "p50": 32868,
+            "p99": 45358,
+            "p999": 83900,
+            "max": 100528
+          },
+          "queue_ns": null,
+          "service_ns": {
+            "count": 10000,
+            "p50": 15099,
+            "p99": 17433,
+            "p999": 23571,
+            "max": 39000
+          },
+          "scheduled_to_completion_ns": {
+            "count": 10000,
+            "p50": 48708,
+            "p99": 64201,
+            "p999": 101853,
+            "max": 126944
+          }
+        },
+        {
+          "dispatch": "inline",
+          "cpu": 1,
+          "worker_cpu": -1,
+          "rt_kernel": true,
+          "fifo_priority": 50,
+          "lock_current": true,
+          "period_ns": 1000000,
+          "guard_us": 0,
+          "iterations": 10000,
+          "skipped_releases": 0,
+          "expired_before_submission": 0,
+          "accepted_slots": 0,
+          "returned_slots": 0,
+          "expired_before_dispatch": 0,
+          "verified": 10000,
+          "completed_late": 0,
+          "on_time_verified": 10000,
+          "deadline_misses": 0,
+          "elapsed_ns": 9999051442,
+          "origin_mono_ns": 33562242573779,
+          "measured_end_mono_ns": 33572241625221,
+          "pinned_cpu": 1,
+          "process_cpu_us": 320166,
+          "voluntary_switches": 10001,
+          "involuntary_switches": 0,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "resume_delay_ns": {
+            "count": 10000,
+            "p50": 32497,
+            "p99": 44282,
+            "p999": 79391,
+            "max": 103093
+          },
+          "release_delay_ns": {
+            "count": 10000,
+            "p50": 32497,
+            "p99": 44282,
+            "p999": 79391,
+            "max": 103093
+          },
+          "queue_ns": null,
+          "service_ns": {
+            "count": 10000,
+            "p50": 14770,
+            "p99": 17965,
+            "p999": 25587,
+            "max": 57890
+          },
+          "scheduled_to_completion_ns": {
+            "count": 10000,
+            "p50": 47874,
+            "p99": 62265,
+            "p999": 100595,
+            "max": 119593
+          }
+        }
+      ]
+    },
+    {
+      "cpus": [
+        0,
+        1,
+        2
+      ],
+      "origin_mono_ns": 33573252265002,
+      "workers": [
+        {
+          "dispatch": "inline",
+          "cpu": 0,
+          "worker_cpu": -1,
+          "rt_kernel": true,
+          "fifo_priority": 50,
+          "lock_current": true,
+          "period_ns": 1000000,
+          "guard_us": 0,
+          "iterations": 10000,
+          "skipped_releases": 0,
+          "expired_before_submission": 0,
+          "accepted_slots": 0,
+          "returned_slots": 0,
+          "expired_before_dispatch": 0,
+          "verified": 10000,
+          "completed_late": 0,
+          "on_time_verified": 10000,
+          "deadline_misses": 0,
+          "elapsed_ns": 9999076656,
+          "origin_mono_ns": 33573252265002,
+          "measured_end_mono_ns": 33583251341658,
+          "pinned_cpu": 0,
+          "process_cpu_us": 301734,
+          "voluntary_switches": 10000,
+          "involuntary_switches": 0,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "resume_delay_ns": {
+            "count": 10000,
+            "p50": 39917,
+            "p99": 82774,
+            "p999": 100963,
+            "max": 130775
+          },
+          "release_delay_ns": {
+            "count": 10000,
+            "p50": 39917,
+            "p99": 82774,
+            "p999": 100963,
+            "max": 130775
+          },
+          "queue_ns": null,
+          "service_ns": {
+            "count": 10000,
+            "p50": 14366,
+            "p99": 23000,
+            "p999": 23711,
+            "max": 46174
+          },
+          "scheduled_to_completion_ns": {
+            "count": 10000,
+            "p50": 57476,
+            "p99": 101415,
+            "p999": 122540,
+            "max": 146597
+          }
+        },
+        {
+          "dispatch": "inline",
+          "cpu": 1,
+          "worker_cpu": -1,
+          "rt_kernel": true,
+          "fifo_priority": 50,
+          "lock_current": true,
+          "period_ns": 1000000,
+          "guard_us": 0,
+          "iterations": 10000,
+          "skipped_releases": 0,
+          "expired_before_submission": 0,
+          "accepted_slots": 0,
+          "returned_slots": 0,
+          "expired_before_dispatch": 0,
+          "verified": 10000,
+          "completed_late": 0,
+          "on_time_verified": 10000,
+          "deadline_misses": 0,
+          "elapsed_ns": 9999044742,
+          "origin_mono_ns": 33573252265002,
+          "measured_end_mono_ns": 33583251309744,
+          "pinned_cpu": 1,
+          "process_cpu_us": 313918,
+          "voluntary_switches": 10000,
+          "involuntary_switches": 0,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "resume_delay_ns": {
+            "count": 10000,
+            "p50": 37038,
+            "p99": 85925,
+            "p999": 101651,
+            "max": 136034
+          },
+          "release_delay_ns": {
+            "count": 10000,
+            "p50": 37038,
+            "p99": 85925,
+            "p999": 101651,
+            "max": 136034
+          },
+          "queue_ns": null,
+          "service_ns": {
+            "count": 10000,
+            "p50": 14700,
+            "p99": 24196,
+            "p999": 25269,
+            "max": 41026
+          },
+          "scheduled_to_completion_ns": {
+            "count": 10000,
+            "p50": 55926,
+            "p99": 109459,
+            "p999": 118932,
+            "max": 152022
+          }
+        },
+        {
+          "dispatch": "inline",
+          "cpu": 2,
+          "worker_cpu": -1,
+          "rt_kernel": true,
+          "fifo_priority": 50,
+          "lock_current": true,
+          "period_ns": 1000000,
+          "guard_us": 0,
+          "iterations": 10000,
+          "skipped_releases": 0,
+          "expired_before_submission": 0,
+          "accepted_slots": 0,
+          "returned_slots": 0,
+          "expired_before_dispatch": 0,
+          "verified": 10000,
+          "completed_late": 0,
+          "on_time_verified": 10000,
+          "deadline_misses": 0,
+          "elapsed_ns": 9999044738,
+          "origin_mono_ns": 33573252265002,
+          "measured_end_mono_ns": 33583251309740,
+          "pinned_cpu": 2,
+          "process_cpu_us": 321477,
+          "voluntary_switches": 10000,
+          "involuntary_switches": 0,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "resume_delay_ns": {
+            "count": 10000,
+            "p50": 58305,
+            "p99": 85795,
+            "p999": 97493,
+            "max": 106787
+          },
+          "release_delay_ns": {
+            "count": 10000,
+            "p50": 58305,
+            "p99": 85795,
+            "p999": 97493,
+            "max": 106787
+          },
+          "queue_ns": null,
+          "service_ns": {
+            "count": 10000,
+            "p50": 15224,
+            "p99": 24171,
+            "p999": 24557,
+            "max": 39577
+          },
+          "scheduled_to_completion_ns": {
+            "count": 10000,
+            "p50": 74145,
+            "p99": 109129,
+            "p999": 118707,
+            "max": 134866
+          }
+        }
+      ]
+    },
+    {
+      "cpus": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "origin_mono_ns": 33584261483556,
+      "workers": [
+        {
+          "dispatch": "inline",
+          "cpu": 0,
+          "worker_cpu": -1,
+          "rt_kernel": true,
+          "fifo_priority": 50,
+          "lock_current": true,
+          "period_ns": 1000000,
+          "guard_us": 0,
+          "iterations": 10000,
+          "skipped_releases": 0,
+          "expired_before_submission": 0,
+          "accepted_slots": 0,
+          "returned_slots": 0,
+          "expired_before_dispatch": 0,
+          "verified": 10000,
+          "completed_late": 0,
+          "on_time_verified": 10000,
+          "deadline_misses": 0,
+          "elapsed_ns": 9999023367,
+          "origin_mono_ns": 33584261483556,
+          "measured_end_mono_ns": 33594260506923,
+          "pinned_cpu": 0,
+          "process_cpu_us": 360015,
+          "voluntary_switches": 10000,
+          "involuntary_switches": 0,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "resume_delay_ns": {
+            "count": 10000,
+            "p50": 68099,
+            "p99": 93974,
+            "p999": 117950,
+            "max": 152840
+          },
+          "release_delay_ns": {
+            "count": 10000,
+            "p50": 68099,
+            "p99": 93974,
+            "p999": 117950,
+            "max": 152840
+          },
+          "queue_ns": null,
+          "service_ns": {
+            "count": 10000,
+            "p50": 14470,
+            "p99": 32450,
+            "p999": 45842,
+            "max": 85966
+          },
+          "scheduled_to_completion_ns": {
+            "count": 10000,
+            "p50": 83215,
+            "p99": 115277,
+            "p999": 137832,
+            "max": 174794
+          }
+        },
+        {
+          "dispatch": "inline",
+          "cpu": 1,
+          "worker_cpu": -1,
+          "rt_kernel": true,
+          "fifo_priority": 50,
+          "lock_current": true,
+          "period_ns": 1000000,
+          "guard_us": 0,
+          "iterations": 10000,
+          "skipped_releases": 0,
+          "expired_before_submission": 0,
+          "accepted_slots": 0,
+          "returned_slots": 0,
+          "expired_before_dispatch": 0,
+          "verified": 10000,
+          "completed_late": 0,
+          "on_time_verified": 10000,
+          "deadline_misses": 0,
+          "elapsed_ns": 9999100591,
+          "origin_mono_ns": 33584261483556,
+          "measured_end_mono_ns": 33594260584147,
+          "pinned_cpu": 1,
+          "process_cpu_us": 369137,
+          "voluntary_switches": 10000,
+          "involuntary_switches": 0,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "resume_delay_ns": {
+            "count": 10000,
+            "p50": 67205,
+            "p99": 91572,
+            "p999": 112510,
+            "max": 132246
+          },
+          "release_delay_ns": {
+            "count": 10000,
+            "p50": 67205,
+            "p99": 91572,
+            "p999": 112510,
+            "max": 132246
+          },
+          "queue_ns": null,
+          "service_ns": {
+            "count": 10000,
+            "p50": 14926,
+            "p99": 32671,
+            "p999": 41447,
+            "max": 62117
+          },
+          "scheduled_to_completion_ns": {
+            "count": 10000,
+            "p50": 82878,
+            "p99": 113397,
+            "p999": 132463,
+            "max": 156700
+          }
+        },
+        {
+          "dispatch": "inline",
+          "cpu": 2,
+          "worker_cpu": -1,
+          "rt_kernel": true,
+          "fifo_priority": 50,
+          "lock_current": true,
+          "period_ns": 1000000,
+          "guard_us": 0,
+          "iterations": 10000,
+          "skipped_releases": 0,
+          "expired_before_submission": 0,
+          "accepted_slots": 0,
+          "returned_slots": 0,
+          "expired_before_dispatch": 0,
+          "verified": 10000,
+          "completed_late": 0,
+          "on_time_verified": 10000,
+          "deadline_misses": 0,
+          "elapsed_ns": 9999046530,
+          "origin_mono_ns": 33584261483556,
+          "measured_end_mono_ns": 33594260530086,
+          "pinned_cpu": 2,
+          "process_cpu_us": 363952,
+          "voluntary_switches": 10000,
+          "involuntary_switches": 0,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "resume_delay_ns": {
+            "count": 10000,
+            "p50": 68153,
+            "p99": 91769,
+            "p999": 119149,
+            "max": 130157
+          },
+          "release_delay_ns": {
+            "count": 10000,
+            "p50": 68153,
+            "p99": 91769,
+            "p999": 119149,
+            "max": 130157
+          },
+          "queue_ns": null,
+          "service_ns": {
+            "count": 10000,
+            "p50": 14709,
+            "p99": 32854,
+            "p999": 41442,
+            "max": 99111
+          },
+          "scheduled_to_completion_ns": {
+            "count": 10000,
+            "p50": 83632,
+            "p99": 113754,
+            "p999": 137039,
+            "max": 179465
+          }
+        },
+        {
+          "dispatch": "inline",
+          "cpu": 3,
+          "worker_cpu": -1,
+          "rt_kernel": true,
+          "fifo_priority": 50,
+          "lock_current": true,
+          "period_ns": 1000000,
+          "guard_us": 0,
+          "iterations": 10000,
+          "skipped_releases": 0,
+          "expired_before_submission": 0,
+          "accepted_slots": 0,
+          "returned_slots": 0,
+          "expired_before_dispatch": 0,
+          "verified": 10000,
+          "completed_late": 0,
+          "on_time_verified": 10000,
+          "deadline_misses": 0,
+          "elapsed_ns": 9999102085,
+          "origin_mono_ns": 33584261483556,
+          "measured_end_mono_ns": 33594260585641,
+          "pinned_cpu": 3,
+          "process_cpu_us": 362885,
+          "voluntary_switches": 10000,
+          "involuntary_switches": 0,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "resume_delay_ns": {
+            "count": 10000,
+            "p50": 68721,
+            "p99": 93097,
+            "p999": 117680,
+            "max": 132580
+          },
+          "release_delay_ns": {
+            "count": 10000,
+            "p50": 68721,
+            "p99": 93097,
+            "p999": 117680,
+            "max": 132580
+          },
+          "queue_ns": null,
+          "service_ns": {
+            "count": 10000,
+            "p50": 14819,
+            "p99": 27487,
+            "p999": 49102,
+            "max": 91463
+          },
+          "scheduled_to_completion_ns": {
+            "count": 10000,
+            "p50": 84062,
+            "p99": 111906,
+            "p999": 134959,
+            "max": 168496
+          }
+        }
+      ]
+    },
+    {
+      "cpus": [
+        1,
+        2,
+        3,
+        0
+      ],
+      "origin_mono_ns": 33595272072402,
+      "workers": [
+        {
+          "dispatch": "inline",
+          "cpu": 1,
+          "worker_cpu": -1,
+          "rt_kernel": true,
+          "fifo_priority": 50,
+          "lock_current": true,
+          "period_ns": 1000000,
+          "guard_us": 0,
+          "iterations": 10000,
+          "skipped_releases": 0,
+          "expired_before_submission": 0,
+          "accepted_slots": 0,
+          "returned_slots": 0,
+          "expired_before_dispatch": 0,
+          "verified": 10000,
+          "completed_late": 0,
+          "on_time_verified": 10000,
+          "deadline_misses": 0,
+          "elapsed_ns": 9999039352,
+          "origin_mono_ns": 33595272072402,
+          "measured_end_mono_ns": 33605271111754,
+          "pinned_cpu": 1,
+          "process_cpu_us": 287929,
+          "voluntary_switches": 10000,
+          "involuntary_switches": 0,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "resume_delay_ns": {
+            "count": 10000,
+            "p50": 22515,
+            "p99": 63587,
+            "p999": 80136,
+            "max": 106076
+          },
+          "release_delay_ns": {
+            "count": 10000,
+            "p50": 22515,
+            "p99": 63587,
+            "p999": 80136,
+            "max": 106076
+          },
+          "queue_ns": null,
+          "service_ns": {
+            "count": 10000,
+            "p50": 12812,
+            "p99": 23421,
+            "p999": 26153,
+            "max": 63456
+          },
+          "scheduled_to_completion_ns": {
+            "count": 10000,
+            "p50": 38227,
+            "p99": 80530,
+            "p999": 99730,
+            "max": 121479
+          }
+        },
+        {
+          "dispatch": "inline",
+          "cpu": 2,
+          "worker_cpu": -1,
+          "rt_kernel": true,
+          "fifo_priority": 50,
+          "lock_current": true,
+          "period_ns": 1000000,
+          "guard_us": 0,
+          "iterations": 10000,
+          "skipped_releases": 0,
+          "expired_before_submission": 0,
+          "accepted_slots": 0,
+          "returned_slots": 0,
+          "expired_before_dispatch": 0,
+          "verified": 10000,
+          "completed_late": 0,
+          "on_time_verified": 10000,
+          "deadline_misses": 0,
+          "elapsed_ns": 9999042804,
+          "origin_mono_ns": 33595272072402,
+          "measured_end_mono_ns": 33605271115206,
+          "pinned_cpu": 2,
+          "process_cpu_us": 285169,
+          "voluntary_switches": 10000,
+          "involuntary_switches": 0,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "resume_delay_ns": {
+            "count": 10000,
+            "p50": 21719,
+            "p99": 48932,
+            "p999": 76738,
+            "max": 366505
+          },
+          "release_delay_ns": {
+            "count": 10000,
+            "p50": 21719,
+            "p99": 48932,
+            "p999": 76738,
+            "max": 366505
+          },
+          "queue_ns": null,
+          "service_ns": {
+            "count": 10000,
+            "p50": 12682,
+            "p99": 23527,
+            "p999": 26526,
+            "max": 67901
+          },
+          "scheduled_to_completion_ns": {
+            "count": 10000,
+            "p50": 37306,
+            "p99": 68546,
+            "p999": 97052,
+            "max": 379530
+          }
+        },
+        {
+          "dispatch": "inline",
+          "cpu": 3,
+          "worker_cpu": -1,
+          "rt_kernel": true,
+          "fifo_priority": 50,
+          "lock_current": true,
+          "period_ns": 1000000,
+          "guard_us": 0,
+          "iterations": 10000,
+          "skipped_releases": 0,
+          "expired_before_submission": 0,
+          "accepted_slots": 0,
+          "returned_slots": 0,
+          "expired_before_dispatch": 0,
+          "verified": 10000,
+          "completed_late": 0,
+          "on_time_verified": 10000,
+          "deadline_misses": 0,
+          "elapsed_ns": 9999044230,
+          "origin_mono_ns": 33595272072402,
+          "measured_end_mono_ns": 33605271116632,
+          "pinned_cpu": 3,
+          "process_cpu_us": 286147,
+          "voluntary_switches": 10000,
+          "involuntary_switches": 0,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "resume_delay_ns": {
+            "count": 10000,
+            "p50": 22080,
+            "p99": 59144,
+            "p999": 76157,
+            "max": 835518
+          },
+          "release_delay_ns": {
+            "count": 10000,
+            "p50": 22080,
+            "p99": 59144,
+            "p999": 76157,
+            "max": 835518
+          },
+          "queue_ns": null,
+          "service_ns": {
+            "count": 10000,
+            "p50": 12595,
+            "p99": 22881,
+            "p999": 29308,
+            "max": 41272
+          },
+          "scheduled_to_completion_ns": {
+            "count": 10000,
+            "p50": 37250,
+            "p99": 75779,
+            "p999": 96103,
+            "max": 849833
+          }
+        },
+        {
+          "dispatch": "inline",
+          "cpu": 0,
+          "worker_cpu": -1,
+          "rt_kernel": true,
+          "fifo_priority": 50,
+          "lock_current": true,
+          "period_ns": 1000000,
+          "guard_us": 0,
+          "iterations": 10000,
+          "skipped_releases": 0,
+          "expired_before_submission": 0,
+          "accepted_slots": 0,
+          "returned_slots": 0,
+          "expired_before_dispatch": 0,
+          "verified": 10000,
+          "completed_late": 0,
+          "on_time_verified": 10000,
+          "deadline_misses": 0,
+          "elapsed_ns": 9999048175,
+          "origin_mono_ns": 33595272072402,
+          "measured_end_mono_ns": 33605271120577,
+          "pinned_cpu": 0,
+          "process_cpu_us": 283740,
+          "voluntary_switches": 10000,
+          "involuntary_switches": 0,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "resume_delay_ns": {
+            "count": 10000,
+            "p50": 20828,
+            "p99": 48159,
+            "p999": 75286,
+            "max": 88506
+          },
+          "release_delay_ns": {
+            "count": 10000,
+            "p50": 20828,
+            "p99": 48159,
+            "p999": 75286,
+            "max": 88506
+          },
+          "queue_ns": null,
+          "service_ns": {
+            "count": 10000,
+            "p50": 12699,
+            "p99": 23660,
+            "p999": 24804,
+            "max": 51122
+          },
+          "scheduled_to_completion_ns": {
+            "count": 10000,
+            "p50": 37523,
+            "p99": 69149,
+            "p999": 96279,
+            "max": 110514
+          }
+        }
+      ]
+    },
+    {
+      "cpus": [
+        1,
+        2,
+        3
+      ],
+      "origin_mono_ns": 33606282439839,
+      "workers": [
+        {
+          "dispatch": "inline",
+          "cpu": 1,
+          "worker_cpu": -1,
+          "rt_kernel": true,
+          "fifo_priority": 50,
+          "lock_current": true,
+          "period_ns": 1000000,
+          "guard_us": 0,
+          "iterations": 10000,
+          "skipped_releases": 0,
+          "expired_before_submission": 0,
+          "accepted_slots": 0,
+          "returned_slots": 0,
+          "expired_before_dispatch": 0,
+          "verified": 10000,
+          "completed_late": 0,
+          "on_time_verified": 10000,
+          "deadline_misses": 0,
+          "elapsed_ns": 9999056198,
+          "origin_mono_ns": 33606282439839,
+          "measured_end_mono_ns": 33616281496037,
+          "pinned_cpu": 1,
+          "process_cpu_us": 366431,
+          "voluntary_switches": 10000,
+          "involuntary_switches": 0,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "resume_delay_ns": {
+            "count": 10000,
+            "p50": 38743,
+            "p99": 92642,
+            "p999": 107699,
+            "max": 251290
+          },
+          "release_delay_ns": {
+            "count": 10000,
+            "p50": 38743,
+            "p99": 92642,
+            "p999": 107699,
+            "max": 251290
+          },
+          "queue_ns": null,
+          "service_ns": {
+            "count": 10000,
+            "p50": 15180,
+            "p99": 34429,
+            "p999": 59159,
+            "max": 94825
+          },
+          "scheduled_to_completion_ns": {
+            "count": 10000,
+            "p50": 55630,
+            "p99": 112845,
+            "p999": 136439,
+            "max": 293903
+          }
+        },
+        {
+          "dispatch": "inline",
+          "cpu": 2,
+          "worker_cpu": -1,
+          "rt_kernel": true,
+          "fifo_priority": 50,
+          "lock_current": true,
+          "period_ns": 1000000,
+          "guard_us": 0,
+          "iterations": 10000,
+          "skipped_releases": 0,
+          "expired_before_submission": 0,
+          "accepted_slots": 0,
+          "returned_slots": 0,
+          "expired_before_dispatch": 0,
+          "verified": 10000,
+          "completed_late": 0,
+          "on_time_verified": 10000,
+          "deadline_misses": 0,
+          "elapsed_ns": 9999095349,
+          "origin_mono_ns": 33606282439839,
+          "measured_end_mono_ns": 33616281535188,
+          "pinned_cpu": 2,
+          "process_cpu_us": 362919,
+          "voluntary_switches": 10000,
+          "involuntary_switches": 0,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "resume_delay_ns": {
+            "count": 10000,
+            "p50": 33693,
+            "p99": 94543,
+            "p999": 119005,
+            "max": 253971
+          },
+          "release_delay_ns": {
+            "count": 10000,
+            "p50": 33693,
+            "p99": 94543,
+            "p999": 119005,
+            "max": 253971
+          },
+          "queue_ns": null,
+          "service_ns": {
+            "count": 10000,
+            "p50": 14660,
+            "p99": 34677,
+            "p999": 48392,
+            "max": 69424
+          },
+          "scheduled_to_completion_ns": {
+            "count": 10000,
+            "p50": 49592,
+            "p99": 116173,
+            "p999": 139989,
+            "max": 286023
+          }
+        },
+        {
+          "dispatch": "inline",
+          "cpu": 3,
+          "worker_cpu": -1,
+          "rt_kernel": true,
+          "fifo_priority": 50,
+          "lock_current": true,
+          "period_ns": 1000000,
+          "guard_us": 0,
+          "iterations": 10000,
+          "skipped_releases": 0,
+          "expired_before_submission": 0,
+          "accepted_slots": 0,
+          "returned_slots": 0,
+          "expired_before_dispatch": 0,
+          "verified": 10000,
+          "completed_late": 0,
+          "on_time_verified": 10000,
+          "deadline_misses": 0,
+          "elapsed_ns": 9999092760,
+          "origin_mono_ns": 33606282439839,
+          "measured_end_mono_ns": 33616281532599,
+          "pinned_cpu": 3,
+          "process_cpu_us": 368498,
+          "voluntary_switches": 10000,
+          "involuntary_switches": 0,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "resume_delay_ns": {
+            "count": 10000,
+            "p50": 37823,
+            "p99": 94067,
+            "p999": 115909,
+            "max": 242370
+          },
+          "release_delay_ns": {
+            "count": 10000,
+            "p50": 37823,
+            "p99": 94067,
+            "p999": 115909,
+            "max": 242370
+          },
+          "queue_ns": null,
+          "service_ns": {
+            "count": 10000,
+            "p50": 14810,
+            "p99": 35030,
+            "p999": 53465,
+            "max": 90069
+          },
+          "scheduled_to_completion_ns": {
+            "count": 10000,
+            "p50": 55926,
+            "p99": 117799,
+            "p999": 138386,
+            "max": 305915
+          }
+        }
+      ]
+    },
+    {
+      "cpus": [
+        1,
+        2
+      ],
+      "origin_mono_ns": 33617299101854,
+      "workers": [
+        {
+          "dispatch": "inline",
+          "cpu": 1,
+          "worker_cpu": -1,
+          "rt_kernel": true,
+          "fifo_priority": 50,
+          "lock_current": true,
+          "period_ns": 1000000,
+          "guard_us": 0,
+          "iterations": 10000,
+          "skipped_releases": 0,
+          "expired_before_submission": 0,
+          "accepted_slots": 0,
+          "returned_slots": 0,
+          "expired_before_dispatch": 0,
+          "verified": 10000,
+          "completed_late": 0,
+          "on_time_verified": 10000,
+          "deadline_misses": 0,
+          "elapsed_ns": 9999022777,
+          "origin_mono_ns": 33617299101854,
+          "measured_end_mono_ns": 33627298124631,
+          "pinned_cpu": 1,
+          "process_cpu_us": 260499,
+          "voluntary_switches": 10001,
+          "involuntary_switches": 0,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "resume_delay_ns": {
+            "count": 10000,
+            "p50": 16553,
+            "p99": 61131,
+            "p999": 74921,
+            "max": 109220
+          },
+          "release_delay_ns": {
+            "count": 10000,
+            "p50": 16553,
+            "p99": 61131,
+            "p999": 74921,
+            "max": 109220
+          },
+          "queue_ns": null,
+          "service_ns": {
+            "count": 10000,
+            "p50": 12097,
+            "p99": 19081,
+            "p999": 24967,
+            "max": 70789
+          },
+          "scheduled_to_completion_ns": {
+            "count": 10000,
+            "p50": 29033,
+            "p99": 77357,
+            "p999": 95776,
+            "max": 132458
+          }
+        },
+        {
+          "dispatch": "inline",
+          "cpu": 2,
+          "worker_cpu": -1,
+          "rt_kernel": true,
+          "fifo_priority": 50,
+          "lock_current": true,
+          "period_ns": 1000000,
+          "guard_us": 0,
+          "iterations": 10000,
+          "skipped_releases": 0,
+          "expired_before_submission": 0,
+          "accepted_slots": 0,
+          "returned_slots": 0,
+          "expired_before_dispatch": 0,
+          "verified": 10000,
+          "completed_late": 0,
+          "on_time_verified": 10000,
+          "deadline_misses": 0,
+          "elapsed_ns": 9999031685,
+          "origin_mono_ns": 33617299101854,
+          "measured_end_mono_ns": 33627298133539,
+          "pinned_cpu": 2,
+          "process_cpu_us": 266253,
+          "voluntary_switches": 10001,
+          "involuntary_switches": 0,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "resume_delay_ns": {
+            "count": 10000,
+            "p50": 17874,
+            "p99": 62552,
+            "p999": 76741,
+            "max": 87604
+          },
+          "release_delay_ns": {
+            "count": 10000,
+            "p50": 17874,
+            "p99": 62552,
+            "p999": 76741,
+            "max": 87604
+          },
+          "queue_ns": null,
+          "service_ns": {
+            "count": 10000,
+            "p50": 12226,
+            "p99": 18957,
+            "p999": 26633,
+            "max": 81370
+          },
+          "scheduled_to_completion_ns": {
+            "count": 10000,
+            "p50": 30891,
+            "p99": 78842,
+            "p999": 97425,
+            "max": 129979
+          }
+        }
+      ]
+    },
+    {
+      "cpus": [
+        1
+      ],
+      "origin_mono_ns": 33628308575647,
+      "workers": [
+        {
+          "dispatch": "inline",
+          "cpu": 1,
+          "worker_cpu": -1,
+          "rt_kernel": true,
+          "fifo_priority": 50,
+          "lock_current": true,
+          "period_ns": 1000000,
+          "guard_us": 0,
+          "iterations": 10000,
+          "skipped_releases": 0,
+          "expired_before_submission": 0,
+          "accepted_slots": 0,
+          "returned_slots": 0,
+          "expired_before_dispatch": 0,
+          "verified": 10000,
+          "completed_late": 0,
+          "on_time_verified": 10000,
+          "deadline_misses": 0,
+          "elapsed_ns": 9999042542,
+          "origin_mono_ns": 33628308575647,
+          "measured_end_mono_ns": 33638307618189,
+          "pinned_cpu": 1,
+          "process_cpu_us": 329342,
+          "voluntary_switches": 10000,
+          "involuntary_switches": 0,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "resume_delay_ns": {
+            "count": 10000,
+            "p50": 32684,
+            "p99": 49907,
+            "p999": 76659,
+            "max": 438947
+          },
+          "release_delay_ns": {
+            "count": 10000,
+            "p50": 32684,
+            "p99": 49907,
+            "p999": 76659,
+            "max": 438947
+          },
+          "queue_ns": null,
+          "service_ns": {
+            "count": 10000,
+            "p50": 14157,
+            "p99": 18153,
+            "p999": 24250,
+            "max": 35443
+          },
+          "scheduled_to_completion_ns": {
+            "count": 10000,
+            "p50": 47441,
+            "p99": 68082,
+            "p999": 92918,
+            "max": 452664
+          }
+        }
+      ]
+    },
+    {
+      "cpus": [
+        2
+      ],
+      "origin_mono_ns": 33639313339717,
+      "workers": [
+        {
+          "dispatch": "inline",
+          "cpu": 2,
+          "worker_cpu": -1,
+          "rt_kernel": true,
+          "fifo_priority": 50,
+          "lock_current": true,
+          "period_ns": 1000000,
+          "guard_us": 0,
+          "iterations": 10000,
+          "skipped_releases": 0,
+          "expired_before_submission": 0,
+          "accepted_slots": 0,
+          "returned_slots": 0,
+          "expired_before_dispatch": 0,
+          "verified": 10000,
+          "completed_late": 0,
+          "on_time_verified": 10000,
+          "deadline_misses": 0,
+          "elapsed_ns": 9999026701,
+          "origin_mono_ns": 33639313339717,
+          "measured_end_mono_ns": 33649312366418,
+          "pinned_cpu": 2,
+          "process_cpu_us": 312992,
+          "voluntary_switches": 10000,
+          "involuntary_switches": 0,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "resume_delay_ns": {
+            "count": 10000,
+            "p50": 29464,
+            "p99": 74019,
+            "p999": 83212,
+            "max": 115373
+          },
+          "release_delay_ns": {
+            "count": 10000,
+            "p50": 29464,
+            "p99": 74019,
+            "p999": 83212,
+            "max": 115373
+          },
+          "queue_ns": null,
+          "service_ns": {
+            "count": 10000,
+            "p50": 14453,
+            "p99": 19137,
+            "p999": 24989,
+            "max": 48674
+          },
+          "scheduled_to_completion_ns": {
+            "count": 10000,
+            "p50": 44808,
+            "p99": 90209,
+            "p999": 104166,
+            "max": 133065
+          }
+        }
+      ]
+    },
+    {
+      "cpus": [
+        2,
+        3
+      ],
+      "origin_mono_ns": 33650319809450,
+      "workers": [
+        {
+          "dispatch": "inline",
+          "cpu": 2,
+          "worker_cpu": -1,
+          "rt_kernel": true,
+          "fifo_priority": 50,
+          "lock_current": true,
+          "period_ns": 1000000,
+          "guard_us": 0,
+          "iterations": 10000,
+          "skipped_releases": 0,
+          "expired_before_submission": 0,
+          "accepted_slots": 0,
+          "returned_slots": 0,
+          "expired_before_dispatch": 0,
+          "verified": 10000,
+          "completed_late": 0,
+          "on_time_verified": 10000,
+          "deadline_misses": 0,
+          "elapsed_ns": 9999043517,
+          "origin_mono_ns": 33650319809450,
+          "measured_end_mono_ns": 33660318852967,
+          "pinned_cpu": 2,
+          "process_cpu_us": 352732,
+          "voluntary_switches": 10000,
+          "involuntary_switches": 0,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "resume_delay_ns": {
+            "count": 10000,
+            "p50": 34705,
+            "p99": 45991,
+            "p999": 68410,
+            "max": 137565
+          },
+          "release_delay_ns": {
+            "count": 10000,
+            "p50": 34705,
+            "p99": 45991,
+            "p999": 68410,
+            "max": 137565
+          },
+          "queue_ns": null,
+          "service_ns": {
+            "count": 10000,
+            "p50": 15742,
+            "p99": 23651,
+            "p999": 26387,
+            "max": 47797
+          },
+          "scheduled_to_completion_ns": {
+            "count": 10000,
+            "p50": 51263,
+            "p99": 66006,
+            "p999": 88406,
+            "max": 151286
+          }
+        },
+        {
+          "dispatch": "inline",
+          "cpu": 3,
+          "worker_cpu": -1,
+          "rt_kernel": true,
+          "fifo_priority": 50,
+          "lock_current": true,
+          "period_ns": 1000000,
+          "guard_us": 0,
+          "iterations": 10000,
+          "skipped_releases": 0,
+          "expired_before_submission": 0,
+          "accepted_slots": 0,
+          "returned_slots": 0,
+          "expired_before_dispatch": 0,
+          "verified": 10000,
+          "completed_late": 0,
+          "on_time_verified": 10000,
+          "deadline_misses": 0,
+          "elapsed_ns": 9999029448,
+          "origin_mono_ns": 33650319809450,
+          "measured_end_mono_ns": 33660318838898,
+          "pinned_cpu": 3,
+          "process_cpu_us": 337803,
+          "voluntary_switches": 10001,
+          "involuntary_switches": 0,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "resume_delay_ns": {
+            "count": 10000,
+            "p50": 33194,
+            "p99": 46819,
+            "p999": 83644,
+            "max": 130150
+          },
+          "release_delay_ns": {
+            "count": 10000,
+            "p50": 33194,
+            "p99": 46819,
+            "p999": 83644,
+            "max": 130150
+          },
+          "queue_ns": null,
+          "service_ns": {
+            "count": 10000,
+            "p50": 14646,
+            "p99": 23564,
+            "p999": 26955,
+            "max": 47922
+          },
+          "scheduled_to_completion_ns": {
+            "count": 10000,
+            "p50": 48716,
+            "p99": 67161,
+            "p999": 100046,
+            "max": 142956
+          }
+        }
+      ]
+    },
+    {
+      "cpus": [
+        2,
+        3,
+        0
+      ],
+      "origin_mono_ns": 33661325035586,
+      "workers": [
+        {
+          "dispatch": "inline",
+          "cpu": 2,
+          "worker_cpu": -1,
+          "rt_kernel": true,
+          "fifo_priority": 50,
+          "lock_current": true,
+          "period_ns": 1000000,
+          "guard_us": 0,
+          "iterations": 10000,
+          "skipped_releases": 0,
+          "expired_before_submission": 0,
+          "accepted_slots": 0,
+          "returned_slots": 0,
+          "expired_before_dispatch": 0,
+          "verified": 10000,
+          "completed_late": 0,
+          "on_time_verified": 10000,
+          "deadline_misses": 0,
+          "elapsed_ns": 9999029803,
+          "origin_mono_ns": 33661325035586,
+          "measured_end_mono_ns": 33671324065389,
+          "pinned_cpu": 2,
+          "process_cpu_us": 341179,
+          "voluntary_switches": 10000,
+          "involuntary_switches": 0,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "resume_delay_ns": {
+            "count": 10000,
+            "p50": 27291,
+            "p99": 61626,
+            "p999": 78001,
+            "max": 255267
+          },
+          "release_delay_ns": {
+            "count": 10000,
+            "p50": 27291,
+            "p99": 61626,
+            "p999": 78001,
+            "max": 255267
+          },
+          "queue_ns": null,
+          "service_ns": {
+            "count": 10000,
+            "p50": 15910,
+            "p99": 21085,
+            "p999": 24795,
+            "max": 47464
+          },
+          "scheduled_to_completion_ns": {
+            "count": 10000,
+            "p50": 43081,
+            "p99": 77205,
+            "p999": 96307,
+            "max": 306583
+          }
+        },
+        {
+          "dispatch": "inline",
+          "cpu": 3,
+          "worker_cpu": -1,
+          "rt_kernel": true,
+          "fifo_priority": 50,
+          "lock_current": true,
+          "period_ns": 1000000,
+          "guard_us": 0,
+          "iterations": 10000,
+          "skipped_releases": 0,
+          "expired_before_submission": 0,
+          "accepted_slots": 0,
+          "returned_slots": 0,
+          "expired_before_dispatch": 0,
+          "verified": 10000,
+          "completed_late": 0,
+          "on_time_verified": 10000,
+          "deadline_misses": 0,
+          "elapsed_ns": 9999035226,
+          "origin_mono_ns": 33661325035586,
+          "measured_end_mono_ns": 33671324070812,
+          "pinned_cpu": 3,
+          "process_cpu_us": 323247,
+          "voluntary_switches": 10000,
+          "involuntary_switches": 0,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "resume_delay_ns": {
+            "count": 10000,
+            "p50": 29347,
+            "p99": 65564,
+            "p999": 80597,
+            "max": 265372
+          },
+          "release_delay_ns": {
+            "count": 10000,
+            "p50": 29347,
+            "p99": 65564,
+            "p999": 80597,
+            "max": 265372
+          },
+          "queue_ns": null,
+          "service_ns": {
+            "count": 10000,
+            "p50": 14681,
+            "p99": 23416,
+            "p999": 27432,
+            "max": 56773
+          },
+          "scheduled_to_completion_ns": {
+            "count": 10000,
+            "p50": 43982,
+            "p99": 81781,
+            "p999": 97009,
+            "max": 307109
+          }
+        },
+        {
+          "dispatch": "inline",
+          "cpu": 0,
+          "worker_cpu": -1,
+          "rt_kernel": true,
+          "fifo_priority": 50,
+          "lock_current": true,
+          "period_ns": 1000000,
+          "guard_us": 0,
+          "iterations": 10000,
+          "skipped_releases": 0,
+          "expired_before_submission": 0,
+          "accepted_slots": 0,
+          "returned_slots": 0,
+          "expired_before_dispatch": 0,
+          "verified": 10000,
+          "completed_late": 0,
+          "on_time_verified": 10000,
+          "deadline_misses": 0,
+          "elapsed_ns": 9999052685,
+          "origin_mono_ns": 33661325035586,
+          "measured_end_mono_ns": 33671324088271,
+          "pinned_cpu": 0,
+          "process_cpu_us": 309587,
+          "voluntary_switches": 10000,
+          "involuntary_switches": 0,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "resume_delay_ns": {
+            "count": 10000,
+            "p50": 28469,
+            "p99": 66096,
+            "p999": 82392,
+            "max": 252893
+          },
+          "release_delay_ns": {
+            "count": 10000,
+            "p50": 28469,
+            "p99": 66096,
+            "p999": 82392,
+            "max": 252893
+          },
+          "queue_ns": null,
+          "service_ns": {
+            "count": 10000,
+            "p50": 13998,
+            "p99": 23344,
+            "p999": 34452,
+            "max": 73765
+          },
+          "scheduled_to_completion_ns": {
+            "count": 10000,
+            "p50": 42775,
+            "p99": 81964,
+            "p999": 98572,
+            "max": 305805
+          }
+        }
+      ]
+    },
+    {
+      "cpus": [
+        2,
+        3,
+        0,
+        1
+      ],
+      "origin_mono_ns": 33672340982272,
+      "workers": [
+        {
+          "dispatch": "inline",
+          "cpu": 2,
+          "worker_cpu": -1,
+          "rt_kernel": true,
+          "fifo_priority": 50,
+          "lock_current": true,
+          "period_ns": 1000000,
+          "guard_us": 0,
+          "iterations": 10000,
+          "skipped_releases": 0,
+          "expired_before_submission": 0,
+          "accepted_slots": 0,
+          "returned_slots": 0,
+          "expired_before_dispatch": 0,
+          "verified": 10000,
+          "completed_late": 0,
+          "on_time_verified": 10000,
+          "deadline_misses": 0,
+          "elapsed_ns": 9999056547,
+          "origin_mono_ns": 33672340982272,
+          "measured_end_mono_ns": 33682340038819,
+          "pinned_cpu": 2,
+          "process_cpu_us": 337488,
+          "voluntary_switches": 10000,
+          "involuntary_switches": 0,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "resume_delay_ns": {
+            "count": 10000,
+            "p50": 31861,
+            "p99": 60854,
+            "p999": 84565,
+            "max": 134981
+          },
+          "release_delay_ns": {
+            "count": 10000,
+            "p50": 31861,
+            "p99": 60854,
+            "p999": 84565,
+            "max": 134981
+          },
+          "queue_ns": null,
+          "service_ns": {
+            "count": 10000,
+            "p50": 14289,
+            "p99": 23894,
+            "p999": 25767,
+            "max": 40143
+          },
+          "scheduled_to_completion_ns": {
+            "count": 10000,
+            "p50": 46711,
+            "p99": 76609,
+            "p999": 104697,
+            "max": 158447
+          }
+        },
+        {
+          "dispatch": "inline",
+          "cpu": 3,
+          "worker_cpu": -1,
+          "rt_kernel": true,
+          "fifo_priority": 50,
+          "lock_current": true,
+          "period_ns": 1000000,
+          "guard_us": 0,
+          "iterations": 10000,
+          "skipped_releases": 0,
+          "expired_before_submission": 0,
+          "accepted_slots": 0,
+          "returned_slots": 0,
+          "expired_before_dispatch": 0,
+          "verified": 10000,
+          "completed_late": 0,
+          "on_time_verified": 10000,
+          "deadline_misses": 0,
+          "elapsed_ns": 9999054327,
+          "origin_mono_ns": 33672340982272,
+          "measured_end_mono_ns": 33682340036599,
+          "pinned_cpu": 3,
+          "process_cpu_us": 345237,
+          "voluntary_switches": 10000,
+          "involuntary_switches": 0,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "resume_delay_ns": {
+            "count": 10000,
+            "p50": 32592,
+            "p99": 57456,
+            "p999": 101368,
+            "max": 170835
+          },
+          "release_delay_ns": {
+            "count": 10000,
+            "p50": 32592,
+            "p99": 57456,
+            "p999": 101368,
+            "max": 170835
+          },
+          "queue_ns": null,
+          "service_ns": {
+            "count": 10000,
+            "p50": 14707,
+            "p99": 24222,
+            "p999": 37160,
+            "max": 142626
+          },
+          "scheduled_to_completion_ns": {
+            "count": 10000,
+            "p50": 47810,
+            "p99": 81084,
+            "p999": 124943,
+            "max": 188563
+          }
+        },
+        {
+          "dispatch": "inline",
+          "cpu": 0,
+          "worker_cpu": -1,
+          "rt_kernel": true,
+          "fifo_priority": 50,
+          "lock_current": true,
+          "period_ns": 1000000,
+          "guard_us": 0,
+          "iterations": 10000,
+          "skipped_releases": 0,
+          "expired_before_submission": 0,
+          "accepted_slots": 0,
+          "returned_slots": 0,
+          "expired_before_dispatch": 0,
+          "verified": 10000,
+          "completed_late": 0,
+          "on_time_verified": 10000,
+          "deadline_misses": 0,
+          "elapsed_ns": 9999055227,
+          "origin_mono_ns": 33672340982272,
+          "measured_end_mono_ns": 33682340037499,
+          "pinned_cpu": 0,
+          "process_cpu_us": 336214,
+          "voluntary_switches": 10001,
+          "involuntary_switches": 1,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "resume_delay_ns": {
+            "count": 10000,
+            "p50": 31853,
+            "p99": 65918,
+            "p999": 109372,
+            "max": 184672
+          },
+          "release_delay_ns": {
+            "count": 10000,
+            "p50": 31853,
+            "p99": 65918,
+            "p999": 109372,
+            "max": 184672
+          },
+          "queue_ns": null,
+          "service_ns": {
+            "count": 10000,
+            "p50": 14483,
+            "p99": 24960,
+            "p999": 33850,
+            "max": 76335
+          },
+          "scheduled_to_completion_ns": {
+            "count": 10000,
+            "p50": 46802,
+            "p99": 83764,
+            "p999": 127275,
+            "max": 208896
+          }
+        },
+        {
+          "dispatch": "inline",
+          "cpu": 1,
+          "worker_cpu": -1,
+          "rt_kernel": true,
+          "fifo_priority": 50,
+          "lock_current": true,
+          "period_ns": 1000000,
+          "guard_us": 0,
+          "iterations": 10000,
+          "skipped_releases": 0,
+          "expired_before_submission": 0,
+          "accepted_slots": 0,
+          "returned_slots": 0,
+          "expired_before_dispatch": 0,
+          "verified": 10000,
+          "completed_late": 0,
+          "on_time_verified": 10000,
+          "deadline_misses": 0,
+          "elapsed_ns": 9999052051,
+          "origin_mono_ns": 33672340982272,
+          "measured_end_mono_ns": 33682340034323,
+          "pinned_cpu": 1,
+          "process_cpu_us": 339549,
+          "voluntary_switches": 10000,
+          "involuntary_switches": 0,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "resume_delay_ns": {
+            "count": 10000,
+            "p50": 32166,
+            "p99": 69878,
+            "p999": 117227,
+            "max": 137397
+          },
+          "release_delay_ns": {
+            "count": 10000,
+            "p50": 32166,
+            "p99": 69878,
+            "p999": 117227,
+            "max": 137397
+          },
+          "queue_ns": null,
+          "service_ns": {
+            "count": 10000,
+            "p50": 14507,
+            "p99": 23654,
+            "p999": 25645,
+            "max": 64126
+          },
+          "scheduled_to_completion_ns": {
+            "count": 10000,
+            "p50": 46988,
+            "p99": 86010,
+            "p999": 134934,
+            "max": 161090
+          }
+        }
+      ]
+    },
+    {
+      "cpus": [
+        3,
+        0,
+        1,
+        2
+      ],
+      "origin_mono_ns": 33683354423626,
+      "workers": [
+        {
+          "dispatch": "inline",
+          "cpu": 3,
+          "worker_cpu": -1,
+          "rt_kernel": true,
+          "fifo_priority": 50,
+          "lock_current": true,
+          "period_ns": 1000000,
+          "guard_us": 0,
+          "iterations": 10000,
+          "skipped_releases": 0,
+          "expired_before_submission": 0,
+          "accepted_slots": 0,
+          "returned_slots": 0,
+          "expired_before_dispatch": 0,
+          "verified": 10000,
+          "completed_late": 0,
+          "on_time_verified": 10000,
+          "deadline_misses": 0,
+          "elapsed_ns": 9999073459,
+          "origin_mono_ns": 33683354423626,
+          "measured_end_mono_ns": 33693353497085,
+          "pinned_cpu": 3,
+          "process_cpu_us": 323388,
+          "voluntary_switches": 10000,
+          "involuntary_switches": 0,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "resume_delay_ns": {
+            "count": 10000,
+            "p50": 34372,
+            "p99": 81894,
+            "p999": 114344,
+            "max": 140786
+          },
+          "release_delay_ns": {
+            "count": 10000,
+            "p50": 34372,
+            "p99": 81894,
+            "p999": 114344,
+            "max": 140786
+          },
+          "queue_ns": null,
+          "service_ns": {
+            "count": 10000,
+            "p50": 14364,
+            "p99": 25767,
+            "p999": 34576,
+            "max": 53391
+          },
+          "scheduled_to_completion_ns": {
+            "count": 10000,
+            "p50": 50064,
+            "p99": 109632,
+            "p999": 133025,
+            "max": 158166
+          }
+        },
+        {
+          "dispatch": "inline",
+          "cpu": 0,
+          "worker_cpu": -1,
+          "rt_kernel": true,
+          "fifo_priority": 50,
+          "lock_current": true,
+          "period_ns": 1000000,
+          "guard_us": 0,
+          "iterations": 10000,
+          "skipped_releases": 0,
+          "expired_before_submission": 0,
+          "accepted_slots": 0,
+          "returned_slots": 0,
+          "expired_before_dispatch": 0,
+          "verified": 10000,
+          "completed_late": 0,
+          "on_time_verified": 10000,
+          "deadline_misses": 0,
+          "elapsed_ns": 9999027098,
+          "origin_mono_ns": 33683354423626,
+          "measured_end_mono_ns": 33693353450724,
+          "pinned_cpu": 0,
+          "process_cpu_us": 329876,
+          "voluntary_switches": 10000,
+          "involuntary_switches": 0,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "resume_delay_ns": {
+            "count": 10000,
+            "p50": 33728,
+            "p99": 85576,
+            "p999": 122426,
+            "max": 335281
+          },
+          "release_delay_ns": {
+            "count": 10000,
+            "p50": 33728,
+            "p99": 85576,
+            "p999": 122426,
+            "max": 335281
+          },
+          "queue_ns": null,
+          "service_ns": {
+            "count": 10000,
+            "p50": 14211,
+            "p99": 36743,
+            "p999": 56342,
+            "max": 93988
+          },
+          "scheduled_to_completion_ns": {
+            "count": 10000,
+            "p50": 49449,
+            "p99": 122005,
+            "p999": 142871,
+            "max": 355779
+          }
+        },
+        {
+          "dispatch": "inline",
+          "cpu": 1,
+          "worker_cpu": -1,
+          "rt_kernel": true,
+          "fifo_priority": 50,
+          "lock_current": true,
+          "period_ns": 1000000,
+          "guard_us": 0,
+          "iterations": 10000,
+          "skipped_releases": 0,
+          "expired_before_submission": 0,
+          "accepted_slots": 0,
+          "returned_slots": 0,
+          "expired_before_dispatch": 0,
+          "verified": 10000,
+          "completed_late": 0,
+          "on_time_verified": 10000,
+          "deadline_misses": 0,
+          "elapsed_ns": 9999119650,
+          "origin_mono_ns": 33683354423626,
+          "measured_end_mono_ns": 33693353543276,
+          "pinned_cpu": 1,
+          "process_cpu_us": 324705,
+          "voluntary_switches": 10000,
+          "involuntary_switches": 0,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "resume_delay_ns": {
+            "count": 10000,
+            "p50": 32830,
+            "p99": 82310,
+            "p999": 115529,
+            "max": 153200
+          },
+          "release_delay_ns": {
+            "count": 10000,
+            "p50": 32830,
+            "p99": 82310,
+            "p999": 115529,
+            "max": 153200
+          },
+          "queue_ns": null,
+          "service_ns": {
+            "count": 10000,
+            "p50": 14728,
+            "p99": 26372,
+            "p999": 36800,
+            "max": 72143
+          },
+          "scheduled_to_completion_ns": {
+            "count": 10000,
+            "p50": 48094,
+            "p99": 110455,
+            "p999": 134383,
+            "max": 169632
+          }
+        },
+        {
+          "dispatch": "inline",
+          "cpu": 2,
+          "worker_cpu": -1,
+          "rt_kernel": true,
+          "fifo_priority": 50,
+          "lock_current": true,
+          "period_ns": 1000000,
+          "guard_us": 0,
+          "iterations": 10000,
+          "skipped_releases": 0,
+          "expired_before_submission": 0,
+          "accepted_slots": 0,
+          "returned_slots": 0,
+          "expired_before_dispatch": 0,
+          "verified": 10000,
+          "completed_late": 0,
+          "on_time_verified": 10000,
+          "deadline_misses": 0,
+          "elapsed_ns": 9999119631,
+          "origin_mono_ns": 33683354423626,
+          "measured_end_mono_ns": 33693353543257,
+          "pinned_cpu": 2,
+          "process_cpu_us": 347619,
+          "voluntary_switches": 10000,
+          "involuntary_switches": 0,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "resume_delay_ns": {
+            "count": 10000,
+            "p50": 37027,
+            "p99": 84771,
+            "p999": 107369,
+            "max": 169372
+          },
+          "release_delay_ns": {
+            "count": 10000,
+            "p50": 37027,
+            "p99": 84771,
+            "p999": 107369,
+            "max": 169372
+          },
+          "queue_ns": null,
+          "service_ns": {
+            "count": 10000,
+            "p50": 14845,
+            "p99": 36693,
+            "p999": 38038,
+            "max": 70693
+          },
+          "scheduled_to_completion_ns": {
+            "count": 10000,
+            "p50": 53919,
+            "p99": 121302,
+            "p999": 128415,
+            "max": 185129
+          }
+        }
+      ]
+    },
+    {
+      "cpus": [
+        3,
+        0,
+        1
+      ],
+      "origin_mono_ns": 33694365696706,
+      "workers": [
+        {
+          "dispatch": "inline",
+          "cpu": 3,
+          "worker_cpu": -1,
+          "rt_kernel": true,
+          "fifo_priority": 50,
+          "lock_current": true,
+          "period_ns": 1000000,
+          "guard_us": 0,
+          "iterations": 10000,
+          "skipped_releases": 0,
+          "expired_before_submission": 0,
+          "accepted_slots": 0,
+          "returned_slots": 0,
+          "expired_before_dispatch": 0,
+          "verified": 10000,
+          "completed_late": 0,
+          "on_time_verified": 10000,
+          "deadline_misses": 0,
+          "elapsed_ns": 9999060641,
+          "origin_mono_ns": 33694365696706,
+          "measured_end_mono_ns": 33704364757347,
+          "pinned_cpu": 3,
+          "process_cpu_us": 342926,
+          "voluntary_switches": 10000,
+          "involuntary_switches": 0,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "resume_delay_ns": {
+            "count": 10000,
+            "p50": 33248,
+            "p99": 46937,
+            "p999": 76178,
+            "max": 103707
+          },
+          "release_delay_ns": {
+            "count": 10000,
+            "p50": 33248,
+            "p99": 46937,
+            "p999": 76178,
+            "max": 103707
+          },
+          "queue_ns": null,
+          "service_ns": {
+            "count": 10000,
+            "p50": 14521,
+            "p99": 24409,
+            "p999": 27028,
+            "max": 49440
+          },
+          "scheduled_to_completion_ns": {
+            "count": 10000,
+            "p50": 48549,
+            "p99": 71345,
+            "p999": 95597,
+            "max": 117684
+          }
+        },
+        {
+          "dispatch": "inline",
+          "cpu": 0,
+          "worker_cpu": -1,
+          "rt_kernel": true,
+          "fifo_priority": 50,
+          "lock_current": true,
+          "period_ns": 1000000,
+          "guard_us": 0,
+          "iterations": 10000,
+          "skipped_releases": 0,
+          "expired_before_submission": 0,
+          "accepted_slots": 0,
+          "returned_slots": 0,
+          "expired_before_dispatch": 0,
+          "verified": 10000,
+          "completed_late": 0,
+          "on_time_verified": 10000,
+          "deadline_misses": 0,
+          "elapsed_ns": 9999046026,
+          "origin_mono_ns": 33694365696706,
+          "measured_end_mono_ns": 33704364742732,
+          "pinned_cpu": 0,
+          "process_cpu_us": 330314,
+          "voluntary_switches": 10000,
+          "involuntary_switches": 0,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "resume_delay_ns": {
+            "count": 10000,
+            "p50": 32583,
+            "p99": 47019,
+            "p999": 75205,
+            "max": 98178
+          },
+          "release_delay_ns": {
+            "count": 10000,
+            "p50": 32583,
+            "p99": 47019,
+            "p999": 75205,
+            "max": 98178
+          },
+          "queue_ns": null,
+          "service_ns": {
+            "count": 10000,
+            "p50": 14364,
+            "p99": 24418,
+            "p999": 25185,
+            "max": 41485
+          },
+          "scheduled_to_completion_ns": {
+            "count": 10000,
+            "p50": 47335,
+            "p99": 71215,
+            "p999": 92450,
+            "max": 113326
+          }
+        },
+        {
+          "dispatch": "inline",
+          "cpu": 1,
+          "worker_cpu": -1,
+          "rt_kernel": true,
+          "fifo_priority": 50,
+          "lock_current": true,
+          "period_ns": 1000000,
+          "guard_us": 0,
+          "iterations": 10000,
+          "skipped_releases": 0,
+          "expired_before_submission": 0,
+          "accepted_slots": 0,
+          "returned_slots": 0,
+          "expired_before_dispatch": 0,
+          "verified": 10000,
+          "completed_late": 0,
+          "on_time_verified": 10000,
+          "deadline_misses": 0,
+          "elapsed_ns": 9999051027,
+          "origin_mono_ns": 33694365696706,
+          "measured_end_mono_ns": 33704364747733,
+          "pinned_cpu": 1,
+          "process_cpu_us": 326684,
+          "voluntary_switches": 10000,
+          "involuntary_switches": 0,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "resume_delay_ns": {
+            "count": 10000,
+            "p50": 32770,
+            "p99": 45690,
+            "p999": 77320,
+            "max": 100784
+          },
+          "release_delay_ns": {
+            "count": 10000,
+            "p50": 32770,
+            "p99": 45690,
+            "p999": 77320,
+            "max": 100784
+          },
+          "queue_ns": null,
+          "service_ns": {
+            "count": 10000,
+            "p50": 14500,
+            "p99": 17395,
+            "p999": 24045,
+            "max": 43769
+          },
+          "scheduled_to_completion_ns": {
+            "count": 10000,
+            "p50": 47856,
+            "p99": 63120,
+            "p999": 92834,
+            "max": 114043
+          }
+        }
+      ]
+    },
+    {
+      "cpus": [
+        3,
+        0
+      ],
+      "origin_mono_ns": 33705379004313,
+      "workers": [
+        {
+          "dispatch": "inline",
+          "cpu": 3,
+          "worker_cpu": -1,
+          "rt_kernel": true,
+          "fifo_priority": 50,
+          "lock_current": true,
+          "period_ns": 1000000,
+          "guard_us": 0,
+          "iterations": 10000,
+          "skipped_releases": 0,
+          "expired_before_submission": 0,
+          "accepted_slots": 0,
+          "returned_slots": 0,
+          "expired_before_dispatch": 0,
+          "verified": 10000,
+          "completed_late": 0,
+          "on_time_verified": 10000,
+          "deadline_misses": 0,
+          "elapsed_ns": 9999043523,
+          "origin_mono_ns": 33705379004313,
+          "measured_end_mono_ns": 33715378047836,
+          "pinned_cpu": 3,
+          "process_cpu_us": 304886,
+          "voluntary_switches": 10000,
+          "involuntary_switches": 0,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "resume_delay_ns": {
+            "count": 10000,
+            "p50": 31798,
+            "p99": 50636,
+            "p999": 74468,
+            "max": 106722
+          },
+          "release_delay_ns": {
+            "count": 10000,
+            "p50": 31798,
+            "p99": 50636,
+            "p999": 74468,
+            "max": 106722
+          },
+          "queue_ns": null,
+          "service_ns": {
+            "count": 10000,
+            "p50": 14235,
+            "p99": 23351,
+            "p999": 27655,
+            "max": 72643
+          },
+          "scheduled_to_completion_ns": {
+            "count": 10000,
+            "p50": 46651,
+            "p99": 71540,
+            "p999": 95635,
+            "max": 147855
+          }
+        },
+        {
+          "dispatch": "inline",
+          "cpu": 0,
+          "worker_cpu": -1,
+          "rt_kernel": true,
+          "fifo_priority": 50,
+          "lock_current": true,
+          "period_ns": 1000000,
+          "guard_us": 0,
+          "iterations": 10000,
+          "skipped_releases": 0,
+          "expired_before_submission": 0,
+          "accepted_slots": 0,
+          "returned_slots": 0,
+          "expired_before_dispatch": 0,
+          "verified": 10000,
+          "completed_late": 0,
+          "on_time_verified": 10000,
+          "deadline_misses": 0,
+          "elapsed_ns": 9999049804,
+          "origin_mono_ns": 33705379004313,
+          "measured_end_mono_ns": 33715378054117,
+          "pinned_cpu": 0,
+          "process_cpu_us": 296836,
+          "voluntary_switches": 10000,
+          "involuntary_switches": 0,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "resume_delay_ns": {
+            "count": 10000,
+            "p50": 31704,
+            "p99": 61091,
+            "p999": 76635,
+            "max": 186483
+          },
+          "release_delay_ns": {
+            "count": 10000,
+            "p50": 31704,
+            "p99": 61091,
+            "p999": 76635,
+            "max": 186483
+          },
+          "queue_ns": null,
+          "service_ns": {
+            "count": 10000,
+            "p50": 14383,
+            "p99": 22849,
+            "p999": 26120,
+            "max": 66290
+          },
+          "scheduled_to_completion_ns": {
+            "count": 10000,
+            "p50": 46213,
+            "p99": 77025,
+            "p999": 94516,
+            "max": 205698
+          }
+        }
+      ]
+    },
+    {
+      "cpus": [
+        3
+      ],
+      "origin_mono_ns": 33716383900246,
+      "workers": [
+        {
+          "dispatch": "inline",
+          "cpu": 3,
+          "worker_cpu": -1,
+          "rt_kernel": true,
+          "fifo_priority": 50,
+          "lock_current": true,
+          "period_ns": 1000000,
+          "guard_us": 0,
+          "iterations": 10000,
+          "skipped_releases": 0,
+          "expired_before_submission": 0,
+          "accepted_slots": 0,
+          "returned_slots": 0,
+          "expired_before_dispatch": 0,
+          "verified": 10000,
+          "completed_late": 0,
+          "on_time_verified": 10000,
+          "deadline_misses": 0,
+          "elapsed_ns": 9999027913,
+          "origin_mono_ns": 33716383900246,
+          "measured_end_mono_ns": 33726382928159,
+          "pinned_cpu": 3,
+          "process_cpu_us": 303583,
+          "voluntary_switches": 10000,
+          "involuntary_switches": 0,
+          "minor_faults": 0,
+          "major_faults": 0,
+          "resume_delay_ns": {
+            "count": 10000,
+            "p50": 29324,
+            "p99": 47839,
+            "p999": 78448,
+            "max": 100296
+          },
+          "release_delay_ns": {
+            "count": 10000,
+            "p50": 29324,
+            "p99": 47839,
+            "p999": 78448,
+            "max": 100296
+          },
+          "queue_ns": null,
+          "service_ns": {
+            "count": 10000,
+            "p50": 13123,
+            "p99": 18446,
+            "p999": 25442,
+            "max": 41832
+          },
+          "scheduled_to_completion_ns": {
+            "count": 10000,
+            "p50": 43733,
+            "p99": 66027,
+            "p999": 98002,
+            "max": 117926
+          }
+        }
+      ]
+    }
+  ],
+  "finished_utc": "2026-12-26T15:02:41.653069+00:00",
+  "summary": [
+    {
+      "workers": 1,
+      "scheduled": 40000,
+      "on_time": 40000,
+      "deadline_misses": 0,
+      "skipped": 0,
+      "expired": 0,
+      "late": 0,
+      "worst_worker_p999_ns": 104166,
+      "max_completion_ns": 452664,
+      "process_cpu_us": 1235296,
+      "minor_faults": 0,
+      "major_faults": 0
+    },
+    {
+      "workers": 2,
+      "scheduled": 80000,
+      "on_time": 80000,
+      "deadline_misses": 0,
+      "skipped": 0,
+      "expired": 0,
+      "late": 0,
+      "worst_worker_p999_ns": 101853,
+      "max_completion_ns": 205698,
+      "process_cpu_us": 2467371,
+      "minor_faults": 0,
+      "major_faults": 0
+    },
+    {
+      "workers": 3,
+      "scheduled": 120000,
+      "on_time": 120000,
+      "deadline_misses": 0,
+      "skipped": 0,
+      "expired": 0,
+      "late": 0,
+      "worst_worker_p999_ns": 139989,
+      "max_completion_ns": 307109,
+      "process_cpu_us": 4008914,
+      "minor_faults": 0,
+      "major_faults": 0
+    },
+    {
+      "workers": 4,
+      "scheduled": 160000,
+      "on_time": 160000,
+      "deadline_misses": 0,
+      "skipped": 0,
+      "expired": 0,
+      "late": 0,
+      "worst_worker_p999_ns": 142871,
+      "max_completion_ns": 849833,
+      "process_cpu_us": 5283050,
+      "minor_faults": 0,
+      "major_faults": 0
+    }
+  ]
+}

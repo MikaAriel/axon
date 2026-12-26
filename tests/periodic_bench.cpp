@@ -1,15 +1,18 @@
 // One prepared 256x256 GEMV per absolute 1ms period. Keep all scheduled
 // releases in the denominator, even when a wake-up crosses several periods.
+// --origin-ns and the absolute timestamps use this Linux system's CLOCK_MONOTONIC.
 #include <axon/runtime.hpp>
 #include <axon/task/periodic.hpp>
 #include <axon/task/slot_worker.hpp>
 
+#include <sched.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
 
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <cstdint>
 #include <iostream>
 #include <optional>
 #include <stdexcept>
@@ -33,6 +36,7 @@ struct Options {
     int cpu{-1}, worker{-1}, priority{};
     unsigned iterations{1000}, guard_us{};
     bool lock{}, strict{}, require_rt{}, slot{};
+    std::optional<Tick> origin;
 };
 
 Options parse(int argc, char** argv) {
@@ -46,6 +50,14 @@ Options parse(int argc, char** argv) {
         else {
             require(++i < argc, "missing option value");
             std::string_view value(argv[i]);
+            if (arg == "--origin-ns") {
+                std::int64_t start{};
+                auto [end, error] = std::from_chars(value.begin(), value.end(), start);
+                require(!o.origin && error == std::errc{} && end == value.end() && start > 0,
+                        "expected one positive CLOCK_MONOTONIC timestamp in nanoseconds");
+                o.origin = Tick{std::chrono::nanoseconds{start}};
+                continue;
+            }
             int num{};
             auto [ptr, ec] = std::from_chars(value.begin(), value.end(), num);
             require(ec == std::errc{} && ptr == value.end() && num >= 0, "expected nonnegative integer");
@@ -124,7 +136,8 @@ int run(Options o) {
            service(o.iterations), wall(o.iterations);
     unsigned skipped{}, rejected{}, accepted{}, returned{}, expired{}, late{}, verified{};
     rusage before{}, after{};
-    std::uint64_t elapsed{};
+    Tick origin, measured_end;
+    int pinned_cpu{-1};
     auto request = [&](unsigned i, Tick due, Tick deadline, bool sample) {
         input[i%n] = int(i%31) - 15;
         std::ranges::fill(output, -999.0f);
@@ -196,8 +209,13 @@ int run(Options o) {
                 auto now = Clock::now();
                 request(i, now, now + 2s, false);
             }
+            pinned_cpu = ::sched_getcpu();
+            require(pinned_cpu == o.cpu, "producer CPU does not match requested affinity");
             before = usage();
-            const auto origin = Clock::now() + 3ms;
+            const auto now = Clock::now();
+            origin = o.origin.value_or(now + 3ms);
+            require(origin > now && origin - now <= 5s,
+                    "--origin-ns must be in the next 5 seconds after warmup");
             task::PeriodicTimer timer(origin, period, guard);
             for (unsigned i = 0; i < o.iterations;) {
                 const auto target = timer.next_release();
@@ -212,7 +230,7 @@ int run(Options o) {
                 if (i == o.iterations) break;
                 request(i++, tick->scheduled, tick->deadline, true);
             }
-            elapsed = ns(Clock::now() - origin);
+            measured_end = Clock::now();
             after = usage();
         } catch (...) { failed = std::current_exception(); }
     }, std::nullopt, rt);
@@ -234,7 +252,10 @@ int run(Options o) {
               << ",\"accepted_slots\":" << accepted << ",\"returned_slots\":" << returned
               << ",\"expired_before_dispatch\":" << expired << ",\"verified\":" << verified
               << ",\"completed_late\":" << late << ",\"on_time_verified\":" << verified - late
-              << ",\"deadline_misses\":" << missed << ",\"elapsed_ns\":" << elapsed
+              << ",\"deadline_misses\":" << missed << ",\"elapsed_ns\":" << ns(measured_end - origin)
+              << ",\"origin_mono_ns\":" << ns(origin.time_since_epoch())
+              << ",\"measured_end_mono_ns\":" << ns(measured_end.time_since_epoch())
+              << ",\"pinned_cpu\":" << pinned_cpu
               << ",\"process_cpu_us\":" << cpu_us(after) - cpu_us(before)
               << ",\"voluntary_switches\":" << after.ru_nvcsw - before.ru_nvcsw
               << ",\"involuntary_switches\":" << after.ru_nivcsw - before.ru_nivcsw
