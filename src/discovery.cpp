@@ -20,7 +20,6 @@
 namespace axon::discovery {
 namespace {
 using namespace std::chrono;
-constexpr auto type = "_axon-bulk._tcp";
 constexpr auto domain = "local";
 constexpr auto protocol = "protocol=axon.bulk.v1";
 
@@ -48,6 +47,7 @@ bool on_interface(const Service& service, std::uint32_t ip, bool exact) {
 // Only the worker thread touches its poll objects after construction.
 struct Loop {
     Service service;
+    std::string type;
     int index;
     std::unique_ptr<AvahiSimplePoll, decltype(&avahi_simple_poll_free)> poll{
         avahi_simple_poll_new(), avahi_simple_poll_free};
@@ -55,6 +55,8 @@ struct Loop {
 
     explicit Loop(Service spec) : service(std::move(spec)) {
         validate_service(service);
+        // Avahi takes the service type and local domain separately.
+        type = service.service.substr(0, service.service.size() - std::string_view(".local.").size());
         index = static_cast<int>(::if_nametoindex(service.interface.c_str()));
         if (!index) throw std::invalid_argument("unknown mDNS interface");
         if (!poll) throw std::runtime_error("cannot allocate mDNS poll");
@@ -114,7 +116,7 @@ struct Announcer::State : Loop {
         check(avahi_server_add_address(server.get(), group, index, AVAHI_PROTO_INET,
                                       AVAHI_PUBLISH_NO_REVERSE, host.c_str(), &ip));
         check(avahi_server_add_service(server.get(), group, index, AVAHI_PROTO_INET,
-                                      AVAHI_PUBLISH_USE_MULTICAST, service.name.c_str(), type,
+                                      AVAHI_PUBLISH_USE_MULTICAST, service.name.c_str(), type.c_str(),
                                       domain, host.c_str(), port, component.c_str(), protocol, nullptr));
         check(avahi_s_entry_group_commit(group));
         auto deadline = steady_clock::now() + seconds(4);
@@ -167,7 +169,7 @@ struct Watcher::State : Loop {
     State(Service spec, Changed callback) : Loop(std::move(spec)), changed(std::move(callback)) {
         if (!changed) throw std::invalid_argument("mDNS callback required");
         browser = avahi_s_service_browser_new(server.get(), index, AVAHI_PROTO_INET,
-            type, domain, AVAHI_LOOKUP_USE_MULTICAST, browse, this);
+            type.c_str(), domain, AVAHI_LOOKUP_USE_MULTICAST, browse, this);
         if (!browser) throw std::runtime_error("cannot start mDNS browser");
         worker = std::jthread([this](std::stop_token stop) {
             while (!stop.stop_requested() && step()) {

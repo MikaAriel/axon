@@ -74,6 +74,9 @@ int main(int argc, char** argv) {
     auto direct = temp.load(grpc + "bulk: {mode: inline_only}}");
     check(direct.mode == bulk_mode::inline_only);
     const std::string discovery = "discovery: {type: mdns, name: axon-bulk-node, interface: enp6s18}";
+    auto custom = temp.load(root + "{transport: grpc, discovery: {type: mdns, "
+                                  "name: axon-bulk-node, interface: lo, service: _lab-1._tcp.local.}}");
+    check(custom.discovery && custom.discovery->service == "_lab-1._tcp.local.");
     auto pinned = temp.load(root + "{transport: grpc, " + discovery +
                             ", bulk: {mode: auto, rdma_ipv4: 192.0.2.10, rdma_port: 9000}}");
     check(pinned.discovery && pinned.target.empty() && pinned.rdma_ipv4 == "192.0.2.10");
@@ -119,7 +122,13 @@ int main(int argc, char** argv) {
     for (const auto* fields : {
          "name: axon-bulk-node, interface: lo", "type: dns, name: axon-bulk-node, interface: lo",
          "type: mdns, interface: lo", "type: mdns, name: axon-bulk-node",
-         "type: mdns, name: axon-bulk-node, interface: lo, service: _other._tcp.local.",
+         "type: mdns, name: axon-bulk-node, interface: lo, service: _other._udp.local.",
+         "type: mdns, name: axon-bulk-node, interface: lo, service: _other._tcp.example.",
+         "type: mdns, name: axon-bulk-node, interface: lo, service: _._tcp.local.",
+         "type: mdns, name: axon-bulk-node, interface: lo, service: _bad.name._tcp.local.",
+         "type: mdns, name: axon-bulk-node, interface: lo, service: _bad--name._tcp.local.",
+         "type: mdns, name: axon-bulk-node, interface: lo, service: _123._tcp.local.",
+         "type: mdns, name: axon-bulk-node, interface: lo, service: _abcdefghijklmnop._tcp.local.",
          "type: mdns, name: axon-bulk-node, interface: lo, type: mdns",
          "type: mdns, name: axon-bulk-node, interface: lo, extra: 1",
          "type: mdns, name: axon-bulk-node, interface: 'foo/bar'",

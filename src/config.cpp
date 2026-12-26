@@ -20,7 +20,16 @@ void require(bool condition, const char* error) {
 
 void axon::discovery::validate_service(const Service& d) {
     constexpr std::string_view prefix = "axon-bulk-";
-    require(d.service == "_axon-bulk._tcp.local.", "unsupported mDNS service type");
+    constexpr std::string_view suffix = "._tcp.local.";
+    const std::string_view service = d.service;
+    require(service.starts_with('_') && service.ends_with(suffix) &&
+            service.size() > 1 + suffix.size(), "expected a local TCP mDNS service type");
+    const auto label = service.substr(1, service.size() - 1 - suffix.size());
+    constexpr std::string_view letters = "abcdefghijklmnopqrstuvwxyz";
+    require(label.size() <= 15 && label.front() != '-' && label.back() != '-' &&
+            label.find("--") == label.npos && label.find_first_of(letters) != label.npos &&
+            label.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-") == label.npos,
+            "invalid mDNS service label");
     require(d.name.starts_with(prefix) && d.name.size() > prefix.size() &&
             d.name.size() <= 63 && d.name.back() != '-' &&
             d.name.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-") == std::string::npos,

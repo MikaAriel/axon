@@ -64,7 +64,8 @@ int main(int argc, char** argv) try {
     Credentials tls{cert, cert, read(argv[2])};
     Config browser;
     browser.transport = Transport::grpc;
-    browser.discovery = axon::discovery::Service{.name = argv[5], .interface = "lo"};
+    browser.discovery = axon::discovery::Service{.name = argv[5], .interface = "lo",
+                                                .service = "_lab-1._tcp.local."};
     Peer peer(browser, {}, tls);
     offline(peer);
 

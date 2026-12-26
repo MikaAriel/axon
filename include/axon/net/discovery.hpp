@@ -11,6 +11,7 @@ namespace axon::discovery {
 struct Service {
     std::string name;
     std::string interface;
+    // Use the same local TCP service type for the announcer and watcher.
     std::string service = "_axon-bulk._tcp.local.";
 };
 #ifdef AXON_HAS_BULK

@@ -39,6 +39,7 @@ connections:
     target: 127.0.0.1:50552
     discovery:
       type: mdns
+      # Set the same discovery.service on both ends when overriding this default.
       service: _axon-bulk._tcp.local.
       name: axon-bulk-worker
       interface: lo
