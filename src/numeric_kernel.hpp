@@ -1,6 +1,7 @@
 #pragma once
 
 #include <axon/numeric.h>
+#include <array>
 #include <cstddef>
 
 namespace axon::detail {
@@ -25,6 +26,31 @@ inline NumericKernel bind_numeric_kernel(const axon_numeric_options& shape) noex
     NumericKernel result;
     const auto bind = shape.op == AXON_NUMERIC_MATMUL ?
         axon_bind_matmul_kernel_v1 : axon_bind_fft_kernel_v1;
+    if (!bind(shape, result, sizeof(result))) return {};
+    return result;
+}
+
+// Experiments have no public kernel ID. Only the tuner can promote one to
+// a prepared plan, after checking it against the normal implementation.
+struct KernelTrials {
+    static constexpr unsigned capacity = 5;
+    std::array<NumericKernel, capacity> entries{};
+    unsigned count{};
+};
+
+extern "C" bool axon_matmul_trials_v1(const axon_numeric_options&, KernelTrials&, std::size_t) noexcept;
+extern "C" bool axon_fft_trials_v1(const axon_numeric_options&, KernelTrials&, std::size_t) noexcept;
+// Benchmark-only split of the scalar complex transform. The caller times
+// each phase in order on one buffer, without clock reads in any hot path.
+struct FftPhases {
+    using Run = void (*)(void*, const void*, std::size_t) noexcept;
+    Run permutation{}, butterflies{}, normalization{};
+};
+extern "C" bool axon_fft_phases_v1(const axon_numeric_options&, FftPhases&, std::size_t) noexcept;
+
+inline KernelTrials scalar_trials(const axon_numeric_options& shape) noexcept {
+    KernelTrials result{};
+    const auto bind = shape.op == AXON_NUMERIC_MATMUL ? axon_matmul_trials_v1 : axon_fft_trials_v1;
     if (!bind(shape, result, sizeof(result))) return {};
     return result;
 }

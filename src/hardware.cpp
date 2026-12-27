@@ -3,6 +3,8 @@
 #include <axon/task/thread.hpp>
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <charconv>
 #include <cmath>
 #include <cstring>
@@ -30,6 +32,10 @@ using std::uint64_t;
 namespace fs = std::filesystem;
 
 void read_isa(Profile& p) {
+    struct utsname info{};
+    p.machine = uname(&info) == 0 ? info.machine : "unknown";
+    p.abi = sizeof(long) == 8 ? "lp64" : "ilp32";
+    p.atomic64_lock_free = std::atomic<std::uint64_t>{}.is_lock_free();
 #if defined(__i386__) || defined(__x86_64__)
     p.arch = sizeof(void*) == 8 ? "x86_64" : "x86";
     __builtin_cpu_init();
@@ -63,10 +69,18 @@ void read_isa(Profile& p) {
 #endif
 #elif defined(__arm__)
     p.arch = "arm";
-    p.neon = getauxval(AT_HWCAP) & HWCAP_NEON;
+#if defined(__ARM_PCS_VFP)
+    p.abi = "eabihf";
+#elif defined(__ARM_EABI__)
+    p.abi = "eabi";
 #else
-    struct utsname info{};
-    p.arch = uname(&info) == 0 ? info.machine : "unknown";
+    p.abi = "unknown";
+#endif
+    const auto caps = getauxval(AT_HWCAP);
+    p.neon = caps & HWCAP_NEON;
+    p.vfp = caps & HWCAP_VFP;
+#else
+    p.arch = p.machine;
 #endif
 }
 
@@ -126,8 +140,38 @@ std::size_t cache_size(string_view text) {
     return *amount * scale;
 }
 
-void read_cache(Profile& p, int cpu) {
-    const auto root = "/sys/devices/system/cpu/cpu" + std::to_string(cpu) + "/cache";
+} // namespace
+
+std::vector<std::string> detail::read_compatible(std::istream& input) {
+    // Reject partial, oversized or malformed properties as a whole. A
+    // truncated token must never look like a valid, shorter board name.
+    std::array<char, 4097> data;
+    input.read(data.data(), data.size());
+    if (!input.eof() || input.bad() || input.gcount() <= 0) return {};
+    string_view text(data.data(), static_cast<std::size_t>(input.gcount()));
+    std::vector<std::string> entries;
+    while (!text.empty()) {
+        const auto end = text.find('\0');
+        if (!end || end == string_view::npos) return {};
+        const auto value = text.substr(0, end);
+        if (std::ranges::any_of(value, [](unsigned char c) { return c < 0x20 || c > 0x7e; }))
+            return {};
+        entries.emplace_back(value);
+        text.remove_prefix(end + 1);
+    }
+    return entries;
+}
+
+bool Profile::has_compatible(std::string_view token) const noexcept {
+    return !token.empty() && std::ranges::find(compatible, token) != compatible.end();
+}
+
+void detail::read_cache(Profile& p, const fs::path& root, long (*query)(int)) {
+    auto record = [](std::size_t& bytes, CacheSource& source, std::size_t value) {
+        if (!value) return;
+        bytes = value;
+        source = CacheSource::sysfs;
+    };
     std::error_code ec;
     for (fs::directory_iterator it(root, ec); !ec && it != fs::directory_iterator(); it.increment(ec)) {
         const auto& path = it->path();
@@ -137,13 +181,33 @@ void read_cache(Profile& p, int cpu) {
         const auto level = read_line(path / "level");
         const auto size = cache_size(read_line(path / "size"));
         if (level == "1") {
-            p.l1d_bytes = size;
-            p.line_bytes = cache_size(read_line(path / "coherency_line_size"));
-        } else if (level == "2") p.l2_bytes = size;
-        else if (level == "3") p.l3_bytes = size;
+            record(p.l1d_bytes, p.l1d_source, size);
+            record(p.line_bytes, p.line_source, cache_size(read_line(path / "coherency_line_size")));
+        } else if (level == "2") record(p.l2_bytes, p.l2_source, size);
+        else if (level == "3") record(p.l3_bytes, p.l3_source, size);
     }
+    [[maybe_unused]] auto fallback = [&](std::size_t& bytes, CacheSource& source, int key) {
+        if (bytes) return;
+        const long value = query(key);
+        if (value <= 0) return;
+        bytes = static_cast<std::size_t>(value);
+        source = CacheSource::sysconf;
+    };
+#ifdef _SC_LEVEL1_DCACHE_LINESIZE
+    fallback(p.line_bytes, p.line_source, _SC_LEVEL1_DCACHE_LINESIZE);
+#endif
+#ifdef _SC_LEVEL1_DCACHE_SIZE
+    fallback(p.l1d_bytes, p.l1d_source, _SC_LEVEL1_DCACHE_SIZE);
+#endif
+#ifdef _SC_LEVEL2_CACHE_SIZE
+    fallback(p.l2_bytes, p.l2_source, _SC_LEVEL2_CACHE_SIZE);
+#endif
+#ifdef _SC_LEVEL3_CACHE_SIZE
+    fallback(p.l3_bytes, p.l3_source, _SC_LEVEL3_CACHE_SIZE);
+#endif
 }
 
+namespace {
 // mountinfo escapes spaces, tabs, newlines and backslashes in both paths.
 fs::path mount_path(string_view text) {
     std::string result;
@@ -228,6 +292,9 @@ std::size_t Profile::worker_limit() const noexcept {
 Profile detect() {
     Profile p;
     read_isa(p);
+    std::ifstream compatible("/sys/firmware/devicetree/base/compatible", std::ios::binary);
+    if (!compatible) compatible.open("/proc/device-tree/compatible", std::ios::binary);
+    if (compatible) p.compatible = detail::read_compatible(compatible);
     p.cpus = task::allowed_cpus();
     if (const auto rt = number(read_line("/sys/kernel/realtime")); rt && *rt <= 1)
         p.realtime_kernel = *rt == 1;
@@ -249,7 +316,7 @@ Profile detect() {
     std::ranges::sort(p.numa_nodes, {}, &NumaNode::id);
     if (!p.cpus.empty()) {
         if (p.model.empty()) p.model = model_name(p.cpus.front());
-        read_cache(p, p.cpus.front());
+        detail::read_cache(p, "/sys/devices/system/cpu/cpu" + std::to_string(p.cpus.front()) + "/cache", sysconf);
     }
     const auto pages = sysconf(_SC_PHYS_PAGES);
     const auto unit = sysconf(_SC_PAGESIZE);

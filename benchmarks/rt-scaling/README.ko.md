@@ -50,6 +50,24 @@ git add -- "$file" "$root/INDEX.md"
 
 장비에서 실행 파일과 Python 도구만 사용했다면 생성한 JSON을 저장소의 같은 상대 경로로 옮긴 다음 목록을 갱신한다. 실행기는 기존 결과를 덮어쓰지 않는다. 중단 시 남은 `.partial`은 완료된 프로파일 목록에 들어가지 않는다. 준비가 오래 걸리는 보드는 `--lead-ms 3000`으로 시작 여유를 늘릴 수 있다. CPU가 많은 서버에서는 `--counts 1,2,4,8 --rounds 4`처럼 선택해 시험 시간을 제한할 수 있다. 전체 CPU 수보다 회차가 적으면 일부 조건의 CPU별 참여 횟수가 달라진다.
 
+## 정사각 행렬곱 주기 시험
+
+기존 GEMV 프로파일은 1ms 주기를 유지한다. GEMM은 `--gemm 16|32|64`, `--precision 32|64`, `--period-us`로 행렬 한 변의 길이와 정밀도, 주기를 지정한다. 연산 종류와 형상, 정밀도, 주기가 작업 ID에 들어간다. 각 주기에는 입력을 일부 바꾸고 계산 완료 시각을 기록한 뒤 출력 전체를 검사한다. 검증 시간에 다음 주기를 놓치면 누락에 포함된다.
+
+```bash
+# 일반 Linux에서 진단할 때는 별도 파일에 저장한다.
+build-rt/axon_periodic_bench --gemm 16 --precision 32 --iterations 10000 \
+  --period-us 1000 --guard-us 100 > linux-gemm16.json
+
+# PREEMPT_RT에서 CPU 하나를 사용하는 엄격한 시험
+target=board-debian-rt
+file="benchmarks/rt-scaling/$target/$(date -u +%Y%m%dT%H%M%SZ)-gemm16.json"
+python3 tools/rt_scaling.py run build-rt "$file" --target "$target" --cpus 0 \
+  --gemm 16 --precision 32 --period-us 1000 --strict
+```
+
+수집기의 `--strict`는 모든 구간에서 기한 누락, 페이지 폴트, 측정 중 C++ `new` 호출이 각각 0이어야 통과한다. 실패한 구간의 로그는 `.partial`에 남긴다. `cpp_allocations`는 직접 호출한 `malloc`이나 외부 라이브러리의 전용 할당을 감지하지 않는다. 실행 파일을 직접 호출할 때 RT 환경까지 검사하려면 `--require-rt --fifo 50 --lock`을 함께 쓴다. 단일 CPU의 `--slot`은 종료 코드 77로 건너뛴다.
+
 ## 기록과 검증 범위
 
 `axon.rt-scaling.v1`에는 장비와 커널 정보, 보이는 CPU와 SMT 구성, 지원 명령어, 수학 라이브러리 빌드 ID·진단 경로, 실행 파일 SHA-256, 실행 조건과 구간별 작업자 원본을 보관한다. 수집기는 실제 고정 CPU와 공통 시작 시각, 기한 집계, 검증 수, 지연 분위수와 구간 순서를 확인한다. 목록 생성 시 원본으로 요약을 다시 계산한다. 검증 명령의 성공은 기록의 일관성을 뜻하며 누락이 있는 결과도 보존한다.

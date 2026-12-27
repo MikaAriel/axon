@@ -60,9 +60,23 @@ std::string identity(const RuntimeOptions& o, const RuntimePlan& p, bool numeric
                       "GLIBC_TUNABLES", "LD_PRELOAD"}) {
         if (const auto* value = std::getenv(name)) out << ' ' << name << '=' << checksum(value);
     }
+    out << " platform " << checksum(h.abi) << ' ' << checksum(h.machine) << ' '
+        << h.vfp << h.atomic64_lock_free
+        << (h.realtime_kernel ? (*h.realtime_kernel ? 'R' : 'N') : '?')
+        << ' ' << h.compatible.size();
+    for (const auto& token : h.compatible) out << ' ' << checksum(token);
     out << " execution " << p.cpu_limit << ' ' << p.numa_node.value_or(-1) << ' '
         << o.worker_cpu.value_or(-1) << ' ' << bool(o.realtime);
     for (auto id : p.execution_cpus) out << ' ' << id;
+    if (o.workload == Workload::thread) {
+        out << " endpoint " << static_cast<int>(p.thread_endpoint) << " queue " << p.queue_slots;
+        if (o.realtime) {
+            const auto& rt = *o.realtime;
+            out << " rt " << static_cast<int>(rt.scheduler) << ' ' << rt.priority << ' '
+                << rt.stack_prefault_bytes << ' ' << rt.lock_stack << rt.lock_pools
+                << rt.require_rt_kernel << rt.spsc << rt.lock_queue;
+        }
+    }
     out << " cpus";
     for (auto id : h.cpus) out << ' ' << id;
     out << '\n';

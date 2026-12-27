@@ -6,6 +6,7 @@
 #include "memory.hpp"
 #include "net/features.hpp"
 #include "runtime.hpp"
+#include "device.hpp"
 #include "array.hpp"
 #include "task.hpp"
 #include "task/isolation.hpp"

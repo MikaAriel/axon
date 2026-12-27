@@ -1,6 +1,7 @@
 #include <axon/net/runtime_config.hpp>
 
 #include "numeric_parse.hpp"
+#include "net/constraints.hpp"
 #include <bit>
 #include <yaml-cpp/yaml.h>
 
@@ -168,6 +169,15 @@ RuntimeOptions parse(const YAML::Node& fields) {
             if (value == "frames") options.workload = Workload::frames;
             else if (value == "thread") options.workload = Workload::thread;
             else throw std::invalid_argument("unknown runtime workload");
+        } else if (key == "thread_endpoint") {
+            if (value == "automatic") options.thread_endpoint = ThreadEndpoint::automatic;
+            else if (value == "local") options.thread_endpoint = ThreadEndpoint::local;
+            else if (value == "peer") options.thread_endpoint = ThreadEndpoint::peer;
+            else throw std::invalid_argument("unknown runtime thread endpoint");
+        } else if (key == "queue_slots") {
+            options.queue_slots = decimal(value);
+            if (*options.queue_slots > bulk::detail::max_pending)
+                throw std::invalid_argument("runtime queue_slots must fit in 32 slots");
         } else if (key == "pool_policy") {
             if (value == "auto") options.pool_policy = PoolPolicy::automatic;
             else if (value == "required") options.pool_policy = PoolPolicy::required;

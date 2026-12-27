@@ -28,6 +28,9 @@ bool roundtrip(const axon::bulk::Config& cfg) {
 #endif
 
 int main() {
+    auto shape = axon::numeric_options(AXON_NUMERIC_MATMUL, 32, 16);
+    shape.m = shape.k = 16;
+    if (axon::device::recommend({shape}).frame_payload_bytes != 1024) return 22;
 #ifdef AXON_HAS_DB
     if (!axon::db::available(axon::db::Driver::custom)) return 20;
 #ifdef AXON_WITH_SQLITE

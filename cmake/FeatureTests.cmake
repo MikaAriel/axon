@@ -33,6 +33,12 @@ add_executable(axon_periodic_bench tests/periodic_bench.cpp)
 target_link_libraries(axon_periodic_bench PRIVATE axon_runtime)
 target_compile_options(axon_periodic_bench PRIVATE -Wall -Wextra -Wpedantic)
 add_test(NAME periodic_inline COMMAND axon_periodic_bench --iterations 100 --guard-us 50)
+add_test(NAME periodic_gemm_f32 COMMAND axon_periodic_bench --gemm 16 --iterations 50)
+add_test(NAME periodic_gemm_f64 COMMAND axon_periodic_bench --gemm 32 --precision 64 --iterations 50 --period-us 2000)
+add_test(NAME periodic_gemm_invalid COMMAND axon_periodic_bench --gemm 63)
+set_tests_properties(periodic_gemm_f32 periodic_gemm_f64 PROPERTIES TIMEOUT 20
+    PASS_REGULAR_EXPRESSION "\"operation\":\"gemm\".*\"cpp_allocations\":0,.*\"provider\":\"axon\"")
+set_tests_properties(periodic_gemm_invalid PROPERTIES WILL_FAIL TRUE TIMEOUT 10)
 add_test(NAME periodic_slot COMMAND axon_periodic_bench --iterations 100 --slot)
 set_tests_properties(periodic_slot PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 20)
 add_test(NAME periodic_invalid_guard COMMAND axon_periodic_bench --guard-us 1000)
@@ -77,6 +83,7 @@ endfunction()
 axon_label(memory memory memory_io pool pool_allocations budget local_pool pool_lock_rollback pool_remote_reuse)
 axon_label(task channel completion thread_affinity slot_worker slot_close_drain slot_budget_recovery
     realtime periodic periodic_inline periodic_slot periodic_invalid_guard periodic_expired_origin first_result
+    periodic_gemm_f32 periodic_gemm_f64 periodic_gemm_invalid
     periodic_recovery periodic_backup_only periodic_recovery_budget local_peer pipeline numeric_worker)
 axon_label(runtime runtime runtime_config managed_runtime runtime_allocations resources batch network_policy)
 axon_label(profile profile rt_network rt_vm rt_scaling rt_scaling_profiles

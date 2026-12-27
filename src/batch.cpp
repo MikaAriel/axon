@@ -1,4 +1,5 @@
 #include "runtime_detail.hpp"
+#include "math_origin.hpp"
 #include "hardware_detail.hpp"
 #include "numeric_workspace.hpp"
 #include "paired.hpp"
@@ -129,11 +130,8 @@ public:
 
     const char* open([[maybe_unused]] int cap, [[maybe_unused]] const hardware::Profile& h) {
 #ifdef AXON_TBB_MODULE
-        Dl_info info{};
-        if (!dladdr(reinterpret_cast<void*>(axon_math_build_id), &info) || !info.dli_fname)
-            return nullptr;
         // Resolve only beside the loaded math library. No search on PATH.
-        const auto dir = std::filesystem::path(info.dli_fname).parent_path();
+        const auto dir = math_origin().parent_path();
         if (!dir.is_absolute()) return nullptr;
         // A finished arena can leave scheduler workers and their TLS alive.
         // Keep the module code mapped until process exit, even when the last

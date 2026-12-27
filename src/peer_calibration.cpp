@@ -1,10 +1,11 @@
 #include "runtime_detail.hpp"
 #include "paired.hpp"
 
-#ifdef AXON_LOCAL_RUNTIME
+#ifdef AXON_RUNTIME_LOCAL
 #include <axon/net/local.hpp>
 #include "net/work_queue.hpp"
-#else
+#endif
+#ifdef AXON_HAS_BULK
 #include <axon/net/peer.hpp>
 #endif
 #include <axon/task/thread.hpp>
@@ -23,12 +24,6 @@ std::size_t axon::bulk::detail::queue_storage_bytes(std::size_t slots) {
 #endif
 
 namespace axon::detail {
-#ifdef AXON_LOCAL_RUNTIME
-using Endpoint = bulk::LocalPeer;
-#else
-using Endpoint = bulk::Peer;
-#endif
-
 namespace {
 // The two runners are never active together. The semaphore handoff also
 // protects their common FFT workspace. Thread startup is outside the timer.
@@ -64,27 +59,18 @@ public:
         thread_.join();
     }
 };
-}
-
 // Change one variable at a time. Hold earlier choices fixed in both peers.
 // Only local handlers are used. Never open an application endpoint.
-benchmark::Samples measure_peer(const RuntimeOptions& o, const RuntimePlan& plan, PeerTrial trial) {
+template<class Endpoint>
+benchmark::Samples compare_endpoints(const RuntimeOptions& o, const RuntimePlan& plan, PeerTrial trial) {
     using namespace bulk;
     using namespace std::chrono;
-    Config config;
-    config.target = "axon-calibration";
-    config.max_bytes = config.inline_bytes = o.frame_bytes;
-    if (o.pool_policy == PoolPolicy::required) config.queue_slots = o.simultaneous;
+    auto config = axon::detail::thread_config(o, plan, "axon-calibration");
     auto receive = [](context, Bytes bytes) {
         return std::to_integer<std::uint64_t>(bytes.front()) * 256 +
                std::to_integer<std::uint64_t>(bytes.back());
     };
 
-    if (plan.pool) {
-        config.frame_pool.push_back(*plan.pool);
-        config.local_frame_pool = o.local_frame_pool;
-    }
-    config.request_slots = plan.request_slots;
     Endpoint base(config, receive);
     switch (trial) {
         case PeerTrial::frames: {
@@ -102,7 +88,7 @@ benchmark::Samples measure_peer(const RuntimeOptions& o, const RuntimePlan& plan
     }
     Endpoint candidate(config, receive);
 
-    std::vector<float> data;
+    std::vector<float, memory::BudgetAllocator<float>> data{memory::BudgetAllocator<float>{o.managed_budget}};
     std::optional<Transform> ordinary, separated;
     if (trial == PeerTrial::affinity && o.mixed_fft_points) {
         data.resize(3 * o.mixed_fft_points);
@@ -112,7 +98,8 @@ benchmark::Samples measure_peer(const RuntimeOptions& o, const RuntimePlan& plan
         separated.emplace(data, plan.hardware.cpus.front());
     }
     const auto bursts = std::max<std::size_t>(1, 8 / o.simultaneous);
-    std::vector<Pending> pending;
+    std::vector<Pending, memory::BudgetAllocator<Pending>> pending{
+        memory::BudgetAllocator<Pending>{o.managed_budget}};
     pending.reserve(o.simultaneous);
     std::byte marker{};
     const Producer fill = [&](std::span<std::byte> out) {
@@ -128,6 +115,8 @@ benchmark::Samples measure_peer(const RuntimeOptions& o, const RuntimePlan& plan
                 marker = std::byte(pair + i + 1);
                 auto frame = peer.prepare(o.frame_bytes, fill);
                 auto result = peer.ask({start + seconds(5)}, std::move(frame));
+                if (!result && o.managed_budget && result.error().reason == status::busy)
+                    throw std::bad_alloc{};
                 if (!result) throw std::runtime_error("calibration submit failed");
                 pending.push_back(std::move(*result));
             }
@@ -146,5 +135,18 @@ benchmark::Samples measure_peer(const RuntimeOptions& o, const RuntimePlan& plan
             throw std::runtime_error("calibration frame leak or pool miss");
         return static_cast<std::uint64_t>(ns);
     });
+}
+}  // namespace
+
+benchmark::Samples measure_peer(const RuntimeOptions& o, const RuntimePlan& plan, PeerTrial trial) {
+#ifdef AXON_RUNTIME_LOCAL
+    if (plan.thread_endpoint == ThreadEndpoint::local)
+        return compare_endpoints<bulk::LocalPeer>(o, plan, trial);
+#endif
+#ifdef AXON_HAS_BULK
+    if (plan.thread_endpoint == ThreadEndpoint::peer)
+        return compare_endpoints<bulk::Peer>(o, plan, trial);
+#endif
+    throw std::invalid_argument("unavailable thread endpoint");
 }
 }  // namespace axon::detail

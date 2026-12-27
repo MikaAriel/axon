@@ -160,6 +160,38 @@ void frames() {
     check(allocations.load() == before);
 }
 
+#ifdef AXON_HAS_LOCAL
+void local_pipeline() {
+    auto op = numeric_options(AXON_NUMERIC_MATMUL, 32, 16);
+    op.m = op.k = 16;
+    auto r = device::recommend({op, Profile::embedded, Workload::thread, PoolPolicy::required, 1});
+    auto budget = std::make_shared<memory::MemoryBudget>(1024 * 1024);
+    r.options.managed_budget = budget;
+    {
+        Runtime runtime(r.options);
+        auto plan = runtime.initialize().numeric.front();
+        task::NumericPipeline pipeline(plan, r.max_in_flight, budget);
+        bulk::LocalPeer peer(runtime.thread_config("local"), [](context, bulk::Bytes bytes) {
+            return bytes.size();
+        });
+        std::array<float,256> a{}, b{};
+        auto run = [&] {
+            auto submitted = pipeline.submit<float>(peer, context::for_timeout(std::chrono::seconds(5)), a, b);
+            check(submitted && submitted->get().value().reply == sizeof(a));
+        };
+        run();
+        const auto before = allocations.load();
+        for (int i = 0; i < 128; ++i) run();
+        check(allocations.load() == before);
+        const auto frames = peer.frame_pool_stats().value();
+        const auto requests = peer.request_pool_stats().value();
+        check(frames.reserved_bytes == sizeof(a) && frames.hits == 129 && !frames.growths && !frames.misses);
+        check(requests.hits == 129 && !requests.growths && !requests.misses);
+    }
+    check(budget->stats().reserved_bytes == 0);
+}
+#endif
+
 #ifndef AXON_NO_BULK
 void peer() {
     Runtime r({.optimization = Optimization::manual, .memory_budget = 2048,
@@ -193,6 +225,9 @@ void peer() {
 
 int main() {
     planned_numeric();
+#ifdef AXON_HAS_LOCAL
+    local_pipeline();
+#endif
     numeric<float>();
     numeric<double>();
     frames();

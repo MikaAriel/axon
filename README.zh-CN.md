@@ -16,14 +16,15 @@
 </p>
 
 <p align="center">
-  <strong>AXON</strong> 是面向 Linux 的 C++23 框架，提供内存池、CPU 和 GPU 数值计算、实时任务调度与进程间通信。
+  <strong>AXON</strong> 是面向 Linux 开发板和服务器的 C++23 框架。可预先分配内存池、准备执行计划，将 CPU 与 GPU 计算、通信和数据库写入交给专用工作线程。
 </p>
 
 <p align="center">
+  <a href="#快速开始">快速开始</a> ·
   <a href="#模块结构">模块结构</a> ·
+  <a href="#数据库">数据库</a> ·
   <a href="#构建">构建</a> ·
   <a href="#运行配置与性能档案">运行配置与性能档案</a> ·
-  <a href="#创建校准缓存">创建校准缓存</a> ·
   <a href="#为设备生成-rt-性能档案">生成 RT 性能档案</a>
 </p>
 
@@ -34,13 +35,66 @@
   <a href="#传输路径"><img src="docs/assets/readme/transport.svg" width="23%" alt="通信 · 传输路径"></a>
 </p>
 
+## 快速开始
+
+在 Linux 上使用 CMake 3.20 或更高版本，以及支持 C++23 的编译器和标准库。在 AXON 仓库根目录运行以下命令，将无需 gRPC 的 CPU 版 SDK 安装到 `build/sdk`，并查看可用的 CPU 和指令集。
+
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+  -DAXON_WITH_BULK=OFF -DBUILD_TESTING=OFF
+cmake --build build --parallel 2
+cmake --install build --prefix "$PWD/build/sdk"
+./build/sdk/bin/axon_profile --inspect
+mkdir -p build/example
+```
+
+在 `build/example/CMakeLists.txt` 中链接已安装的 SDK。
+
+```cmake
+cmake_minimum_required(VERSION 3.20)
+project(axon_demo LANGUAGES CXX)
+find_package(axon CONFIG REQUIRED)
+add_executable(axon_demo main.cpp)
+target_link_libraries(axon_demo PRIVATE axon::axon)
+```
+
+将以下代码保存为 `build/example/main.cpp`，计算 2×3 矩阵与向量的乘积。
+
+```cpp
+#include <axon/axon.hpp>
+#include <cstdio>
+
+int main() {
+    axon::Runtime runtime({.profile = axon::Profile::embedded, .numeric_only = true});
+    runtime.initialize();
+
+    const float a[]{1, 2, 3, 4, 5, 6}, x[]{1, 2, 3};
+    float y[2]{};
+    const axon::math::MatrixView<float> matrix{a, 2, 3};
+    auto plan = runtime.prepare_gemv(matrix, x, y);
+    if (plan.execute(matrix, x, y) != AXON_OK) return 1;
+    std::printf("%g %g\n", y[0], y[1]);
+}
+```
+
+在仓库根目录构建并运行，程序会输出 `14 32`。
+
+```bash
+cmake -S build/example -B build/demo -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_PREFIX_PATH="$PWD/build/sdk"
+cmake --build build/demo --parallel 2
+./build/demo/axon_demo
+```
+
+矩阵尺寸和内存布局相同时，可以复用 `plan`。`numeric_only` 会跳过整数运算校准和 oneTBB 初始化。如需并行执行批处理，请省略此选项。
+
 ## 模块结构
 
 | 模块 | 主要 API | 功能 |
 |---|---|---|
 | [运行时](include/axon/runtime.hpp) | `Runtime`, `RuntimeResources` | 查询 CPU 指令集和资源限制，选择计算内核，管理工作线程和内存预算 |
 | [内存](include/axon/memory.hpp) | `Pool`, `Arena`, `Frame` | 按大小预分配内存块，复用对象和帧，跨线程批量归还内存块 |
-| [数值计算](include/axon/numeric.hpp) | `NumericPlan` | 矩阵向量乘法和矩阵乘法（内置 SIMD 内核、OpenBLAS、oneMKL），实数和复数 FFT 及逆变换（内置内核、oneMKL） |
+| [数值计算](include/axon/numeric.hpp) | `NumericPlan`, `NumericBatchPlan` | 矩阵向量乘法和矩阵乘法（内置 SIMD 内核、OpenBLAS、oneMKL），实数和复数 FFT 及逆变换（内置内核、oneMKL） |
 | [数组与计算图](docs/arrays.ko.md) | `ArrayContext`, `ArrayPlan` | 管理 CPU 和 CUDA 数组，分配页锁定主机内存和 GPU 显存，在不同算子之间复用中间缓冲区 |
 | [实时任务](docs/rt-slots.ko.md) | `PeriodicTimer`, `SlotWorker` | 周期性执行任务，通过固定槽位提交任务并收取结果，绑定 CPU，锁定内存 |
 | [本地通信](docs/local-pipeline.ko.md) | `LocalPeer`, `SlotHub` | 进程内工作线程与消息队列，进程间共享内存槽位 |
@@ -52,9 +106,26 @@
 
 [`memory::Pool`](include/axon/memory/pool.hpp) 用 `{块大小（字节）, 初始块数, 最大块数}` 定义每个内存块规格。`{1024, 8, 8}` 预先分配 8 个 1 KiB 的块，`{1024, 2, 8}` 则从 2 个块开始，按需扩展至 8 个。当 8 个块都在使用时，`pool.try_acquire(1024)` 会返回 `status::busy` 错误。
 
+`embedded` 指定运行策略。运行时的帧池默认关闭。使用 `./build/axon_profile --memory-budget 8192 --frame-bytes 1024 --simultaneous 8 --pool-policy required` 可固定预分配 8 个 1 KiB 的内存块。
+
 ### 线程本地内存池与请求存储
 
 `Pool::local` 只允许创建内存池的线程申请内存块，并批量回收其他线程归还的块。用 `pool.release_frames(frames, 32)` 可以批量归还来自同一内存池的帧。在 [`Peer` 配置](bulk.example.yaml)中，`frame_pool` 指定帧存储池，`queue_slots` 设置队列容量，`request_slots` 设置等待响应的请求可用的槽位数。
+
+使用 `pool.copy_body(body)` 可将完整数据一次复制到池中的内存块。头部与正文分开时可用 `peer.copy_body(prefix, body)` 合并。只写入部分数据时，`pool.try_frame(size, fill)` 会将未写入的字节保持为零。
+
+### 批处理与设备选择
+
+在自动模式下，若 oneTBB 可用，`Runtime::prepare_numeric_batch()` 会根据任务数和预计空闲时间比较串行与并行执行。`run_numeric_batch()` 复用选定的计划，执行时不会加入校准用的等待时间。
+
+`runtime.arrays()` 默认在输入所在的设备上执行。对于主机输入，`ArrayContext::tune()` 可比较 CPU 与 CUDA 的执行成本，包括数据传输和同步。启用 `copy_never` 后，AXON 会拒绝需要由其复制数据的计划。
+
+### 数据库
+
+启用所需的驱动即可构建 `axon::db`。每个 `db::Pool` 使用一个驱动并连接一个数据库。连接借用、`:name` 参数绑定、事务和批量写入使用统一接口。SQL 语法由所选数据库决定。
+
+- [`db::query_array()`](include/axon/db/array.hpp) 将查询结果写入池中的内存块，直接以只读 FP64 数组的形式提供。内存池耗尽时会在读取下一行前返回 `status::busy`。
+- [`db::Worker`](include/axon/db/worker.hpp) 在专用线程中执行写入。周期任务通过 `try_submit()` 将请求提交到固定槽位，再通过 `try_take()` 获取提交结果。
 
 ### 传输路径
 
@@ -65,32 +136,30 @@
 
 ## 构建
 
-在 Linux 上准备 CMake 3.20 或更高版本以及支持 C++23 的编译器。在 AXON 仓库根目录运行以下命令，构建 CPU 运行时和性能分析工具。
-
-```bash
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
-  -DAXON_WITH_BULK=OFF -DBUILD_TESTING=ON
-cmake --build build --parallel 2 --target axon_profile axon_rt_profile
-```
-
-将 AXON 放在应用项目的 `axon/` 目录中，在源文件中引入[统一头文件](include/axon/axon.hpp) `<axon/axon.hpp>`。在上层项目的 `CMakeLists.txt` 中将服务目标链接到 AXON。
+独立构建并设置 `AXON_WITH_BULK=OFF` 时可安装 SDK。如需直接集成源码，请将仓库放在应用的 `axon/` 目录下，并将示例中的 `find_package` 替换为以下两行。[统一头文件](include/axon/axon.hpp)会引入已启用的模块。
 
 ```cmake
 set(AXON_WITH_BULK OFF)
 add_subdirectory(axon)
-target_link_libraries(my_service PRIVATE axon::axon)
 ```
 
 | CMake 选项 | 默认值 | 功能 |
 |---|---|---|
+| `AXON_CPU_TARGET` | `PORTABLE` | 面向多种设备的基础指令集。仅在目标设备上编译时可选 `NATIVE` |
+| `AXON_WITH_RUNTIME_C` | `ON` | C 运行时和数组桥接库。需单独链接 `axon::runtime_c` |
 | `AXON_WITH_TBB`, `AXON_WITH_OPENBLAS`, `AXON_WITH_ONEMKL` | `AUTO` | 自动查找可用的批处理并行计算和数值计算模块 |
 | `AXON_WITH_CUDA` | `OFF` | [CUDA 驱动、cuBLAS、cuFFT](docs/cuda-engine.ko.md) |
-| `AXON_WITH_LOCAL`, `AXON_WITH_SHM_SLOTS` | `OFF` | 分别启用本地工作线程和共享内存槽位 |
+| `AXON_WITH_LOCAL`, `AXON_WITH_SHM_SLOTS` | `OFF` | 分别启用本地工作线程与共享槽位。使用共享槽位时需单独链接 `axon::shm_slots` |
 | `AXON_WITH_BULK` | `ON` | 基于 gRPC、Protobuf 和 yaml-cpp 的通信模块及 [YAML 运行时配置](runtime.example.yaml) |
+| `AXON_WITH_MDNS` | 自动检测 | 启用 Bulk 且检测到 `avahi-core` 时默认开启 |
 | `AXON_WITH_RDMA` | `OFF` | 在 Bulk 中使用 rdma-core 的 rsockets 接口 |
 | `AXON_WITH_DB` | `OFF` | 用于自定义驱动的通用数据库模块 |
 | `AXON_WITH_POSTGRESQL`, `AXON_WITH_SQLITE` | `OFF` | 分别启用 PostgreSQL 和 SQLite 驱动 |
 | `AXON_WITH_MYSQL`, `AXON_WITH_DUCKDB`, `AXON_WITH_ODBC`, `AXON_WITH_ADBC` | `OFF` | 支持 MySQL、MariaDB、DuckDB、ODBC 和 Arrow ADBC |
+
+OpenBLAS 模块需要专用的 PIC 静态库 `libaxon_ob_openblas.a`。oneMKL 支持 Linux x86-64。具体要求见[数值计算模块的检测逻辑](cmake/NumericProviders.cmake)。
+
+C 接口使用 `AXON_RUNTIME_OPTIONS_INIT` 初始化选项，通过 `axon_runtime_create` 和 `axon_runtime_destroy` 管理运行时。现有的[带版本号的 ABI 符号](include/axon/abi/runtime.h)仍可使用。
 
 ## 运行配置与性能档案
 
@@ -98,7 +167,7 @@ target_link_libraries(my_service PRIVATE axon::axon)
 |---|---|---|
 | 运行策略 | 指定运行时选择实现的标准 | `RuntimeOptions.profile` 或 [`runtime.profile`](runtime.example.yaml) |
 | 校准缓存 | 在相同的设备和工作负载下复用 CPU 校准数据 | `<cache-dir>/axon-<缓存键校验和>.profile` |
-| [数据库校准缓存](docs/database.ko.md) | 选择 SQLite 和 PostgreSQL 的批量大小和流水线设置 | `<cache-dir>/axon-db-<key>.profile` |
+| [数据库校准缓存](docs/database.ko.md) | 选择 SQLite 和 PostgreSQL 的批量大小以及 PostgreSQL 的流水线设置 | `<cache-dir>/axon-db-<key>.profile` |
 | 设备 RT 性能档案 | 记录 Linux PREEMPT_RT 下不同工作进程数对应的周期任务执行情况 | `benchmarks/rt-scaling/<target>/<UTC 时间戳>.json` |
 
 ### 根据运行环境自动配置
@@ -114,31 +183,33 @@ target_link_libraries(my_service PRIVATE axon::axon)
 
 ### 创建校准缓存
 
-`--inspect` 将允许使用的 CPU 列表、指令集、缓存大小和 NUMA 拓扑写入标准输出。要保存校准数据，请创建专用目录并用 `--cache-dir` 指定路径。
+`--inspect` 仅显示硬件信息。以下命令为 64×256 矩阵向量乘法和 1,024 点实数 FFT 校准计算内核。缓存目录只应允许当前用户访问。
 
 ```bash
-./build/axon_profile --inspect
 cache_dir="$HOME/.cache/axon"
 mkdir -p -m 700 "$cache_dir"
-./build/axon_profile --profile embedded --cache-dir "$cache_dir"
+./build/axon_profile --profile embedded --cache-dir "$cache_dir" \
+  --tune-kernels --numeric matmul,f32,auto,64,1,256 --numeric rfft,f32,auto,1024
 ```
 
 首次写入时，工具显示 `cache=written`。使用相同的构建版本、设备和任务配置再次运行时，命中缓存后会显示 `cache=hit`。`--retune` 会重新校准，`--cache-only` 则在未命中缓存时跳过校准。
 
-以下 C++ 示例将第一个命令行参数指定的目录赋给 `RuntimeOptions.cache_directory`。如果未指定目录，运行时不会将校准数据写入文件。
+在 C++ 中，初始化前设置 `RuntimeOptions.cache_directory`。留空时不会保存文件。
 
-```cpp
-#include <axon/axon.hpp>
+### 创建数据库校准缓存
 
-int main(int argc, char** argv) {
-    if (argc != 2) return 1;
-    axon::Runtime runtime({
-        .profile = axon::Profile::embedded,
-        .cache_directory = argv[1]
-    });
-    runtime.initialize();
-}
+安装 SQLite 3.37 或更高版本的开发文件后，使用 [`axon_db_profile`](tools/db_profile.cpp) 在临时文件上比较批量大小。工具以 JSON 格式输出结果并删除临时数据库。
+
+```bash
+cmake -S . -B build-sqlite -DCMAKE_BUILD_TYPE=Release \
+  -DAXON_WITH_BULK=OFF -DAXON_WITH_SQLITE=ON -DBUILD_TESTING=OFF
+cmake --build build-sqlite --parallel 2 --target axon_db_profile
+cache_dir="$HOME/.cache/axon"
+mkdir -p -m 700 "$cache_dir"
+./build-sqlite/axon_db_profile --driver sqlite --profile embedded --cache-dir "$cache_dir"
 ```
+
+应用初始化时，使用与运行条件匹配的键调用 [`load_batch_profile()` 和 `configure_batch()`](include/axon/db/profile.hpp)。`configure_batch()` 设置 PostgreSQL 的流水线上限。应用根据建议行数 `rows` 组织批量写入。`rows=0` 表示没有符合条件的候选方案。[PostgreSQL 配置生成步骤](docs/database.ko.md#db-프로파일-만들기)
 
 ### 为设备生成 RT 性能档案
 
@@ -147,7 +218,8 @@ int main(int argc, char** argv) {
 目标设备需要 Python 3 和 PREEMPT_RT 内核。运行账户需要具备设置 `SCHED_FIFO` 调度策略和锁定内存的权限。在上述构建目录中编译周期任务工具，然后查看 `axon_rt_profile` 输出中的 `allowed_cpus`，确认可用的逻辑 CPU 编号。
 
 ```bash
-cmake --build build --parallel 2 --target axon_periodic_bench
+cmake -S . -B build -DBUILD_TESTING=ON
+cmake --build build --parallel 2 --target axon_periodic_bench axon_rt_profile axon_profile
 ./build/axon_rt_profile
 ```
 

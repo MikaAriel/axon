@@ -1,9 +1,10 @@
-// One prepared 256x256 GEMV per absolute 1ms period. Keep all scheduled
+// Default to the historical 256x256 GEMV every 1ms. Keep all scheduled
 // releases in the denominator, even when a wake-up crosses several periods.
 // --origin-ns and the absolute timestamps use this Linux system's CLOCK_MONOTONIC.
 #include <axon/runtime.hpp>
 #include <axon/task/periodic.hpp>
 #include <axon/task/slot_worker.hpp>
+#include "periodic_allocations.hpp"
 
 #include <sched.h>
 #include <sys/mman.h>
@@ -25,8 +26,6 @@ using namespace std::chrono_literals;
 using Clock = axon::clock;
 using Tick = Clock::time_point;
 using Worker = task::SlotWorker<unsigned, unsigned>;
-constexpr auto period = 1ms;
-constexpr unsigned n = 256;
 
 void require(bool ok, const char* error) {
     if (!ok) throw std::runtime_error(error);
@@ -35,6 +34,7 @@ void require(bool ok, const char* error) {
 struct Options {
     int cpu{-1}, worker{-1}, priority{};
     unsigned iterations{1000}, guard_us{};
+    unsigned gemm{}, precision{32}, period_us{1000};
     bool lock{}, strict{}, require_rt{}, slot{};
     std::optional<Tick> origin;
 };
@@ -68,6 +68,12 @@ Options parse(int argc, char** argv) {
                 o.priority = num;
             } else if (arg == "--guard-us") o.guard_us = num;
             else if (arg == "--iterations") o.iterations = num;
+            else if (arg == "--period-us") o.period_us = num;
+            else if (arg == "--precision") o.precision = num;
+            else if (arg == "--gemm") {
+                require(num == 16 || num == 32 || num == 64, "GEMM size must be 16, 32 or 64");
+                o.gemm = num;
+            }
             else throw std::invalid_argument("unknown option");
         }
     }
@@ -78,7 +84,10 @@ Options parse(int argc, char** argv) {
         for (int cpu : cpus) if (cpu != o.cpu) { o.worker = cpu; break; }
     require(o.cpu != o.worker, "select different producer and worker CPUs");
     require(o.iterations && o.iterations <= 1800000, "iterations must be in 1..1800000");
-    require(o.guard_us < 1000, "guard must be shorter than one period");
+    require(o.period_us <= 1000000 && o.guard_us < o.period_us,
+            "period must be in 1..1000000 us and longer than guard");
+    require(o.precision == 32 || (o.gemm && o.precision == 64), "expected 32 or 64 bit GEMM");
+    require(o.gemm || o.period_us == 1000, "historical GEMV uses a fixed 1 ms period");
     return o;
 }
 
@@ -109,28 +118,45 @@ rusage usage() {
     return r;
 }
 
+template<class T>
 int run(Options o) {
     if (o.slot && o.worker < 0) {
         std::cerr << "slot comparison requires two allowed CPUs\n";
         return 77;
     }
     const auto guard = std::chrono::microseconds(o.guard_us);
+    const auto period = std::chrono::microseconds(o.period_us);
+    const auto n = o.gemm ? o.gemm : 256u;
+    const auto cols = o.gemm ? o.gemm : 1u;
     const task::RealtimeOptions rt{
         .scheduler = o.priority ? task::Scheduler::fifo : task::Scheduler::normal,
         .priority = o.priority, .stack_prefault_bytes = 16384, .require_rt_kernel = o.require_rt};
     task::validate_realtime(rt);
     Runtime runtime({.calibration_budget_bytes = 0, .backend = Parallel::serial, .numeric_only = true});
     runtime.initialize();
-    std::vector<float> weights(n*n), input(n), output(n);
-    for (unsigned i = 0; i < n; ++i) {
+    std::vector<T> weights(n*n), input(n*cols), output(n*cols), reference(o.gemm ? n*n : 0);
+    if (o.gemm) {
+        // Small integers make the independent reference exact for both precisions.
+        // Change B[0,0] each period. Only the first output column needs correction.
+        for (unsigned i = 0; i < n*n; ++i) {
+            weights[i] = int((i*37+3)%17) - 8;
+            input[i] = int((i*13+7)%19) - 9;
+        }
+        input[0] = 0;
+        for (unsigned i = 0; i < n; ++i)
+            for (unsigned j = 0; j < n; ++j)
+                for (unsigned k = 0; k < n; ++k)
+                    reference[i*n+j] += weights[i*n+k] * input[k*n+j];
+    } else for (unsigned i = 0; i < n; ++i) {
         weights[i*n+i] = 2;
         weights[i*n+(i+1)%n] = -1;
         weights[i*n+(i+3)%n] = 1;
         input[i] = int(i%17) - 8;
     }
-    const math::MatrixView<float> matrix{weights, n, n};
-    auto plan = runtime.prepare_gemv(matrix, input, output);
-    auto calculate = [&] { return plan.execute(matrix, input, output) == AXON_OK; };
+    const math::MatrixView<T> matrix{weights, n, n}, rhs{input, n, cols};
+    auto plan = runtime.prepare_matmul(matrix, rhs, output);
+    require(plan.provider() == AXON_NUMERIC_AXON, "periodic benchmark needs the built-in provider");
+    auto calculate = [&] { return plan.execute(matrix, rhs, output) == AXON_OK; };
     std::optional<Worker> worker;
     Series resume(o.iterations), release(o.iterations), queue(o.worker >= 0 ? o.iterations : 0),
            service(o.iterations), wall(o.iterations);
@@ -138,8 +164,9 @@ int run(Options o) {
     rusage before{}, after{};
     Tick origin, measured_end;
     int pinned_cpu{-1};
+    std::size_t allocations{};
     auto request = [&](unsigned i, Tick due, Tick deadline, bool sample) {
-        input[i%n] = int(i%31) - 15;
+        input[o.gemm ? 0 : i%n] = int(i%31) - 15;
         std::ranges::fill(output, -999.0f);
         Tick end;
         std::uint64_t service_ns;
@@ -177,11 +204,16 @@ int run(Options o) {
                 ++rejected;
                 return;
             }
-            require(calculate(), "inline GEMV failed");
+            require(calculate(), "inline calculation failed");
             end = Clock::now();
             service_ns = ns(end - start);
         }
-        for (unsigned j = 0; j < n; ++j)
+        if (o.gemm) {
+            for (unsigned j = 0; j < n*n; ++j) {
+                const auto correction = j % n == 0 ? weights[j] * input[0] : T{};
+                require(output[j] == reference[j] + correction, "wrong GEMM result");
+            }
+        } else for (unsigned j = 0; j < n; ++j)
             require(output[j] == 2*input[j]-input[(j+1)%n]+input[(j+3)%n], "wrong GEMV result");
         if (!sample) return;
         ++verified;
@@ -217,6 +249,7 @@ int run(Options o) {
             require(origin > now && origin - now <= 5s,
                     "--origin-ns must be in the next 5 seconds after warmup");
             task::PeriodicTimer timer(origin, period, guard);
+            const auto allocated_before = cpp_allocations.load(std::memory_order_relaxed);
             for (unsigned i = 0; i < o.iterations;) {
                 const auto target = timer.next_release();
                 const auto tick = timer.wait();
@@ -231,6 +264,7 @@ int run(Options o) {
                 request(i++, tick->scheduled, tick->deadline, true);
             }
             measured_end = Clock::now();
+            allocations = cpp_allocations.load(std::memory_order_relaxed) - allocated_before;
             after = usage();
         } catch (...) { failed = std::current_exception(); }
     }, std::nullopt, rt);
@@ -244,6 +278,10 @@ int run(Options o) {
                r.ru_utime.tv_usec + r.ru_stime.tv_usec;
     };
     std::cout << std::boolalpha << "{\"dispatch\":\"" << (worker ? "slot" : "inline")
+              << "\",\"operation\":\"" << (o.gemm ? "gemm" : "gemv")
+              << "\",\"precision\":" << o.precision << ",\"size\":" << n
+              << ",\"cpp_allocations\":" << allocations
+              << ",\"provider\":\"axon\",\"kernel\":\"" << plan.kernel_name()
               << "\",\"cpu\":" << o.cpu << ",\"worker_cpu\":" << o.worker
               << ",\"rt_kernel\":" << task::realtime_kernel() << ",\"fifo_priority\":" << o.priority
               << ",\"lock_current\":" << o.lock << ",\"period_ns\":" << ns(period)
@@ -267,12 +305,14 @@ int run(Options o) {
     service.print("service_ns");
     wall.print("scheduled_to_completion_ns");
     std::cout << "}\n";
-    return !verified || (o.strict && missed) ? 1 : 0;
+    const bool faults = after.ru_minflt != before.ru_minflt || after.ru_majflt != before.ru_majflt;
+    return !verified || (o.strict && (missed || faults || allocations)) ? 1 : 0;
 }
 } // namespace
 
 int main(int argc, char** argv) try {
-    return run(parse(argc, argv));
+    const auto o = parse(argc, argv);
+    return o.precision == 64 ? run<double>(o) : run<float>(o);
 } catch (const std::exception& error) {
     std::cerr << "axon_periodic_bench: " << error.what() << '\n';
     return 2;

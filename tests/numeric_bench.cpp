@@ -1,6 +1,8 @@
 // Measure one native call per sample. Prepare the plans, input and reference
 // first. Alternate the order of each pair and check both outputs after timing.
 #include <axon/math.hpp>
+#include <axon/numeric.hpp>
+#include "../src/numeric_kernel.hpp"
 
 #include <algorithm>
 #include <array>
@@ -12,6 +14,7 @@
 #include <limits>
 #include <random>
 #include <stdexcept>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -27,7 +30,7 @@ void require_close(const std::vector<T>& actual, const std::vector<T>& expected,
             throw std::runtime_error("incorrect numeric benchmark result");
 }
 
-void pairs(auto&& before, auto&& run, auto&& verify, auto&& record) {
+void pairs(auto&& before, auto&& run, auto&& verify, auto&& record, const char* candidate = "auto") {
     for (int trial = -4; trial < 40; ++trial) {
         for (int position = 0; position < 2; ++position) {
             const int mode = (trial + position) % 2 != 0;
@@ -39,7 +42,7 @@ void pairs(auto&& before, auto&& run, auto&& verify, auto&& record) {
             verify();
             if (trial >= 0) {
                 record(mode);
-                std::cout << ',' << trial << ',' << (mode ? "auto" : "baseline") << ','
+                std::cout << ',' << trial << ',' << (mode ? candidate : "baseline") << ','
                           << std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count() << '\n';
             }
         }
@@ -125,6 +128,94 @@ void real_transforms(size_t n) {
 }
 
 template<Real T>
+void scalar_case(unsigned op, size_t m, size_t n, size_t k) {
+    constexpr const char* operations[]{"", "matmul", "fft", "ifft", "rfft", "irfft"};
+    const bool matrix = op == AXON_NUMERIC_MATMUL;
+    const bool complex = op == AXON_NUMERIC_FFT || op == AXON_NUMERIC_IFFT;
+    auto s = axon::numeric_options(op, 8 * sizeof(T), n);
+    s.m = m;
+    s.k = s.lda = k;
+    s.ldb = matrix ? n : 0;
+    s.inplace = complex;
+    const auto trials = axon::detail::scalar_trials(s);
+    s.kernel = AXON_MATH_KERNEL_BASELINE;
+    const auto baseline = axon::detail::bind_numeric_kernel(s);
+    if (!baseline.run) throw std::runtime_error("scalar reference unavailable");
+    const size_t bins = 2 * (n / 2 + 1);
+    std::vector<T> a(matrix ? m * k : complex ? 2 * n : op == AXON_NUMERIC_IRFFT ? bins : n);
+    std::vector<T> b(k * n), table(matrix ? 0 : n);
+    std::vector<T> out(matrix ? m * n : complex ? 2 * n : op == AXON_NUMERIC_RFFT ? bins : n);
+    std::minstd_rand random(114);
+    auto sample = [&] { return (int(random() % 2049) - 1024) / T(1024); };
+    std::ranges::generate(a, sample);
+    std::ranges::generate(b, sample);
+    if (!matrix) FftPlan<T>::prepare(table, NumericKernel::baseline).value();
+    auto reset = [&] {
+        if (complex) std::ranges::copy(a, out.begin());
+        else std::ranges::fill(out, std::numeric_limits<T>::quiet_NaN());
+    };
+    auto run = [&](const auto& kernel) {
+        kernel.run(s, table.data(), complex ? out.data() : a.data(), b.data(), out.data());
+        return AXON_OK;
+    };
+    reset();
+    run(baseline);
+    const auto expected = out;
+    auto verify = [&] {
+        if (out != expected) throw std::runtime_error("scalar benchmark mismatch");
+    };
+    auto record = [&](const char* candidate, const char* path) {
+        std::cout << (matrix && n == 1 ? "gemv" : operations[op]) << ',' << s.precision
+                  << ',' << m << ',' << n << ',' << k << ',' << candidate << ',' << path;
+    };
+    for (unsigned i = 0; i < trials.count; ++i) {
+        const auto& candidate = trials.entries[i];
+        pairs(reset, [&](int mode) { return run(mode ? candidate : baseline); }, verify,
+              [&](int mode) { record(candidate.name, mode ? candidate.name : baseline.name); }, "trial");
+    }
+    if (!complex) return;
+    // Time phases separately from the paired runs. Clock and indirect-call
+    // overhead make these diagnostic samples unsuitable for kernel selection.
+    axon::detail::FftPhases phases;
+    if (!axon::detail::axon_fft_phases_v1(s, phases, sizeof(phases)))
+        throw std::runtime_error("scalar FFT phases unavailable");
+    for (int trial = -4; trial < 40; ++trial) {
+        reset();
+        auto time = [&](auto phase) {
+            const auto start = Clock::now();
+            phase(out.data(), table.data(), n);
+            return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count();
+        };
+        const auto permutation = time(phases.permutation);
+        const auto butterflies = time(phases.butterflies);
+        const auto normalization = phases.normalization ? time(phases.normalization) : 0;
+        verify();
+        if (trial < 0) continue;
+        auto report = [&](const char* name, auto ns) {
+            record(name, baseline.name);
+            std::cout << ',' << trial << ",phase," << ns << '\n';
+        };
+        report("permutation", permutation);
+        report("butterflies", butterflies);
+        if (phases.normalization) report("normalization", normalization);
+    }
+}
+
+template<Real T>
+void scalar_suite(bool large) {
+    for (size_t n : {16, 32, 64, 128, 256}) {
+        if (!large && n > 64) break;
+        scalar_case<T>(AXON_NUMERIC_MATMUL, n, n, n);
+    }
+    scalar_case<T>(AXON_NUMERIC_MATMUL, 37, 67, 113);
+    scalar_case<T>(AXON_NUMERIC_MATMUL, 64, 1, 256);
+    scalar_case<T>(AXON_NUMERIC_MATMUL, 257, 1, 257);
+    for (size_t n : {256, 1024, 4096})
+        for (auto op : {AXON_NUMERIC_FFT, AXON_NUMERIC_IFFT, AXON_NUMERIC_RFFT, AXON_NUMERIC_IRFFT})
+            scalar_case<T>(op, 0, n, 0);
+}
+
+template<Real T>
 void run() {
     for (size_t n : {8, 32, 64, 128, 256}) matrices<T>(n, n, n);
     matrices<T>(37, 67, 113);
@@ -135,7 +226,18 @@ void run() {
 }
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc != 1) {
+        const std::string_view mode = argv[1];
+        if (argc != 2 || (mode != "--scalar" && mode != "--scalar-large")) {
+            std::cerr << "usage: axon_numeric_bench [--scalar|--scalar-large]\n";
+            return 2;
+        }
+        std::cout << "op,bits,m,n,k,comparison,path,pair,mode,ns\n";
+        scalar_suite<float>(mode == "--scalar-large");
+        scalar_suite<double>(mode == "--scalar-large");
+        return 0;
+    }
     std::cout << "op,bits,m,n,k,workspace_bytes,path,pair,mode,ns\n";
     run<float>();
     run<double>();

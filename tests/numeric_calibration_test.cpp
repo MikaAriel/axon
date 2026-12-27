@@ -16,7 +16,7 @@ namespace {
 using namespace axon;
 using namespace axon::detail;
 using Shape = axon_numeric_options_v1;
-using Candidates = std::array<NumericCandidate, 4>;
+using Candidates = NumericCandidates;
 namespace fs = std::filesystem;
 
 void check(bool ok, std::source_location at = std::source_location::current()) {
@@ -146,13 +146,13 @@ void aligned_trials() {
     MatrixRunner runner;
     Candidates c{};
     c[1] = {&runner, MatrixRunner::run, "axon"};
-    c[internal_baseline] = {&runner, MatrixRunner::run, "baseline"};
+    c[internal_kernel] = {&runner, MatrixRunner::run, "baseline"};
     NumericAlignment positions{4,12,28};
     auto tune = [&] { return calibrate_numeric(options, p, matrix(), c, positions); };
     auto initial = tune();
     check(initial.cache == CacheStatus::written && initial.peak_bytes == 1180);
     check(runner.observed.a == 4 && runner.observed.b == 12 && runner.observed.out == 28);
-    check(initial.compute[internal_baseline].pairs == 20 && !initial.compute[AXON_NUMERIC_OPENBLAS].pairs);
+    check(initial.compute[internal_kernel].pairs == 20 && !initial.compute[AXON_NUMERIC_OPENBLAS].pairs);
     runner.calls = 0;
     check(tune().cache == CacheStatus::hit && !runner.calls);
     // A smaller scratch allowance can replay the very same measurements.
@@ -160,9 +160,9 @@ void aligned_trials() {
     options.calibration_budget_bytes = 0;
     auto replay = tune();
     check(replay.cache == CacheStatus::hit && !replay.peak_bytes && !runner.calls);
-    c[internal_baseline].fingerprint = "replaced";
+    c[internal_kernel].fingerprint = "replaced";
     check(tune().skipped == "calibration_budget" && !runner.calls);
-    c[internal_baseline].fingerprint = "baseline";
+    c[internal_kernel].fingerprint = "baseline";
     options.retune = true;
     check(tune().skipped == "calibration_budget" && !runner.calls);
     options.retune = false;
@@ -175,7 +175,7 @@ void aligned_trials() {
     check(tune().skipped == "cache_miss" && !runner.calls);
     options.cache_only = false;
     options.calibration_budget_bytes = 1179;
-    check(tune().reasons[internal_baseline] == "calibration_budget" && !runner.calls);
+    check(tune().reasons[internal_kernel] == "calibration_budget" && !runner.calls);
     options.calibration_budget_bytes = 1180;
     // Simulate a mask change after the preparing thread sampled its environment.
     p.hardware.cpus.push_back(-1);
@@ -308,6 +308,69 @@ struct Transform {
     }
 };
 
+void scalar_plans() {
+    Temp directory;
+    // Three FP32 columns keep AUTO on the baseline on every SIMD target.
+    auto s = numeric_options(AXON_NUMERIC_MATMUL, 32, 3);
+    s.m = 3;
+    s.k = 65;
+    s.axon_only = true;
+    RuntimeOptions options{.profile = Profile::embedded, .cache_directory = directory.path,
+                           .backend = Parallel::serial, .numeric_only = true};
+    auto prepare = [&] {
+        Runtime runtime(options);
+        runtime.initialize();
+        return runtime.prepare_numeric(s);
+    };
+    auto baseline = prepare();
+    auto unchanged = [](const NumericPlan& p) {
+        check(std::string_view(p.kernel_name()) == "baseline");
+        check(p.diagnostics().contains(R"("kernel":"baseline")"));
+    };
+    unchanged(baseline);
+    check(!baseline.diagnostics().contains("kernel_trials"));
+    options.tune_kernels = true;
+    options.cache_only = true;
+    auto miss = prepare();
+    unchanged(miss);
+    check(miss.diagnostics().contains(R"("kernel_comparison":"cache_miss")"));
+    options.cache_only = false;
+    options.expected_calls = 5;
+    auto short_run = prepare();
+    unchanged(short_run);
+    check(short_run.diagnostics().contains("short_lifetime"));
+    options.expected_calls = 0;
+    options.prepare_budget_us = 1;
+    auto timed_out = prepare();
+    unchanged(timed_out);
+    check(timed_out.diagnostics().contains(R"("kernel_comparison":"time_budget")"));
+    options.prepare_budget_us = 0;
+    auto measured = prepare();
+    check(measured.diagnostics().contains(R"("kernel_cache":"written")"));
+    check(measured.diagnostics().contains("scalar_hoist") && measured.diagnostics().contains("scalar_2x2"));
+    check(measured.diagnostics().contains(std::string("\"kernel\":\"") + measured.kernel_name() + "\""));
+    options.cache_only = true;
+    options.calibration_budget_bytes = 0;
+    auto replay = prepare();
+    check(replay.diagnostics().contains(R"("kernel_cache":"hit")"));
+    check(std::string_view(replay.kernel_name()) == measured.kernel_name());
+    std::array<float, 195> a, b;
+    a.fill(1);
+    b.fill(2);
+    std::array<float, 9> out{};
+    check(replay.execute(a.data(), a.size(), b.data(), b.size(), out.data(), out.size()) == AXON_OK);
+    check(std::ranges::all_of(out, [](float v) { return v == 130; }));
+    s.kernel = AXON_MATH_KERNEL_BASELINE;
+    auto forced = prepare();
+    unchanged(forced);
+    check(!forced.diagnostics().contains("kernel_trials"));
+    s.kernel = AXON_MATH_KERNEL_AUTO;
+    s.provider = AXON_NUMERIC_AXON;
+    auto explicit_axon = prepare();
+    unchanged(explicit_axon);
+    check(!explicit_axon.diagnostics().contains("kernel_trials"));
+}
+
 void transforms() {
     Transform fixture;
     auto& s = fixture.s;
@@ -337,5 +400,6 @@ int main() {
     cached();
     cached(Profile::embedded);
     cached(Profile::throughput);
+    scalar_plans();
     transforms();
 }

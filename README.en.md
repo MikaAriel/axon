@@ -16,14 +16,15 @@
 </p>
 
 <p align="center">
-  <strong>AXON</strong> is a C++23 framework for Linux that provides memory pools, CPU and GPU numerical computing, real-time scheduling and interprocess communication.
+  <strong>AXON</strong> is a C++23 framework for Linux boards and servers. Prepare memory pools and execution plans ahead of time, then delegate CPU and GPU computation, communication and database writes to dedicated workers.
 </p>
 
 <p align="center">
+  <a href="#quick-start">Quick start</a> ·
   <a href="#modules">Modules</a> ·
+  <a href="#databases">Databases</a> ·
   <a href="#build">Build</a> ·
   <a href="#profiles">Profiles</a> ·
-  <a href="#create-a-calibration-cache">Calibration cache</a> ·
   <a href="#create-an-rt-profile-for-a-device">Device RT profiles</a>
 </p>
 
@@ -34,13 +35,66 @@
   <a href="#transport"><img src="docs/assets/readme/transport.svg" width="23%" alt="Transport · Communication paths"></a>
 </p>
 
+## Quick start
+
+Use Linux, CMake 3.20 or later, and a C++23 compiler and standard library. From the AXON repository root, install the CPU SDK in `build/sdk` without gRPC and inspect the available CPUs and instruction sets.
+
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+  -DAXON_WITH_BULK=OFF -DBUILD_TESTING=OFF
+cmake --build build --parallel 2
+cmake --install build --prefix "$PWD/build/sdk"
+./build/sdk/bin/axon_profile --inspect
+mkdir -p build/example
+```
+
+Link the installed SDK in `build/example/CMakeLists.txt`.
+
+```cmake
+cmake_minimum_required(VERSION 3.20)
+project(axon_demo LANGUAGES CXX)
+find_package(axon CONFIG REQUIRED)
+add_executable(axon_demo main.cpp)
+target_link_libraries(axon_demo PRIVATE axon::axon)
+```
+
+Save the following code in `build/example/main.cpp` to multiply a 2×3 matrix by a vector.
+
+```cpp
+#include <axon/axon.hpp>
+#include <cstdio>
+
+int main() {
+    axon::Runtime runtime({.profile = axon::Profile::embedded, .numeric_only = true});
+    runtime.initialize();
+
+    const float a[]{1, 2, 3, 4, 5, 6}, x[]{1, 2, 3};
+    float y[2]{};
+    const axon::math::MatrixView<float> matrix{a, 2, 3};
+    auto plan = runtime.prepare_gemv(matrix, x, y);
+    if (plan.execute(matrix, x, y) != AXON_OK) return 1;
+    std::printf("%g %g\n", y[0], y[1]);
+}
+```
+
+Build and run from the repository root. The program prints `14 32`.
+
+```bash
+cmake -S build/example -B build/demo -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_PREFIX_PATH="$PWD/build/sdk"
+cmake --build build/demo --parallel 2
+./build/demo/axon_demo
+```
+
+Reuse `plan` for the same matrix dimensions and layout. `numeric_only` skips integer calibration and oneTBB initialization. Omit it for parallel batches.
+
 ## Modules
 
 | Module | Main APIs | Features |
 |---|---|---|
 | [Runtime](include/axon/runtime.hpp) | `Runtime`, `RuntimeResources` | Detect CPU features and resource limits, select kernels, and manage workers and memory budgets |
 | [Memory](include/axon/memory.hpp) | `Pool`, `Arena`, `Frame` | Preallocate blocks by size class, reuse objects and frames, and batch returns across threads |
-| [Numerical computing](include/axon/numeric.hpp) | `NumericPlan` | Matrix–vector and matrix–matrix products with AXON SIMD kernels, OpenBLAS or oneMKL. Forward and inverse real and complex FFTs with AXON or oneMKL |
+| [Numerical computing](include/axon/numeric.hpp) | `NumericPlan`, `NumericBatchPlan` | Matrix–vector and matrix–matrix products with AXON SIMD kernels, OpenBLAS or oneMKL. Forward and inverse real and complex FFTs with AXON or oneMKL |
 | [Arrays and graphs](docs/arrays.ko.md) | `ArrayContext`, `ArrayPlan` | Manage CPU and CUDA arrays, allocate pinned host and GPU memory, and reuse intermediate buffers across operations |
 | [Real-time tasks](docs/rt-slots.ko.md) | `PeriodicTimer`, `SlotWorker` | Schedule periodic work, submit jobs and collect results through fixed slots, pin threads to CPUs, and lock memory |
 | [Local communication](docs/local-pipeline.ko.md) | `LocalPeer`, `SlotHub` | In-process workers and message queues, shared memory slots between processes |
@@ -52,11 +106,28 @@
 
 Each [`memory::Pool`](include/axon/memory/pool.hpp) size class takes `{block size in bytes, initial count, maximum count}`. Use `{1024, 8, 8}` to preallocate eight 1 KiB blocks or `{1024, 2, 8}` to start with two and grow to eight. When all eight blocks are in use, `pool.try_acquire(1024)` reports `status::busy`.
 
+`embedded` selects a runtime policy. The runtime frame pool is disabled by default. Reserve eight fixed 1 KiB blocks with `./build/axon_profile --memory-budget 8192 --frame-bytes 1024 --simultaneous 8 --pool-policy required`.
+
 ### Thread-local pools and request storage
 
 With `Pool::local`, only the creating thread can acquire blocks. It collects blocks returned by other threads in batches. Use `pool.release_frames(frames, 32)` to return multiple frames to the same pool.
 
 In the [`Peer` configuration](bulk.example.yaml), `frame_pool` defines frame storage, `queue_slots` sets the queue capacity and `request_slots` reserves storage for requests awaiting a response.
+
+Use `pool.copy_body(body)` to copy a complete payload into a pool block once. Use `peer.copy_body(prefix, body)` for a separate header and payload. For partial writes, `pool.try_frame(size, fill)` keeps unwritten bytes at zero.
+
+### Batch execution and device selection
+
+In automatic mode with oneTBB available, `Runtime::prepare_numeric_batch()` compares serial and parallel execution for the job count and expected idle time. `run_numeric_batch()` reuses the selected plan without adding the calibration delay.
+
+By default, `runtime.arrays()` follows the input device. For host inputs, `ArrayContext::tune()` can compare CPU and CUDA execution including transfers and synchronization. Set `copy_never` to reject plans that require AXON to copy data.
+
+### Databases
+
+Enable a driver to build `axon::db`. Each `db::Pool` uses one driver and one database. Connection leasing, `:name` parameter binding, transactions and batch writes share an API. SQL syntax follows the selected database.
+
+- [`db::query_array()`](include/axon/db/array.hpp) fills a pool block and exposes it as a read-only FP64 array. If the pool is exhausted, it reports `status::busy` before reading a row.
+- [`db::Worker`](include/axon/db/worker.hpp) runs writes on a dedicated thread. In a periodic task, submit to a fixed slot with `try_submit()` and collect the commit outcome with `try_take()`.
 
 ### Transport
 
@@ -67,32 +138,30 @@ In the [`Peer` configuration](bulk.example.yaml), `frame_pool` defines frame sto
 
 ## Build
 
-Use Linux, CMake 3.20 or later, and a C++23 compiler. Run these commands from the AXON repository root to build the CPU runtime and profiling tools.
-
-```bash
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
-  -DAXON_WITH_BULK=OFF -DBUILD_TESTING=ON
-cmake --build build --parallel 2 --target axon_profile axon_rt_profile
-```
-
-To use AXON in an application, place the repository in the application's `axon/` directory and include the [umbrella header](include/axon/axon.hpp) `<axon/axon.hpp>`. Link your service target in the parent project's `CMakeLists.txt`.
+SDK installation is available in standalone builds with `AXON_WITH_BULK=OFF`. To build AXON from source in your application, place the repository in its `axon/` directory and replace `find_package` above with these two lines. The [umbrella header](include/axon/axon.hpp) includes the enabled modules.
 
 ```cmake
 set(AXON_WITH_BULK OFF)
 add_subdirectory(axon)
-target_link_libraries(my_service PRIVATE axon::axon)
 ```
 
 | CMake option | Default | Function |
 |---|---|---|
+| `AXON_CPU_TARGET` | `PORTABLE` | Portable instruction baseline. Use `NATIVE` only when building on the target device |
+| `AXON_WITH_RUNTIME_C` | `ON` | C runtime and array bridge. Link `axon::runtime_c` separately |
 | `AXON_WITH_TBB`, `AXON_WITH_OPENBLAS`, `AXON_WITH_ONEMKL` | `AUTO` | Detect available modules for parallel batch processing and numerical operations |
 | `AXON_WITH_CUDA` | `OFF` | Enable the [CUDA driver, cuBLAS and cuFFT](docs/cuda-engine.ko.md) |
-| `AXON_WITH_LOCAL`, `AXON_WITH_SHM_SLOTS` | `OFF` | Enable local workers and shared memory slots independently |
+| `AXON_WITH_LOCAL`, `AXON_WITH_SHM_SLOTS` | `OFF` | Enable local workers and shared slots independently. Link `axon::shm_slots` separately for shared slots |
 | `AXON_WITH_BULK` | `ON` | Enable gRPC and Protobuf transport and load [runtime settings](runtime.example.yaml) with yaml-cpp |
+| `AXON_WITH_MDNS` | Detected | Enabled by default when Bulk finds `avahi-core` |
 | `AXON_WITH_RDMA` | `OFF` | Use rdma-core rsockets with Bulk |
 | `AXON_WITH_DB` | `OFF` | Common database API for custom drivers |
 | `AXON_WITH_POSTGRESQL`, `AXON_WITH_SQLITE` | `OFF` | Enable the PostgreSQL and SQLite drivers independently |
 | `AXON_WITH_MYSQL`, `AXON_WITH_DUCKDB`, `AXON_WITH_ODBC`, `AXON_WITH_ADBC` | `OFF` | Enable MySQL/MariaDB, DuckDB, ODBC or Arrow ADBC |
+
+The OpenBLAS module requires the dedicated PIC archive `libaxon_ob_openblas.a`. oneMKL is supported on Linux x86-64. See [provider detection](cmake/NumericProviders.cmake) for the build requirements.
+
+In C, initialize options with `AXON_RUNTIME_OPTIONS_INIT` and use `axon_runtime_create` and `axon_runtime_destroy`. Existing [versioned ABI symbols](include/axon/abi/runtime.h) remain available.
 
 ## Profiles
 
@@ -100,7 +169,7 @@ target_link_libraries(my_service PRIVATE axon::axon)
 |---|---|---|
 | Runtime profile | Set the criteria for choosing an implementation | `RuntimeOptions.profile` or [`runtime.profile`](runtime.example.yaml) |
 | Calibration cache | Reuse CPU calibration data for the same device and workload | `<cache-dir>/axon-<key-checksum>.profile` |
-| [Database calibration cache](docs/database.ko.md) | Choose batch sizes and pipeline settings for SQLite and PostgreSQL | `<cache-dir>/axon-db-<key>.profile` |
+| [Database calibration cache](docs/database.ko.md) | Select batch sizes for SQLite and PostgreSQL and pipeline settings for PostgreSQL | `<cache-dir>/axon-db-<key>.profile` |
 | Device RT profile | Record how periodic tasks behave as the worker count changes on Linux PREEMPT_RT | `benchmarks/rt-scaling/<target>/<UTC-timestamp>.json` |
 
 ### Select a runtime profile
@@ -116,31 +185,33 @@ target_link_libraries(my_service PRIVATE axon::axon)
 
 ### Create a calibration cache
 
-`--inspect` prints the allowed CPUs, instruction sets, cache sizes and NUMA topology. To save calibration data, create a private directory and pass its path to `--cache-dir`.
+`--inspect` only reports hardware information. These commands tune kernels for a 64×256 matrix–vector product and a 1,024-point real FFT. Use a cache directory accessible only to the current user.
 
 ```bash
-./build/axon_profile --inspect
 cache_dir="$HOME/.cache/axon"
 mkdir -p -m 700 "$cache_dir"
-./build/axon_profile --profile embedded --cache-dir "$cache_dir"
+./build/axon_profile --profile embedded --cache-dir "$cache_dir" \
+  --tune-kernels --numeric matmul,f32,auto,64,1,256 --numeric rfft,f32,auto,1024
 ```
 
 The first successful write reports `cache=written`. Running the same build on the same hardware with matching workload settings reports `cache=hit` when AXON reuses the file. Use `--retune` to refresh the cache or `--cache-only` to skip calibration on a cache miss.
 
-This C++ example takes the cache directory as its first argument and assigns it to `RuntimeOptions.cache_directory`. Leaving the path empty disables file storage.
+In C++, set `RuntimeOptions.cache_directory` before initialization. Leave it empty to disable file storage.
 
-```cpp
-#include <axon/axon.hpp>
+### Create a database calibration cache
 
-int main(int argc, char** argv) {
-    if (argc != 2) return 1;
-    axon::Runtime runtime({
-        .profile = axon::Profile::embedded,
-        .cache_directory = argv[1]
-    });
-    runtime.initialize();
-}
+With SQLite 3.37 or later and its development files, use [`axon_db_profile`](tools/db_profile.cpp) to compare batch sizes in a temporary file. The tool prints JSON and removes the temporary database.
+
+```bash
+cmake -S . -B build-sqlite -DCMAKE_BUILD_TYPE=Release \
+  -DAXON_WITH_BULK=OFF -DAXON_WITH_SQLITE=ON -DBUILD_TESTING=OFF
+cmake --build build-sqlite --parallel 2 --target axon_db_profile
+cache_dir="$HOME/.cache/axon"
+mkdir -p -m 700 "$cache_dir"
+./build-sqlite/axon_db_profile --driver sqlite --profile embedded --cache-dir "$cache_dir"
 ```
+
+At startup, call [`load_batch_profile()` and `configure_batch()`](include/axon/db/profile.hpp) with a matching key. `configure_batch()` sets PostgreSQL pipeline limits. The application groups writes using the recommended `rows` count. `rows=0` means no candidate met the constraints. [PostgreSQL profiling instructions](docs/database.ko.md#db-프로파일-만들기)
 
 ### Create an RT profile for a device
 
@@ -149,7 +220,8 @@ int main(int argc, char** argv) {
 The target device needs Python 3, a PREEMPT_RT kernel and permission to use `SCHED_FIFO` and lock memory. Build the periodic worker using the build directory above. Check `allowed_cpus` in the output of `axon_rt_profile` for the logical CPU IDs available to the process.
 
 ```bash
-cmake --build build --parallel 2 --target axon_periodic_bench
+cmake -S . -B build -DBUILD_TESTING=ON
+cmake --build build --parallel 2 --target axon_periodic_bench axon_rt_profile axon_profile
 ./build/axon_rt_profile
 ```
 

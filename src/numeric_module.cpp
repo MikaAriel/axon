@@ -1,4 +1,5 @@
 #include "numeric_module.hpp"
+#include "math_origin.hpp"
 #include "paired.hpp"
 #include <axon/numeric.h>
 
@@ -85,7 +86,7 @@ NumericModule::~NumericModule() {
 std::string NumericModule::load(unsigned provider) try {
     const char* name = filename(provider);
     if (!name) return "not_built";
-    auto math = origin(reinterpret_cast<void*>(axon_math_build_id));
+    const auto math = math_origin();
     if (math.empty()) return "unknown_math_location";
     const auto requested = math.parent_path() / name;
     path = requested.string();

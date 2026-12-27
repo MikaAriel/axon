@@ -37,6 +37,7 @@ int main() {
     const auto defaults = temp.load(header + "{}");
     check(defaults.profile == Profile::balanced && defaults.optimization == Optimization::automatic &&
           defaults.workload == Workload::frames && !defaults.memory_budget && !defaults.tune_affinity &&
+          defaults.thread_endpoint == ThreadEndpoint::automatic && !defaults.queue_slots &&
           defaults.cache_directory.empty() && !defaults.retune &&
           defaults.pool_policy == PoolPolicy::automatic && defaults.backend == Parallel::automatic &&
           !defaults.max_threads && defaults.shapes.empty() &&
@@ -58,6 +59,21 @@ int main() {
         "{profile: latency, memory_budget: 4096, workload: thread, tune_affinity: true, tune_requests: true, local_frame_pool: true}");
     check(thread.profile == Profile::latency && thread.memory_budget == 4096 &&
           thread.tune_requests && thread.local_frame_pool && thread.workload == Workload::thread && thread.tune_affinity);
+    for (const auto* endpoint : {"automatic", "peer"}) {
+        const auto parsed = temp.load(header + "{workload: thread, simultaneous: 4, queue_slots: 8,"
+             " calibration_budget_bytes: 0, thread_endpoint: " + endpoint + "}");
+        Runtime rt(parsed);
+        check(rt.initialize().thread_endpoint == ThreadEndpoint::peer && rt.thread_config("sensor").queue_slots == 8);
+    }
+    const auto local = temp.load(header + "{workload: thread, thread_endpoint: local, queue_slots: 32,"
+                                         " calibration_budget_bytes: 0}");
+    check(local.thread_endpoint == ThreadEndpoint::local && local.queue_slots == 32);
+#ifdef AXON_HAS_LOCAL
+    check(Runtime(local).initialize().thread_endpoint == ThreadEndpoint::local);
+#else
+    try { Runtime unavailable(local); check(false); }
+    catch (const std::invalid_argument&) {}
+#endif
     const auto manual = temp.load(header + "{profile: throughput, optimization: manual}");
     check(manual.profile == Profile::throughput && manual.optimization == Optimization::manual);
     check(temp.load(header + "{profile: balanced}").profile == Profile::balanced);
@@ -134,6 +150,8 @@ int main() {
          "optimization: auto", "workload: rpc", "memory_budget: -1", "memory_budget: 0x10",
          "memory_budget: 18446744073709551616", "columns: 0", "columns: 2.1",
          "frame_bytes: -1", "frame_bytes: 0", "simultaneous: 0", "simultaneous: [4]",
+         "thread_endpoint: rpc", "thread_endpoint: peer, thread_endpoint: local", "queue_slots: 0",
+         "queue_slots: 33", "queue_slots: -1", "queue_slots: 4, queue_slots: 8",
          "pool_policy: force", "pool_policy: auto, pool_policy: required",
          "calibration_budget_bytes: -1", "calibration_budget_bytes: 0x10",
          "parallel: []", "parallel: {backend: fast}", "parallel: {backend: auto, backend: serial}",

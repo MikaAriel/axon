@@ -25,6 +25,9 @@ namespace axon {
 
 enum class Optimization { automatic, manual };
 enum class Workload { frames, thread };
+// Automatic keeps the historical Peer default in a combined build. Realtime
+// workers always use LocalPeer. The resolved choice is in RuntimePlan.
+enum class ThreadEndpoint { automatic, local, peer };
 enum class PoolPolicy { automatic, required };
 enum class Parallel { automatic, serial, tbb };
 enum class CacheStatus { disabled, hit, written, unavailable };
@@ -65,6 +68,8 @@ struct RuntimeOptions {
     std::shared_ptr<RuntimeResources> resources{};
     std::optional<task::RealtimeOptions> realtime{};  // LocalPeer only
     bool lock_frame_pool{};  // standalone frames, fixed capacity only
+    ThreadEndpoint thread_endpoint = ThreadEndpoint::automatic;
+    std::optional<std::size_t> queue_slots{}; // thread only, defaults to simultaneous
 };
 
 // One call of a prepared out-of-place plan. Counts are real scalar elements.
@@ -115,6 +120,13 @@ struct ShapePlan {
     std::array<benchmark::Samples, 4> dispatch{}; // confirm full-call latency
 };
 
+// Wall-clock time for the first successful initialize(). Worker construction,
+// external prepare_numeric() calls and the first request are outside this scope.
+struct RuntimeTimings {
+    std::uint64_t hardware_ns{}, planning_ns{}, cache_load_ns{}, cache_save_ns{};
+    std::uint64_t calibration_ns{}, numeric_ns{}, pool_ns{}, total_ns{};
+};
+
 struct RuntimePlan {
     hardware::Profile hardware;
     math::Kernel kernel = math::Kernel::baseline;
@@ -143,6 +155,9 @@ struct RuntimePlan {
     std::shared_ptr<void> cpu_lease;
     std::shared_ptr<detail::CpuSlots> cpu_slots;
     bool frame_pool_locked{};
+    ThreadEndpoint thread_endpoint = ThreadEndpoint::automatic;
+    std::size_t queue_slots{};
+    RuntimeTimings timings{};
 };
 
 namespace detail { class Executor; }

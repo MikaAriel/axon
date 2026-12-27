@@ -16,14 +16,15 @@
 </p>
 
 <p align="center">
-  <strong>AXON</strong> は、メモリプール、CPU・GPU での数値計算、リアルタイム処理、プロセス間通信を提供する Linux 向けの C++23 フレームワークです。
+  <strong>AXON</strong> は Linux ボードとサーバー向けの C++23 フレームワークです。メモリプールと実行計画を事前に準備し、CPU・GPU での計算、通信、データベースへの書き込みを専用ワーカーに任せられます。
 </p>
 
 <p align="center">
+  <a href="#クイックスタート">クイックスタート</a> ·
   <a href="#ライブラリの構成">ライブラリの構成</a> ·
+  <a href="#データベース">データベース</a> ·
   <a href="#ビルド">ビルド</a> ·
   <a href="#プロファイル">プロファイル</a> ·
-  <a href="#キャリブレーションキャッシュの作成">キャッシュの作成</a> ·
   <a href="#機器別-rt-プロファイルの作成">RT プロファイルの作成</a>
 </p>
 
@@ -34,13 +35,66 @@
   <a href="#転送経路"><img src="docs/assets/readme/transport.svg" width="23%" alt="Transport · 転送経路"></a>
 </p>
 
+## クイックスタート
+
+Linux 上で CMake 3.20 以上と C++23 対応のコンパイラおよび標準ライブラリを使用します。AXON リポジトリのルートで次のコマンドを実行すると、gRPC を使わずに CPU 用 SDK を `build/sdk` にインストールし、利用可能な CPU と命令セットを表示します。
+
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+  -DAXON_WITH_BULK=OFF -DBUILD_TESTING=OFF
+cmake --build build --parallel 2
+cmake --install build --prefix "$PWD/build/sdk"
+./build/sdk/bin/axon_profile --inspect
+mkdir -p build/example
+```
+
+`build/example/CMakeLists.txt` でインストール済みの SDK をリンクします。
+
+```cmake
+cmake_minimum_required(VERSION 3.20)
+project(axon_demo LANGUAGES CXX)
+find_package(axon CONFIG REQUIRED)
+add_executable(axon_demo main.cpp)
+target_link_libraries(axon_demo PRIVATE axon::axon)
+```
+
+次の例を `build/example/main.cpp` に保存します。2×3 行列とベクトルの積を計算します。
+
+```cpp
+#include <axon/axon.hpp>
+#include <cstdio>
+
+int main() {
+    axon::Runtime runtime({.profile = axon::Profile::embedded, .numeric_only = true});
+    runtime.initialize();
+
+    const float a[]{1, 2, 3, 4, 5, 6}, x[]{1, 2, 3};
+    float y[2]{};
+    const axon::math::MatrixView<float> matrix{a, 2, 3};
+    auto plan = runtime.prepare_gemv(matrix, x, y);
+    if (plan.execute(matrix, x, y) != AXON_OK) return 1;
+    std::printf("%g %g\n", y[0], y[1]);
+}
+```
+
+リポジトリのルートでビルドして実行すると `14 32` と表示されます。
+
+```bash
+cmake -S build/example -B build/demo -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_PREFIX_PATH="$PWD/build/sdk"
+cmake --build build/demo --parallel 2
+./build/demo/axon_demo
+```
+
+行列のサイズとメモリ配置が同じなら `plan` を再利用できます。`numeric_only` は整数演算の調整と oneTBB の初期化を省きます。バッチを並列実行する場合はこの指定を外してください。
+
 ## ライブラリの構成
 
 | モジュール | 主な API | 機能 |
 |---|---|---|
 | [ランタイム](include/axon/runtime.hpp) | `Runtime`, `RuntimeResources` | CPU の対応命令とリソース上限の確認、計算カーネルの選択、ワーカーとメモリ予算の管理 |
 | [メモリ](include/axon/memory.hpp) | `Pool`, `Arena`, `Frame` | サイズ別のブロック事前確保、オブジェクトとフレームの再利用、スレッド間での一括返却 |
-| [数値計算](include/axon/numeric.hpp) | `NumericPlan` | 行列ベクトル積と行列積（組み込み SIMD カーネル、OpenBLAS、oneMKL）、実数・複素数の FFT と逆変換（組み込みカーネル、oneMKL） |
+| [数値計算](include/axon/numeric.hpp) | `NumericPlan`, `NumericBatchPlan` | 行列ベクトル積と行列積（組み込み SIMD カーネル、OpenBLAS、oneMKL）、実数・複素数の FFT と逆変換（組み込みカーネル、oneMKL） |
 | [配列と計算グラフ](docs/arrays.ko.md) | `ArrayContext`, `ArrayPlan` | CPU・CUDA 配列の管理、ページロックされたホストメモリと GPU メモリの確保、演算間での中間バッファの再利用 |
 | [リアルタイム処理](docs/rt-slots.ko.md) | `PeriodicTimer`, `SlotWorker` | 周期実行、固定スロットを使ったタスクの投入と結果の回収、CPU の固定、メモリのロック |
 | [ローカル通信](docs/local-pipeline.ko.md) | `LocalPeer`, `SlotHub` | プロセス内のワーカーとメッセージキュー、プロセス間で共有するメモリスロット |
@@ -52,9 +106,26 @@
 
 [`memory::Pool`](include/axon/memory/pool.hpp) のサイズクラスは `{ブロックサイズ（バイト）, 初期個数, 最大個数}` で指定します。`{1024, 8, 8}` は 1 KiB のブロックを最初に 8 個確保します。`{1024, 2, 8}` は 2 個から始めて最大 8 個まで増やします。8 個すべてが使用中の場合、`pool.try_acquire(1024)` はエラー `status::busy` を返します。
 
+`embedded` は実行方針を指定します。ランタイムのフレームプールは既定で無効です。1 KiB のブロックを 8 個固定で確保するには `./build/axon_profile --memory-budget 8192 --frame-bytes 1024 --simultaneous 8 --pool-policy required` を指定します。
+
 ### スレッドごとのプールとリクエスト用の記憶領域
 
 `Pool::local` ではプールを作成したスレッドだけがブロックを取得でき、他のスレッドから返却されたブロックをまとめて回収します。同じプールのフレームは `pool.release_frames(frames, 32)` で一括返却できます。[`Peer` の設定](bulk.example.yaml)では、`frame_pool` でフレームの格納領域、`queue_slots` でキューの容量、`request_slots` で応答待ちのリクエスト用スロット数を指定します。
+
+完成したペイロードは `pool.copy_body(body)` でプールのブロックに 1 回だけコピーします。ヘッダーと本文が別々なら `peer.copy_body(prefix, body)` でまとめられます。一部だけを書き込む場合は `pool.try_frame(size, fill)` を使うと残りの領域はゼロのままです。
+
+### バッチ実行とデバイスの選択
+
+自動モードで oneTBB が利用できる場合、`Runtime::prepare_numeric_batch()` はジョブ数と予想されるアイドル時間を基に逐次実行と並列実行を比較します。`run_numeric_batch()` は調整時の待ち時間を挟まずに準備した計画を実行します。
+
+`runtime.arrays()` は既定で入力のあるデバイスを使います。ホスト入力では `ArrayContext::tune()` で転送と同期を含めた CPU と CUDA の実行コストを比較できます。`copy_never` を有効にすると、AXON によるコピーが必要な計画を拒否します。
+
+### データベース
+
+必要なドライバーを有効にすると `axon::db` を利用できます。`db::Pool` ごとにドライバーと接続先を 1 つずつ指定します。接続の取得、`:name` パラメーターのバインド、トランザクション、一括書き込みには共通 API を使い、SQL 構文は各データベースに従います。
+
+- [`db::query_array()`](include/axon/db/array.hpp) は取得したデータをプールのブロックに書き込み、同じ領域を読み取り専用の FP64 配列として公開します。プールが枯渇すると行を読む前に `status::busy` を返します。
+- [`db::Worker`](include/axon/db/worker.hpp) は専用スレッドで書き込みを行います。周期タスクでは `try_submit()` で固定スロットに投入し、`try_take()` でコミット結果を確認します。
 
 ### 転送経路
 
@@ -65,32 +136,30 @@
 
 ## ビルド
 
-Linux 上で CMake 3.20 以上と C++23 対応コンパイラを使用します。AXON リポジトリのルートで次のコマンドを実行すると、CPU 用ランタイムとプロファイル作成ツールがビルドされます。
-
-```bash
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
-  -DAXON_WITH_BULK=OFF -DBUILD_TESTING=ON
-cmake --build build --parallel 2 --target axon_profile axon_rt_profile
-```
-
-アプリケーションの `axon/` ディレクトリに AXON を配置し、[統合ヘッダー](include/axon/axon.hpp) `<axon/axon.hpp>` をインクルードします。親プロジェクトの `CMakeLists.txt` で、サービスのターゲットに AXON をリンクします。
+SDK のインストールには `AXON_WITH_BULK=OFF` の単独ビルドを使用します。ソースから組み込む場合は、アプリケーションの `axon/` にリポジトリを配置し、上の例の `find_package` を次の 2 行に置き換えます。[統合ヘッダー](include/axon/axon.hpp) から有効なモジュールを利用できます。
 
 ```cmake
 set(AXON_WITH_BULK OFF)
 add_subdirectory(axon)
-target_link_libraries(my_service PRIVATE axon::axon)
 ```
 
 | CMake オプション | 既定値 | 機能 |
 |---|---|---|
+| `AXON_CPU_TARGET` | `PORTABLE` | 複数機種向けの基本命令セット。対象機でビルドする場合のみ `NATIVE` を選択可能 |
+| `AXON_WITH_RUNTIME_C` | `ON` | C ランタイムと配列のブリッジ。`axon::runtime_c` を個別にリンク |
 | `AXON_WITH_TBB`, `AXON_WITH_OPENBLAS`, `AXON_WITH_ONEMKL` | `AUTO` | 利用可能なバッチ並列処理・数値計算モジュールの自動検出 |
 | `AXON_WITH_CUDA` | `OFF` | [CUDA ドライバー、cuBLAS、cuFFT](docs/cuda-engine.ko.md) |
-| `AXON_WITH_LOCAL`, `AXON_WITH_SHM_SLOTS` | `OFF` | ローカルワーカーと共有スロットを個別に有効化 |
+| `AXON_WITH_LOCAL`, `AXON_WITH_SHM_SLOTS` | `OFF` | ローカルワーカーと共有スロットを個別に有効化。共有スロットには `axon::shm_slots` を別途リンク |
 | `AXON_WITH_BULK` | `ON` | gRPC、Protobuf、yaml-cpp を使った通信と [YAML によるランタイム設定](runtime.example.yaml) |
+| `AXON_WITH_MDNS` | 環境依存 | Bulk で `avahi-core` を検出すると既定で有効 |
 | `AXON_WITH_RDMA` | `OFF` | Bulk で rdma-core の rsockets を使用 |
 | `AXON_WITH_DB` | `OFF` | 独自ドライバー向けの共通 DB モジュール |
 | `AXON_WITH_POSTGRESQL`, `AXON_WITH_SQLITE` | `OFF` | PostgreSQL と SQLite のドライバーを個別に有効化 |
 | `AXON_WITH_MYSQL`, `AXON_WITH_DUCKDB`, `AXON_WITH_ODBC`, `AXON_WITH_ADBC` | `OFF` | MySQL・MariaDB、DuckDB、ODBC、Arrow ADBC との連携 |
+
+OpenBLAS モジュールには専用の PIC 静的ライブラリ `libaxon_ob_openblas.a` が必要です。oneMKL は Linux x86-64 に対応しています。検出条件は[数値計算モジュールの設定](cmake/NumericProviders.cmake)で確認できます。
+
+C では `AXON_RUNTIME_OPTIONS_INIT` でオプションを初期化し、`axon_runtime_create` と `axon_runtime_destroy` を使います。既存の[バージョン付き ABI シンボル](include/axon/abi/runtime.h)も引き続き利用できます。
 
 ## プロファイル
 
@@ -98,7 +167,7 @@ target_link_libraries(my_service PRIVATE axon::axon)
 |---|---|---|
 | 実行プロファイル | ランタイムが実装を選ぶ基準を指定 | `RuntimeOptions.profile` または [`runtime.profile`](runtime.example.yaml) |
 | キャリブレーションキャッシュ | 同じ機器・処理条件で CPU の調整値を再利用 | `<cache-dir>/axon-<キーのチェックサム>.profile` |
-| [DB キャリブレーションキャッシュ](docs/database.ko.md) | SQLite・PostgreSQL のバッチサイズとパイプライン設定を選択 | `<cache-dir>/axon-db-<key>.profile` |
+| [DB キャリブレーションキャッシュ](docs/database.ko.md) | SQLite と PostgreSQL のバッチサイズ、PostgreSQL のパイプライン設定を選択 | `<cache-dir>/axon-db-<key>.profile` |
 | 機器別 RT プロファイル | Linux PREEMPT_RT でワーカー数ごとの周期処理の特性を記録 | `benchmarks/rt-scaling/<target>/<UTC 時刻>.json` |
 
 ### 実行環境に応じた自動設定
@@ -114,31 +183,33 @@ target_link_libraries(my_service PRIVATE axon::axon)
 
 ### キャリブレーションキャッシュの作成
 
-`--inspect` は利用可能な CPU の一覧、対応命令、キャッシュサイズ、NUMA 構成を標準出力に表示します。調整値を保存するには、専用ディレクトリを作成し、`--cache-dir` で指定します。
+`--inspect` は機器情報の表示のみを行います。次の例では 64×256 の行列ベクトル積と 1,024 点の実数 FFT のカーネルを調整します。キャッシュディレクトリは実行ユーザーだけがアクセスできるようにします。
 
 ```bash
-./build/axon_profile --inspect
 cache_dir="$HOME/.cache/axon"
 mkdir -p -m 700 "$cache_dir"
-./build/axon_profile --profile embedded --cache-dir "$cache_dir"
+./build/axon_profile --profile embedded --cache-dir "$cache_dir" \
+  --tune-kernels --numeric matmul,f32,auto,64,1,256 --numeric rfft,f32,auto,1024
 ```
 
 初回の保存時には `cache=written` と表示されます。同じビルド、機器、処理設定で再実行し、キャッシュを読み込むと `cache=hit` と表示されます。`--retune` は調整値を再計算し、`--cache-only` は一致するキャッシュがない場合に調整を省略します。
 
-次の C++ の例では、第 1 引数で受け取ったパスを `RuntimeOptions.cache_directory` に設定します。パスを指定しない場合、ランタイムは調整値をファイルに保存しません。
+C++ では初期化前に `RuntimeOptions.cache_directory` にパスを設定します。空のままならファイルに保存しません。
 
-```cpp
-#include <axon/axon.hpp>
+### DB キャリブレーションキャッシュの作成
 
-int main(int argc, char** argv) {
-    if (argc != 2) return 1;
-    axon::Runtime runtime({
-        .profile = axon::Profile::embedded,
-        .cache_directory = argv[1]
-    });
-    runtime.initialize();
-}
+SQLite 3.37 以上の開発用ファイルを用意すると、[`axon_db_profile`](tools/db_profile.cpp) で一時ファイルを使ってバッチサイズを比較できます。結果を JSON で出力し、一時データベースを削除します。
+
+```bash
+cmake -S . -B build-sqlite -DCMAKE_BUILD_TYPE=Release \
+  -DAXON_WITH_BULK=OFF -DAXON_WITH_SQLITE=ON -DBUILD_TESTING=OFF
+cmake --build build-sqlite --parallel 2 --target axon_db_profile
+cache_dir="$HOME/.cache/axon"
+mkdir -p -m 700 "$cache_dir"
+./build-sqlite/axon_db_profile --driver sqlite --profile embedded --cache-dir "$cache_dir"
 ```
+
+アプリケーションの初期化時に同じ条件のキーで [`load_batch_profile()` と `configure_batch()`](include/axon/db/profile.hpp) を呼び出します。`configure_batch()` は PostgreSQL のパイプラインの上限を設定します。アプリケーション側で推奨行数 `rows` を基に書き込みをまとめます。`rows=0` は条件を満たす候補がないことを示します。[PostgreSQL のプロファイル作成手順](docs/database.ko.md#db-프로파일-만들기)
 
 ### 機器別 RT プロファイルの作成
 
@@ -147,7 +218,8 @@ int main(int argc, char** argv) {
 対象の機器には Python 3、PREEMPT_RT カーネル、`SCHED_FIFO` の設定権限、メモリのロック権限が必要です。先ほどのビルドに周期実行ツールを追加し、`axon_rt_profile` が出力する `allowed_cpus` で利用可能な論理 CPU 番号を確認します。
 
 ```bash
-cmake --build build --parallel 2 --target axon_periodic_bench
+cmake -S . -B build -DBUILD_TESTING=ON
+cmake --build build --parallel 2 --target axon_periodic_bench axon_rt_profile axon_profile
 ./build/axon_rt_profile
 ```
 

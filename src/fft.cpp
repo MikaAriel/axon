@@ -218,15 +218,22 @@ void prefix(T* x, size_t n) noexcept {
     }
 }
 
-template<bool inverse, class T>
+template<bool inverse, bool normalize = false, class T>
 void scalar_stage(T* __restrict__ x, const T* table, size_t n, size_t m) noexcept {
     const auto h = m / 2;
+    const T scale = normalize ? T{1} / static_cast<T>(n) : T{1};
     for (size_t i = 0; i < 2 * n; i += 2 * m) {
         for (size_t j = 0; j < h; j += 2) {
             const T wr = table[h + j], wi = table[h + j + 1];
             auto* a = x + i + j;
             butterfly(a, a + m, wr, inverse ? -wi : wi);
             butterfly(a + h, a + m + h, wi, inverse ? wr : -wr);
+            if constexpr (normalize) {
+                for (size_t offset : {size_t{}, h, m, m + h}) {
+                    a[offset] *= scale;
+                    a[offset + 1] *= scale;
+                }
+            }
         }
     }
 }
@@ -265,7 +272,38 @@ namespace neon {
 #endif
 #endif
 
-template<bool inverse, Path path, bool bmi, class T>
+template<bool inverse, size_t tile, bool normalize, class T>
+void scalar_stages(T* x, const T* table, size_t n) noexcept {
+    static_assert(!(tile && normalize), "test tiling and normalization separately");
+    // After permutation, the first log2(tile) stages only touch the
+    // corresponding tile. Later stages span multiple tiles.
+    const size_t points = tile ? tile : n;
+    for (size_t i = 0; i < n; i += points) {
+        T* block = x + 2 * i;
+        prefix<inverse>(block, points);
+        for (size_t m = 8; m <= points; m *= 2) {
+            if constexpr (inverse && normalize) {
+                if (m == n) {
+                    scalar_stage<true, true>(block, table, n, m);
+                    return;
+                }
+            }
+            scalar_stage<inverse>(block, table, points, m);
+        }
+    }
+    if constexpr (tile) {
+        for (size_t m = 2 * tile; m <= n; m *= 2)
+            scalar_stage<inverse>(x, table, n, m);
+    }
+}
+
+template<class T>
+void normalize_inverse(T* x, size_t n) noexcept {
+    const T scale = T{1} / static_cast<T>(n);
+    for (size_t i = 0; i < 2 * n; ++i) x[i] *= scale;
+}
+
+template<bool inverse, Path path, bool bmi, size_t tile, bool normalize, class T>
 void transform(const T* in, T* x, const T* table, size_t n) noexcept {
 #ifdef AXON_FFT_AVX2
     if constexpr (bmi) permute_bmi(in, x, n);
@@ -279,12 +317,8 @@ void transform(const T* in, T* x, const T* table, size_t n) noexcept {
 #ifdef AXON_FFT_NEON
     if constexpr (path == Path::neon) return neon::stages<inverse>(x, table, n);
 #endif
-    prefix<inverse>(x, n);
-    for (size_t m = 8; m <= n; m *= 2) scalar_stage<inverse>(x, table, n, m);
-    if constexpr (inverse) {
-        const T scale = T{1} / static_cast<T>(n);
-        for (size_t i = 0; i < 2 * n; ++i) x[i] *= scale;
-    }
+    scalar_stages<inverse, tile, normalize>(x, table, n);
+    if constexpr (inverse && !normalize) normalize_inverse(x, n);
 }
 
 // Fold the even and odd real sequences into the two components of a
@@ -320,7 +354,7 @@ void split(const T* in, T* out, const T* table, size_t n) noexcept {
     }
 }
 
-template<class T, Path path, bool bmi = false>
+template<class T, Path path, bool bmi = false, size_t tile = 0, bool normalize = false>
 void run_fft(const axon_numeric_options& o, const void* roots, const void* a,
              const void*, void* out) noexcept {
     const auto* input = static_cast<const T*>(a);
@@ -329,17 +363,17 @@ void run_fft(const axon_numeric_options& o, const void* roots, const void* a,
     const auto n = static_cast<size_t>(o.n);
     const bool inverse = o.op == AXON_NUMERIC_IRFFT;
     if (o.op == AXON_NUMERIC_FFT) {
-        transform<false, path, bmi>(input, output, table, n);
+        transform<false, path, bmi, tile, normalize>(input, output, table, n);
     } else if (o.op == AXON_NUMERIC_IFFT) {
-        transform<true, path, bmi>(input, output, table, n);
+        transform<true, path, bmi, tile, normalize>(input, output, table, n);
     } else if (n == 1) {
         output[0] = input[0];
         if (!inverse) output[1] = 0;
     } else if (inverse) {
         split<true>(input, output, table, n);
-        transform<true, path, bmi>(output, output, table, n / 2);
+        transform<true, path, bmi, tile, normalize>(output, output, table, n / 2);
     } else {
-        transform<false, path, bmi>(input, output, table, n / 2);
+        transform<false, path, bmi, tile, normalize>(input, output, table, n / 2);
         split<false>(output, output, table, n);
     }
 }
@@ -376,6 +410,42 @@ NumericKernel bind(u64 n, u32 kernel) noexcept {
             return {"baseline", permutation, false, run_fft<T, Path::baseline>};
         default: return {};
     }
+}
+
+template<class T>
+axon::detail::FftPhases phases(bool inverse) noexcept {
+    axon::detail::FftPhases result;
+    result.permutation = [](void* data, const void*, size_t n) noexcept {
+        auto* x = static_cast<T*>(data);
+        permute(x, x, n);
+    };
+    if (inverse) {
+        result.butterflies = [](void* data, const void* roots, size_t n) noexcept {
+            scalar_stages<true, 0, false>(static_cast<T*>(data), static_cast<const T*>(roots), n);
+        };
+        result.normalization = [](void* data, const void*, size_t n) noexcept {
+            normalize_inverse(static_cast<T*>(data), n);
+        };
+    } else {
+        result.butterflies = [](void* data, const void* roots, size_t n) noexcept {
+            scalar_stages<false, 0, false>(static_cast<T*>(data), static_cast<const T*>(roots), n);
+        };
+    }
+    return result;
+}
+
+template<class T>
+void trials(const axon_numeric_options& o, axon::detail::KernelTrials& result) noexcept {
+    const auto n = o.op >= AXON_NUMERIC_RFFT ? inner_length(o.n) : o.n;
+    const auto scalar = bind<T>(n, AXON_MATH_KERNEL_BASELINE);
+    auto add = [&](const char* name, auto run) {
+        result.entries[result.count++] = {name, scalar.permutation, false, run};
+    };
+    if (n > 128) add("fft_scalar_tile128", run_fft<T, Path::baseline, false, 128>);
+    if (n > 256) add("fft_scalar_tile256", run_fft<T, Path::baseline, false, 256>);
+    if (n > 512) add("fft_scalar_tile512", run_fft<T, Path::baseline, false, 512>);
+    if ((o.op == AXON_NUMERIC_IFFT || o.op == AXON_NUMERIC_IRFFT) && n >= 8)
+        add("ifft_scalar_scaled", run_fft<T, Path::baseline, false, 0, true>);
 }
 
 template<class T>
@@ -425,6 +495,27 @@ extern "C" bool axon::detail::axon_bind_fft_kernel_v1(
     const auto n = real ? inner_length(o.n) : o.n;
     result = o.precision == 32 ? bind<float>(n, o.kernel) : bind<double>(n, o.kernel);
     return result.run != nullptr;
+}
+
+extern "C" bool axon::detail::axon_fft_trials_v1(
+    const axon_numeric_options& o, KernelTrials& result, size_t size) noexcept {
+    NumericKernel reference;
+    if (size != sizeof(result) || o.kernel || !axon_bind_fft_kernel_v1(o, reference, sizeof(reference)))
+        return false;
+    result = {};
+    if (o.precision == 32) trials<float>(o, result);
+    else trials<double>(o, result);
+    return true;
+}
+
+extern "C" bool axon::detail::axon_fft_phases_v1(
+    const axon_numeric_options& o, FftPhases& result, size_t size) noexcept {
+    NumericKernel reference;
+    if (size != sizeof(result) || !o.inplace || o.kernel != AXON_MATH_KERNEL_BASELINE ||
+        !axon_bind_fft_kernel_v1(o, reference, sizeof(reference))) return false;
+    const bool inverse = o.op == AXON_NUMERIC_IFFT;
+    result = o.precision == 32 ? phases<float>(inverse) : phases<double>(inverse);
+    return true;
 }
 
 extern "C" {

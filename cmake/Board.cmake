@@ -46,11 +46,13 @@ write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/axonConfigVersion.
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/axonConfig.cmake"
               "${CMAKE_CURRENT_BINARY_DIR}/axonConfigVersion.cmake" DESTINATION "${sdk}")
 
-if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
+if(BUILD_TESTING)
     add_test(NAME sdk_installed COMMAND "${CMAKE_COMMAND}"
         "-Dbuild=${CMAKE_CURRENT_BINARY_DIR}" "-Dsdk=${sdk}" "-Dconfig=$<CONFIG>"
         "-Dlocal=$<BOOL:${AXON_WITH_LOCAL}>" "-Dgenerator=${CMAKE_GENERATOR}"
-        "-Dcompiler=${CMAKE_CXX_COMPILER}" "-Dflags=${CMAKE_CXX_FLAGS}"
-        "-Dldflags=${CMAKE_EXE_LINKER_FLAGS}" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/sdk_consumer/install.cmake")
+        "-Dcompiler=${CMAKE_CXX_COMPILER}" "-Dtoolchain=${CMAKE_TOOLCHAIN_FILE}"
+        "-Dprofile=${CMAKE_INSTALL_BINDIR}/$<TARGET_FILE_NAME:axon_profile>"
+        "-Dmath=${CMAKE_INSTALL_LIBDIR}/$<TARGET_FILE_NAME:axon_math>"
+        "-Dcross=${CMAKE_CROSSCOMPILING}" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/sdk_consumer/install.cmake")
     set_tests_properties(sdk_installed PROPERTIES TIMEOUT 120)
 endif()

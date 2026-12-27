@@ -2,6 +2,7 @@
 #include <axon/task/thread.hpp>
 #include "../src/hardware_detail.hpp"
 
+#include <atomic>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -25,6 +26,68 @@ void check(bool value, const char* error) {
     if (!value) throw std::runtime_error(error);
 }
 
+void test_compatible() {
+    using namespace std::string_view_literals;
+    auto parse = [](std::string_view property) {
+        std::istringstream input{std::string(property)};
+        Profile p;
+        p.compatible = detail::read_compatible(input);
+        return p;
+    };
+    const auto zero = parse("raspberrypi,model-zero-w\0brcm,bcm2835\0"sv);
+    check(zero.compatible.size() == 2 && zero.compatible.front() == "raspberrypi,model-zero-w" &&
+          zero.has_compatible("brcm,bcm2835") && !zero.has_compatible("model-zero-w") &&
+          !zero.has_compatible("raspberrypi,model-zero"), "invalid compatible token matching");
+    const auto other = parse("raspberrypi,model-zero-2-w\0brcm,bcm2837\0"sv);
+    check(!other.has_compatible("raspberrypi,model-zero-w"), "matched Zero 2 W as Zero W");
+    auto missing = parse("");
+    missing.model = "raspberrypi,model-zero-w";
+    check(!missing.has_compatible(missing.model), "matched CPU display name as Device Tree");
+    for (auto malformed : {"board\0truncated"sv, "board\0\0soc\0"sv, "bad\nentry\0"sv})
+        check(parse(malformed).compatible.empty(), "accepted partial Device Tree property");
+    check(parse(std::string(4096, 'a') + '\0').compatible.empty(), "accepted oversized property");
+}
+
+void test_cache(const fs::path& root) {
+    fs::create_directories(root / "index0");
+    fs::create_directories(root / "index1");
+    fs::create_directories(root / "index2");
+    std::ofstream(root / "index0/type") << "Data\n";
+    std::ofstream(root / "index0/level") << "1\n";
+    std::ofstream(root / "index0/size") << "16K\n";
+    std::ofstream(root / "index1/type") << "Instruction\n";
+    std::ofstream(root / "index1/level") << "1\n";
+    std::ofstream(root / "index1/size") << "64K\n";
+    std::ofstream(root / "index1/coherency_line_size") << "128\n";
+    std::ofstream(root / "index2/type") << "Unified\n";
+    std::ofstream(root / "index2/level") << "2\n";
+    std::ofstream(root / "index2/size") << "99999999999999999999M\n";
+    Profile p;
+    detail::read_cache(p, root, [](int key) -> long {
+#ifdef _SC_LEVEL1_DCACHE_LINESIZE
+        if (key == _SC_LEVEL1_DCACHE_LINESIZE) return 32;
+#endif
+#ifdef _SC_LEVEL1_DCACHE_SIZE
+        if (key == _SC_LEVEL1_DCACHE_SIZE) throw std::runtime_error("overriding known L1 size");
+#endif
+#ifdef _SC_LEVEL2_CACHE_SIZE
+        if (key == _SC_LEVEL2_CACHE_SIZE) return 0;
+#endif
+        (void)key;
+        return -1;
+    });
+    check(p.l1d_bytes == 16384 && cache_source(p.l1d_source) == "sysfs", "wrong sysfs L1D");
+#ifdef _SC_LEVEL1_DCACHE_LINESIZE
+    check(p.line_bytes == 32 && cache_source(p.line_source) == "sysconf", "missing line fallback");
+#endif
+    check(!p.l2_bytes && !p.l3_bytes && cache_source(p.l2_source) == "unknown" &&
+          cache_source(p.l3_source) == "unknown", "reported invalid cache sizes");
+    Profile absent;
+    detail::read_cache(absent, root / "missing", [](int) -> long { return -1; });
+    check(!absent.line_bytes && !absent.l1d_bytes && !absent.l2_bytes && !absent.l3_bytes,
+          "inferred cache size for unknown hardware");
+}
+
 void test_limits() {
     char pattern[] = "/tmp/axon-hardware-XXXXXX";
     check(mkdtemp(pattern), "cannot create fixture");
@@ -33,6 +96,7 @@ void test_limits() {
         fs::path dir;
         ~Remove() { std::error_code ec; fs::remove_all(dir, ec); }
     } cleanup{root};
+    test_cache(root / "cache");
     const auto mount = root / "v2 mount";
     const auto leaf = mount / "workers" / "current";
     fs::create_directories(leaf);
@@ -83,16 +147,20 @@ void test_limits() {
 }  // namespace
 
 int main() {
+    test_compatible();
     test_limits();
     const auto allowed = axon::task::allowed_cpus();
     const auto p = detect();
     check(!p.arch.empty() && !allowed.empty() && p.cpus == allowed, "wrong CPU mask");
+    check(!p.machine.empty() && !p.abi.empty() &&
+          p.atomic64_lock_free == std::atomic<std::uint64_t>{}.is_lock_free(),
+          "wrong machine, ABI or 64-bit atomic status");
     check(p.worker_limit() && p.worker_limit() <= p.cpus.size(), "wrong CPU limit");
 #if defined(__i386__) || defined(__x86_64__)
     check(p.avx2 == !!__builtin_cpu_supports("avx2") &&
           p.fma == !!__builtin_cpu_supports("fma") &&
           p.avx512f == !!__builtin_cpu_supports("avx512f") &&
-          !p.neon && !p.sve && !p.sve2, "wrong x86 capabilities");
+          !p.vfp && !p.neon && !p.sve && !p.sve2, "wrong x86 capabilities");
 #elif defined(__aarch64__)
     check(p.arch == "aarch64" && !p.avx2 && p.neon == !!(getauxval(AT_HWCAP) & HWCAP_ASIMD),
           "wrong AArch64 capabilities");
@@ -103,8 +171,14 @@ int main() {
     check(p.sve2 == (p.sve && (getauxval(AT_HWCAP2) & HWCAP2_SVE2)), "wrong SVE2 status");
 #endif
 #elif defined(__arm__)
-    check(p.arch == "arm" && !p.avx2 && p.neon == !!(getauxval(AT_HWCAP) & HWCAP_NEON),
+    check(p.arch == "arm" && !p.avx2 && p.neon == !!(getauxval(AT_HWCAP) & HWCAP_NEON) &&
+          p.vfp == !!(getauxval(AT_HWCAP) & HWCAP_VFP),
           "wrong arm capabilities");
+#if defined(__ARM_PCS_VFP)
+    check(p.abi == "eabihf", "wrong ARM hard float ABI");
+#elif defined(__ARM_EABI__)
+    check(p.abi == "eabi", "wrong ARM base ABI");
+#endif
 #endif
     Profile restricted;
     auto worker = axon::task::start_thread([&] { restricted = detect(); }, allowed.back());

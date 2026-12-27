@@ -134,6 +134,49 @@ class ProfileTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             scale.validate(self.data)
 
+    def test_gemm_workload_is_bound_to_measurement(self):
+        protocol = self.data["protocol"]
+        protocol.update(gemm=16, precision=64, period_ns=500000,
+                        workload=scale.workload_id(16, 64, 500000))
+        row = self.data["blocks"][0]["workers"][0]
+        with self.assertRaises(ValueError):
+            scale.validate(self.data)
+        row.update(operation="gemm", size=16, precision=64, period_ns=500000,
+                   provider="axon", kernel="baseline", cpp_allocations=0)
+        scale.validate(self.data)
+        for key, bad in dict(size=32, precision=32, operation="gemv", period_ns=1000000,
+                             provider="vendor", kernel="", cpp_allocations=-1).items():
+            saved = row[key]
+            row[key] = bad
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                scale.validate(self.data)
+            row[key] = saved
+        protocol.update(workload=scale.WORKLOAD)
+        with self.assertRaises(ValueError):
+            scale.validate(self.data)
+
+    def test_strict_requires_complete_zero_fault_evidence(self):
+        self.data["protocol"]["strict"] = True
+        row = self.data["blocks"][0]["workers"][0]
+        with self.assertRaises(ValueError):
+            scale.validate(self.data)
+        row.update(skipped_releases=0, expired_before_submission=0, completed_late=0,
+                   on_time_verified=30000, verified=30000, deadline_misses=0)
+        for name in ("service_ns", "scheduled_to_completion_ns"):
+            row[name].update(count=30000, max=500000)
+        def refresh():
+            self.data["summary"] = scale.summarize(self.data["blocks"], [1])
+            scale.validate(self.data)
+        with self.assertRaises(ValueError):
+            refresh()
+        row["cpp_allocations"] = 0
+        refresh()
+        for field in ("cpp_allocations", "minor_faults", "major_faults"):
+            row[field] = 1
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                refresh()
+            row[field] = 0
+
     def test_unsynchronized_workers(self):
         self.data["blocks"][0]["origin_mono_ns"] += 1
         with self.assertRaises(ValueError):

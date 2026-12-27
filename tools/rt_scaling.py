@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure simultaneous 1 kHz AXON GEMV streams on PREEMPT_RT and verify saved profiles."""
+"""Measure inline AXON GEMV or GEMM streams on PREEMPT_RT and verify saved profiles."""
 
 import argparse
 import hashlib
@@ -46,17 +46,40 @@ def natural(row, key):
     return v
 
 
-def validate_worker(row, cpu, origin, iterations, guard_us, fifo):
+def workload_id(side, precision, period):
+    if side is None:
+        require(precision == 32 and period == PERIOD, "GEMV requires FP32 and 1 ms")
+        return WORKLOAD
+    require(type(side) is int and side in (16, 32, 64) and type(precision) is int and precision in (32, 64),
+            "unsupported GEMM shape or precision")
+    require(type(period) is int and 1000 <= period <= 1_000_000_000 and period % 1000 == 0,
+            "invalid GEMM period")
+    return f"inline-gemm-f{precision}-{side}x{side}-{period // 1000}us"
+
+
+def validate_worker(row, cpu, origin, iterations, guard_us, fifo, protocol=None):
+    protocol = protocol or {}
+    period = protocol.get("period_ns", PERIOD)
+    side = protocol.get("gemm")
+    if side is not None:
+        require(row.get("operation") == "gemm" and row.get("provider") == "axon"
+                and natural(row, "size") == side and natural(row, "precision") == protocol["precision"]
+                and isinstance(row.get("kernel"), str) and row["kernel"], "wrong GEMM operation")
+        natural(row, "cpp_allocations")
+    else:
+        # Historical rows omit the operation fields.
+        require(row.get("operation", "gemv") == "gemv" and row.get("size", 256) == 256
+                and row.get("precision", 32) == 32, "wrong GEMV operation")
     expected = dict(cpu=cpu, pinned_cpu=cpu, origin_mono_ns=origin, iterations=iterations,
-                    period_ns=PERIOD, guard_us=guard_us, fifo_priority=fifo,
+                    period_ns=period, guard_us=guard_us, fifo_priority=fifo,
                     accepted_slots=0, returned_slots=0, expired_before_dispatch=0)
     for name, value in expected.items():
         require(natural(row, name) == value, f"wrong {name}")
     require(row.get("dispatch") == "inline" and row.get("worker_cpu") == -1
             and row.get("rt_kernel") is True and row.get("lock_current") is True, "wrong execution mode")
     elapsed = natural(row, "measured_end_mono_ns") - origin
-    require(origin > 0 and iterations > 0 and 1 <= fifo <= 99 and 0 <= guard_us < 1000
-            and elapsed == natural(row, "elapsed_ns") and elapsed >= (iterations - 1) * PERIOD,
+    require(origin > 0 and iterations > 0 and 1 <= fifo <= 99 and 0 <= guard_us * 1000 < period
+            and elapsed == natural(row, "elapsed_ns") and elapsed >= (iterations - 1) * period,
             "invalid measurement interval")
     verified = natural(row, "verified")
     misses = natural(row, "deadline_misses")
@@ -73,7 +96,7 @@ def validate_worker(row, cpu, origin, iterations, guard_us, fifo):
         values = [natural(stats, name) for name in ("p50", "p99", "p999", "max")]
         require(values == sorted(values), f"unordered {k}")
     completion = row["scheduled_to_completion_ns"]
-    require((completion["max"] >= PERIOD) == bool(late), "late count conflicts with maximum latency")
+    require((completion["max"] >= period) == bool(late), "late count conflicts with maximum latency")
     require(all(row["service_ns"][k] <= completion[k] for k in ("p50", "p99", "p999", "max")),
             "service time exceeds completion latency")
 
@@ -134,20 +157,23 @@ def measure(build, cpus, protocol, lead_ms):
     processes = []
     iterations, guard, fifo = (protocol[k] for k in ("iterations", "guard_us", "fifo"))
     start = time.monotonic_ns() + lead_ms * 1_000_000
-    deadline = start + iterations * PERIOD + 10_000_000_000
+    deadline = start + iterations * protocol["period_ns"] + 10_000_000_000
     rows = []
     try:
         for cpu in cpus:
             cmd = [str(build / "axon_periodic_bench"), "--cpu", str(cpu), "--origin-ns", str(start),
                    "--iterations", str(iterations), "--guard-us", str(guard), "--fifo", str(fifo),
                    "--lock", "--require-rt"]
+            if "gemm" in protocol:
+                cmd.extend(["--gemm", str(protocol["gemm"]), "--precision", str(protocol["precision"]),
+                            "--period-us", str(protocol["period_ns"] // 1000)])
             processes.append(subprocess.Popen(cmd, env={**os.environ, **THREAD_ENV}, text=True,
                                               stdout=subprocess.PIPE, stderr=subprocess.PIPE))
         for cpu, proc in zip(cpus, processes):
             out, err = proc.communicate(timeout=max(0.1, (deadline - time.monotonic_ns()) / 1e9))
             require(proc.returncode == 0, f"worker CPU {cpu} failed ({proc.returncode}): {err.strip()}")
             row = json.loads(out)
-            validate_worker(row, cpu, start, iterations, guard, fifo)
+            validate_worker(row, cpu, start, iterations, guard, fifo, protocol)
             rows.append(row)
     finally:
         for proc in processes:
@@ -181,13 +207,23 @@ def run(args):
     cpus = args.cpus
     counts = args.counts or list(range(1, len(cpus) + 1))
     rounds = args.rounds if args.rounds is not None else len(cpus)
-    protocol = dict(workload=WORKLOAD, cpus=cpus, counts=counts, rounds=rounds, iterations=args.iterations,
-                    fifo=args.fifo, guard_us=args.guard_us, period_ns=PERIOD, lead_ms=args.lead_ms,
+    period = args.period_us * 1000
+    workload = workload_id(args.gemm, args.precision, period)
+    protocol = dict(workload=workload, cpus=cpus, counts=counts, rounds=rounds, iterations=args.iterations,
+                    fifo=args.fifo, guard_us=args.guard_us, period_ns=period, lead_ms=args.lead_ms,
                     external_load="none_injected", thread_env=THREAD_ENV)
+    if args.gemm is not None:
+        protocol.update(gemm=args.gemm, precision=args.precision)
+    if args.strict:
+        protocol["strict"] = True
     plan = schedule(cpus, counts, rounds)
     check_options(protocol)
     require(re.fullmatch(r"[a-z0-9][a-z0-9-]{0,79}", args.target), "invalid target name")
     hardware, binaries = capture(build, cpus)
+    if args.gemm is not None:
+        # The inspect probe describes the historical GEMV shape. GEMM rows
+        # carry the actual kernel selected by the corresponding worker.
+        binaries.pop("gemv_kernel", None)
     artifact = dict(schema=SCHEMA, target=args.target, started_utc=utc(), protocol=protocol,
                     hardware=hardware, binaries=binaries, host_placement=None, blocks=[])
     args.output.parent.mkdir(parents=True, exist_ok=True)
@@ -213,8 +249,13 @@ def run(args):
 
 
 def check_options(protocol):
+    period = natural(protocol, "period_ns")
+    require(protocol["workload"] == workload_id(protocol.get("gemm"), protocol.get("precision", 32), period)
+            and type(protocol.get("strict", False)) is bool, "incompatible workload")
+    if "gemm" in protocol:
+        require(protocol["gemm"] is not None and "precision" in protocol, "incomplete GEMM protocol")
     for field, low, high in (("iterations", 1, 1800000), ("fifo", 1, 99),
-                             ("guard_us", 0, 999), ("lead_ms", 100, 5000)):
+                             ("guard_us", 0, period // 1000 - 1), ("lead_ms", 100, 5000)):
         require(low <= natural(protocol, field) <= high, f"invalid {field}")
 
 
@@ -224,8 +265,7 @@ def validate(profile):
     protocol = profile["protocol"]
     check_options(protocol)
     cpus, counts, rounds = (protocol[k] for k in ("cpus", "counts", "rounds"))
-    require(protocol["workload"] == WORKLOAD and protocol["period_ns"] == PERIOD
-            and protocol["external_load"] == "none_injected" and protocol["thread_env"] == THREAD_ENV,
+    require(protocol["external_load"] == "none_injected" and protocol["thread_env"] == THREAD_ENV,
             "incompatible workload")
     hardware = profile["hardware"]
     require(hardware["kernel"] and hardware["arch"] and set(cpus) <= set(hardware["allowed_cpus"]),
@@ -241,7 +281,13 @@ def validate(profile):
         require(selected == block["cpus"] and len(rows) == len(selected) and start > previous,
                 "wrong CPU assignment, missing workers or overlapping trials")
         for cpu, row in zip(selected, rows):
-            validate_worker(row, cpu, start, protocol["iterations"], protocol["guard_us"], protocol["fifo"])
+            validate_worker(row, cpu, start, protocol["iterations"], protocol["guard_us"], protocol["fifo"],
+                            protocol)
+            # Apply qualification only after recording the complete sweep to
+            # the partial log so that a missed deadline preserves its evidence.
+            if protocol.get("strict"):
+                require(not (row["deadline_misses"] or row["minor_faults"] or row["major_faults"]
+                             or natural(row, "cpp_allocations")), "strict periodic checks failed")
         previous = max(row["measured_end_mono_ns"] for row in rows)
     require(profile["summary"] == summarize(blocks, counts), "summary mismatch")
     begin, end = (datetime.fromisoformat(profile[k]) for k in ("started_utc", "finished_utc"))
@@ -283,9 +329,10 @@ def catalog(root):
         seen.add((target, stamp))
         protocol = profile["protocol"]
         placement = "검사 기록 있음" if profile["host_placement"] else "미검증"
-        window_us = protocol["iterations"] * protocol["rounds"] * PERIOD / 1000
+        window_us = protocol["iterations"] * protocol["rounds"] * protocol["period_ns"] / 1000
+        label = target if protocol["workload"] == WORKLOAD else f"{target} · {protocol['workload']}"
         for row in profile["summary"]:
-            lines.append(f"| [{target}]({target}/{path.name}) | {stamp[:19]} | {placement} "
+            lines.append(f"| [{label}]({target}/{path.name}) | {stamp[:19]} | {placement} "
                          f"| {protocol['fifo']} | {protocol['guard_us']} | {row['workers']} "
                          f"| {row['scheduled']:,} | {row['deadline_misses']:,} "
                          f"| {row['worst_worker_p999_ns']/1000:.3f} | {row['max_completion_ns']/1000:.3f} "
@@ -304,6 +351,11 @@ def main():
     collect.add_argument("--counts", type=lambda s: list(map(int, s.split(","))))
     collect.add_argument("--rounds", type=int)
     collect.add_argument("--iterations", type=int, default=10000)
+    collect.add_argument("--gemm", type=int, choices=(16, 32, 64), help="square GEMM instead of GEMV")
+    collect.add_argument("--precision", type=int, choices=(32, 64), default=32)
+    collect.add_argument("--period-us", type=int, default=1000)
+    collect.add_argument("--strict", action="store_true",
+                         help="require zero misses, page faults and C++ allocations after warmup")
     collect.add_argument("--guard-us", type=int, default=100)
     collect.add_argument("--fifo", type=int, default=50)
     collect.add_argument("--lead-ms", type=int, default=1000)

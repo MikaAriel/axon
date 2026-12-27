@@ -103,6 +103,26 @@ void compare(auto multiply, auto path, size_t m, size_t n, size_t k, size_t padd
             }
         }
         check(a == original_a && b == original_b, "changed input");
+        if (kernel == AXON_MATH_KERNEL_BASELINE) {
+            check(!axon::detail::scalar_trials(shape).count, "forced baseline has challengers");
+            shape.kernel = AXON_MATH_KERNEL_AUTO;
+            const auto trials = axon::detail::scalar_trials(shape);
+            unsigned expected_count = n == 1 ? unsigned(m >= 2) : 1;
+            if (m >= 2 && n >= 2) ++expected_count;
+            if (m >= 2 && n >= 4) {
+                ++expected_count;
+                if (std::max(k, n) > 32) ++expected_count;
+                if (std::max(k, n) > 64) ++expected_count;
+            }
+            check(trials.count == expected_count, "missing scalar tile");
+            for (unsigned i = 0; i < trials.count; ++i) {
+                const auto& candidate = trials.entries[i];
+                auto actual = result;
+                std::fill_n(actual.data() + 1, m * n, std::numeric_limits<T>::quiet_NaN());
+                candidate.run(shape, nullptr, a.data() + 1, b.data() + 1, actual.data() + 1);
+                check(actual == result && a == original_a && b == original_b, candidate.name);
+            }
+        }
     }
 }
 
@@ -143,6 +163,18 @@ void reject(auto multiply, auto path) {
     check(a == left && b == right && c == out, "write on invalid input");
     check(run(x, x, z) == AXON_OK && c[0] == 7 && c[1] == 10 && c[2] == 15 && c[3] == 22,
           "shared inputs rejected");
+    axon_numeric_options shape = AXON_NUMERIC_OPTIONS_INIT;
+    shape.op = AXON_NUMERIC_MATMUL;
+    shape.precision = 8 * sizeof(T);
+    shape.m = shape.n = shape.k = shape.lda = shape.ldb = 2;
+    auto trials = axon::detail::scalar_trials(shape);
+    for (unsigned i = 0; i < trials.count; ++i) {
+        auto result = out;
+        trials.entries[i].run(shape, nullptr, x, x, result.data());
+        check(result == c && a == left, "shared inputs changed");
+    }
+    shape.lda = 1;
+    check(!axon::detail::scalar_trials(shape).count, "invalid trial stride");
 }
 
 template<class T>

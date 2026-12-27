@@ -6,9 +6,10 @@ if(AXON_WITH_LOCAL)
     target_compile_definitions(axon_local PUBLIC AXON_HAS_LOCAL=1)
     target_compile_options(axon_local PRIVATE -Wall -Wextra -Wpedantic)
     target_link_libraries(axon_all INTERFACE axon_local)
+    # A combined runtime can calibrate either endpoint on request.
+    target_link_libraries(axon_runtime PUBLIC axon_local)
     if(NOT AXON_WITH_BULK)
-        target_link_libraries(axon_runtime PUBLIC axon_local)
-        # The calibration backend is independent of public component availability.
+        # Keep the existing local-only build marker for downstream callers.
         target_compile_definitions(axon_runtime PUBLIC AXON_LOCAL_RUNTIME=1)
     endif()
 endif()

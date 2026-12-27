@@ -16,14 +16,15 @@
 </p>
 
 <p align="center">
-  <strong>AXON</strong>은 Linux에서 메모리 풀, CPU·GPU 수치 연산, 실시간 작업과 프로세스 간 통신을 제공하는 C++23 프레임워크입니다.
+  <strong>AXON</strong>은 Linux 보드와 서버를 위한 C++23 프레임워크입니다. 메모리 풀과 실행 계획을 미리 준비하고 CPU·GPU 연산, 통신, DB 쓰기를 별도 작업자에 맡길 수 있습니다.
 </p>
 
 <p align="center">
+  <a href="#빠른-시작">빠른 시작</a> ·
   <a href="#라이브러리-구조">라이브러리 구조</a> ·
+  <a href="#데이터베이스">데이터베이스</a> ·
   <a href="#빌드">빌드</a> ·
   <a href="#프로파일">프로파일</a> ·
-  <a href="#보정-캐시-만들기">보정 캐시 만들기</a> ·
   <a href="#장비별-rt-프로파일-만들기">RT 프로파일 만들기</a>
 </p>
 
@@ -34,13 +35,66 @@
   <a href="#전송-경로"><img src="docs/assets/readme/transport.svg" width="23%" alt="Transport · 전송 경로"></a>
 </p>
 
+## 빠른 시작
+
+Linux에서 CMake 3.20 이상과 C++23을 지원하는 컴파일러 및 표준 라이브러리를 사용합니다. AXON 저장소 루트에서 다음 명령을 실행하면 gRPC 없이 CPU용 SDK를 `build/sdk`에 설치하고 사용 가능한 CPU와 명령어를 표시합니다.
+
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+  -DAXON_WITH_BULK=OFF -DBUILD_TESTING=OFF
+cmake --build build --parallel 2
+cmake --install build --prefix "$PWD/build/sdk"
+./build/sdk/bin/axon_profile --inspect
+mkdir -p build/example
+```
+
+`build/example/CMakeLists.txt`에 다음 내용을 저장해 SDK를 연결합니다.
+
+```cmake
+cmake_minimum_required(VERSION 3.20)
+project(axon_demo LANGUAGES CXX)
+find_package(axon CONFIG REQUIRED)
+add_executable(axon_demo main.cpp)
+target_link_libraries(axon_demo PRIVATE axon::axon)
+```
+
+`build/example/main.cpp`에 2×3 행렬과 벡터를 곱하는 코드를 저장합니다.
+
+```cpp
+#include <axon/axon.hpp>
+#include <cstdio>
+
+int main() {
+    axon::Runtime runtime({.profile = axon::Profile::embedded, .numeric_only = true});
+    runtime.initialize();
+
+    const float a[]{1, 2, 3, 4, 5, 6}, x[]{1, 2, 3};
+    float y[2]{};
+    const axon::math::MatrixView<float> matrix{a, 2, 3};
+    auto plan = runtime.prepare_gemv(matrix, x, y);
+    if (plan.execute(matrix, x, y) != AXON_OK) return 1;
+    std::printf("%g %g\n", y[0], y[1]);
+}
+```
+
+저장소 루트에서 빌드하고 실행하면 `14 32`가 출력됩니다.
+
+```bash
+cmake -S build/example -B build/demo -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_PREFIX_PATH="$PWD/build/sdk"
+cmake --build build/demo --parallel 2
+./build/demo/axon_demo
+```
+
+입력 행렬의 크기와 메모리 배치가 같으면 `plan`을 재사용할 수 있습니다. `numeric_only`를 켜면 정수 연산 보정과 oneTBB 초기화를 건너뜁니다. 병렬 배치가 필요하면 이 옵션을 빼세요.
+
 ## 라이브러리 구조
 
 | 모듈 | 주요 API | 구현 기능 |
 |---|---|---|
 | [런타임](include/axon/runtime.hpp) | `Runtime`, `RuntimeResources` | CPU 명령어와 자원 한도 조회, 연산 커널 선택, 작업자와 메모리 예산 관리 |
 | [메모리](include/axon/memory.hpp) | `Pool`, `Arena`, `Frame` | 크기별 블록 사전 할당, 객체와 프레임 재사용, 스레드 간 일괄 반환 |
-| [수치 연산](include/axon/numeric.hpp) | `NumericPlan` | 행렬·벡터 곱과 행렬곱(자체 SIMD 커널, OpenBLAS, oneMKL), 실수·복소수 FFT와 역변환(자체 커널, oneMKL) |
+| [수치 연산](include/axon/numeric.hpp) | `NumericPlan`, `NumericBatchPlan` | 행렬·벡터 곱과 행렬곱(자체 SIMD 커널, OpenBLAS, oneMKL), 실수·복소수 FFT와 역변환(자체 커널, oneMKL) |
 | [배열과 그래프](docs/arrays.ko.md) | `ArrayContext`, `ArrayPlan` | CPU·CUDA 배열 관리, 고정 호스트 메모리와 GPU 메모리 할당, 연산 간 중간 버퍼 재사용 |
 | [실시간 작업](docs/rt-slots.ko.md) | `PeriodicTimer`, `SlotWorker` | 주기 실행, 고정 슬롯으로 작업 제출과 완료 회수, CPU 고정과 메모리 잠금 |
 | [로컬 통신](docs/local-pipeline.ko.md) | `LocalPeer`, `SlotHub` | 프로세스 내부 작업자와 메시지 큐, 프로세스 간 공유 메모리 슬롯 |
@@ -52,9 +106,26 @@
 
 [`memory::Pool`](include/axon/memory/pool.hpp)의 크기 등급은 `{블록 크기(바이트), 초기 개수, 최대 개수}`로 지정합니다. `{1024, 8, 8}`은 1 KiB 블록 8개를 미리 확보하고, `{1024, 2, 8}`은 2개로 시작해 최대 8개까지 늘립니다. 8개가 모두 사용 중이면 `pool.try_acquire(1024)`는 `status::busy`를 반환합니다.
 
+`embedded`는 실행 정책입니다. 런타임의 프레임 풀은 기본적으로 꺼져 있습니다. 1 KiB 블록 8개를 고정하려면 `./build/axon_profile --memory-budget 8192 --frame-bytes 1024 --simultaneous 8 --pool-policy required`를 사용합니다.
+
 ### 스레드별 풀과 요청 저장소
 
 `Pool::local`은 생성 스레드에서 블록을 대여하고 다른 스레드에서 반환한 블록을 모아 회수합니다. 같은 풀의 프레임 여러 개는 `pool.release_frames(frames, 32)`로 일괄 반환합니다. [`Peer` 설정](bulk.example.yaml)에서 `frame_pool`은 프레임 저장소, `queue_slots`는 대기열 크기, `request_slots`는 응답을 기다리는 요청의 저장소를 정합니다.
+
+본문 전체가 준비돼 있으면 `pool.copy_body(body)`로 풀 블록에 한 번만 복사합니다. 헤더와 본문이 분리돼 있으면 `peer.copy_body(prefix, body)`로 합칠 수 있습니다. 일부만 쓸 때는 `pool.try_frame(size, fill)`이 나머지 영역을 0으로 유지합니다.
+
+### 배치 연산과 CPU·GPU 선택
+
+자동 모드에서 oneTBB를 사용할 수 있으면 `Runtime::prepare_numeric_batch()`가 작업 수와 예상 유휴 시간에 맞춰 직렬 실행과 병렬 실행을 비교합니다. `run_numeric_batch()`는 보정용 대기 없이 준비한 계획을 실행합니다.
+
+`runtime.arrays()`는 기본적으로 입력이 있는 장치에서 연산합니다. `ArrayContext::tune()`으로 호스트 입력의 CPU·CUDA 실행 비용을 전송과 동기화까지 포함해 비교할 수 있습니다. `copy_never`를 켜면 AXON이 복사해야 하는 계획을 거부합니다.
+
+### 데이터베이스
+
+필요한 드라이버를 빌드에 포함하면 `axon::db`를 사용할 수 있습니다. `db::Pool` 하나에 드라이버와 저장소를 하나씩 지정합니다. 연결 대여, `:name` 매개변수 바인딩, 트랜잭션과 배치 쓰기는 공통 API를 사용하며 SQL 문법은 각 DB를 따릅니다.
+
+- [`db::query_array()`](include/axon/db/array.hpp)는 조회 결과를 풀 블록에 채우고 같은 메모리를 읽기 전용 FP64 배열로 제공합니다. 사용 가능한 블록이 없으면 행을 읽기 전에 `status::busy`를 반환합니다.
+- [`db::Worker`](include/axon/db/worker.hpp)는 전용 스레드에서 쓰기를 처리합니다. 주기 작업에서는 `try_submit()`으로 고정 슬롯에 제출하고 `try_take()`로 커밋 결과를 확인합니다.
 
 ### 전송 경로
 
@@ -65,32 +136,30 @@
 
 ## 빌드
 
-Linux에서 CMake 3.20 이상과 C++23 컴파일러를 사용합니다. 다음 명령은 AXON 저장소 루트에서 CPU 런타임과 프로파일 도구를 빌드합니다.
-
-```bash
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
-  -DAXON_WITH_BULK=OFF -DBUILD_TESTING=ON
-cmake --build build --parallel 2 --target axon_profile axon_rt_profile
-```
-
-애플리케이션의 `axon/` 디렉터리에 AXON을 두고 [통합 헤더](include/axon/axon.hpp) `<axon/axon.hpp>`를 포함합니다. 상위 프로젝트의 `CMakeLists.txt`에서 서비스 타깃에 연결합니다.
+SDK 설치 규칙은 `AXON_WITH_BULK=OFF`인 독립 빌드에서 제공됩니다. 소스를 직접 포함하려면 애플리케이션의 `axon/`에 저장소를 두고 위 예제의 `find_package`를 다음 두 줄로 바꿉니다. [통합 헤더](include/axon/axon.hpp)는 활성화한 모듈을 포함합니다.
 
 ```cmake
 set(AXON_WITH_BULK OFF)
 add_subdirectory(axon)
-target_link_libraries(my_service PRIVATE axon::axon)
 ```
 
 | CMake 옵션 | 기본값 | 기능 |
 |---|---|---|
+| `AXON_CPU_TARGET` | `PORTABLE` | 여러 장비에 배포할 기본 명령어 집합. 대상 장비에서 직접 빌드할 때만 `NATIVE` 선택 가능 |
+| `AXON_WITH_RUNTIME_C` | `ON` | C 런타임과 배열 브리지. `axon::runtime_c`를 별도로 링크 |
 | `AXON_WITH_TBB`, `AXON_WITH_OPENBLAS`, `AXON_WITH_ONEMKL` | `AUTO` | 사용 가능한 배치 병렬화·수치 연산 모듈 탐색 |
 | `AXON_WITH_CUDA` | `OFF` | [CUDA 드라이버, cuBLAS, cuFFT](docs/cuda-engine.ko.md) |
-| `AXON_WITH_LOCAL`, `AXON_WITH_SHM_SLOTS` | `OFF` | 로컬 작업자와 공유 슬롯을 각각 활성화 |
+| `AXON_WITH_LOCAL`, `AXON_WITH_SHM_SLOTS` | `OFF` | 로컬 작업자와 공유 슬롯을 개별 활성화. 공유 슬롯은 `axon::shm_slots`를 별도로 링크 |
 | `AXON_WITH_BULK` | `ON` | gRPC, Protobuf, yaml-cpp 기반 통신과 [런타임 YAML](runtime.example.yaml) |
+| `AXON_WITH_MDNS` | 환경에 따라 결정 | Bulk에서 `avahi-core`를 찾으면 기본 활성화 |
 | `AXON_WITH_RDMA` | `OFF` | Bulk에서 rdma-core의 rsockets 사용 |
 | `AXON_WITH_DB` | `OFF` | 사용자 정의 드라이버용 공통 DB 모듈 |
 | `AXON_WITH_POSTGRESQL`, `AXON_WITH_SQLITE` | `OFF` | PostgreSQL과 SQLite 드라이버를 각각 활성화 |
 | `AXON_WITH_MYSQL`, `AXON_WITH_DUCKDB`, `AXON_WITH_ODBC`, `AXON_WITH_ADBC` | `OFF` | MySQL·MariaDB, DuckDB, ODBC, Arrow ADBC 연동 |
+
+OpenBLAS 모듈에는 전용 PIC 정적 라이브러리 `libaxon_ob_openblas.a`가 필요합니다. oneMKL은 Linux x86-64에서 지원합니다. [수치 연산 모듈 설정](cmake/NumericProviders.cmake)에서 탐색 조건을 확인할 수 있습니다.
+
+C에서는 `AXON_RUNTIME_OPTIONS_INIT`으로 옵션을 초기화하고 `axon_runtime_create`와 `axon_runtime_destroy`를 사용합니다. 기존 버전별 [ABI 심볼](include/axon/abi/runtime.h)도 유지합니다.
 
 ## 프로파일
 
@@ -98,7 +167,7 @@ target_link_libraries(my_service PRIVATE axon::axon)
 |---|---|---|
 | 실행 프로파일 | 런타임의 구현 선택 기준 지정 | `RuntimeOptions.profile` 또는 [`runtime.profile`](runtime.example.yaml) |
 | 보정 캐시 | 같은 장비와 작업 조건에서 CPU 보정값 재사용 | `<cache-dir>/axon-<키 체크섬>.profile` |
-| [DB 보정 캐시](docs/database.ko.md) | SQLite·PostgreSQL의 배치 크기와 파이프라인 선택 | `<cache-dir>/axon-db-<key>.profile` |
+| [DB 보정 캐시](docs/database.ko.md) | SQLite·PostgreSQL 배치 크기와 PostgreSQL 파이프라인 선택 | `<cache-dir>/axon-db-<key>.profile` |
 | 장비별 RT 프로파일 | Linux PREEMPT_RT에서 작업자 수에 따른 주기 실행 특성 기록 | `benchmarks/rt-scaling/<target>/<UTC 시각>.json` |
 
 ### 실행 환경에 맞춰 자동 설정하기
@@ -114,31 +183,33 @@ target_link_libraries(my_service PRIVATE axon::axon)
 
 ### 보정 캐시 만들기
 
-`--inspect`는 허용 CPU 목록, 명령어, 캐시 크기와 NUMA 구성을 표준 출력에 표시합니다. 보정값을 저장하려면 전용 디렉터리를 만들고 `--cache-dir`로 지정합니다.
+`--inspect`는 장비 정보만 표시합니다. 아래 명령은 64×256 행렬·벡터 곱과 1,024점 실수 FFT에 사용할 커널을 보정합니다. 캐시 디렉터리는 실행 사용자만 접근할 수 있어야 합니다.
 
 ```bash
-./build/axon_profile --inspect
 cache_dir="$HOME/.cache/axon"
 mkdir -p -m 700 "$cache_dir"
-./build/axon_profile --profile embedded --cache-dir "$cache_dir"
+./build/axon_profile --profile embedded --cache-dir "$cache_dir" \
+  --tune-kernels --numeric matmul,f32,auto,64,1,256 --numeric rfft,f32,auto,1024
 ```
 
 처음 저장하면 `cache=written`이 표시됩니다. 같은 빌드와 장비, 작업 설정으로 다시 실행해 캐시를 읽으면 `cache=hit`가 표시됩니다. `--retune`은 보정값을 다시 만들고, `--cache-only`는 캐시가 없을 때 보정을 생략합니다.
 
-아래 C++ 예제는 첫 번째 인수로 받은 경로를 `RuntimeOptions.cache_directory`에 지정합니다. 경로를 설정하지 않으면 런타임은 보정값을 파일에 저장하지 않습니다.
+C++에서는 초기화 전에 `RuntimeOptions.cache_directory`에 경로를 지정합니다. 비워 두면 파일을 저장하지 않습니다.
 
-```cpp
-#include <axon/axon.hpp>
+### DB 보정 캐시 만들기
 
-int main(int argc, char** argv) {
-    if (argc != 2) return 1;
-    axon::Runtime runtime({
-        .profile = axon::Profile::embedded,
-        .cache_directory = argv[1]
-    });
-    runtime.initialize();
-}
+SQLite 3.37 이상의 개발 파일이 있으면 [`axon_db_profile`](tools/db_profile.cpp)로 임시 파일에서 배치 크기를 비교할 수 있습니다. 도구는 결과를 JSON으로 출력하고 임시 DB를 삭제합니다.
+
+```bash
+cmake -S . -B build-sqlite -DCMAKE_BUILD_TYPE=Release \
+  -DAXON_WITH_BULK=OFF -DAXON_WITH_SQLITE=ON -DBUILD_TESTING=OFF
+cmake --build build-sqlite --parallel 2 --target axon_db_profile
+cache_dir="$HOME/.cache/axon"
+mkdir -p -m 700 "$cache_dir"
+./build-sqlite/axon_db_profile --driver sqlite --profile embedded --cache-dir "$cache_dir"
 ```
+
+애플리케이션 초기화 시 같은 조건의 키로 [`load_batch_profile()`과 `configure_batch()`](include/axon/db/profile.hpp)를 호출합니다. PostgreSQL 파이프라인 한도는 `configure_batch()`가 설정합니다. 애플리케이션은 권장 행 수 `rows`를 기준으로 쓰기를 묶습니다. `rows=0`이면 조건에 맞는 후보가 없습니다. [PostgreSQL 프로파일 생성 방법](docs/database.ko.md#db-프로파일-만들기)
 
 ### 장비별 RT 프로파일 만들기
 
@@ -147,7 +218,8 @@ int main(int argc, char** argv) {
 대상 장비에 Python 3, PREEMPT_RT 커널, `SCHED_FIFO` 설정 권한과 메모리 잠금 권한이 필요합니다. 위 빌드에 주기 실행 도구를 추가하고 `axon_rt_profile`의 `allowed_cpus`에서 사용할 논리 CPU 번호를 확인합니다.
 
 ```bash
-cmake --build build --parallel 2 --target axon_periodic_bench
+cmake -S . -B build -DBUILD_TESTING=ON
+cmake --build build --parallel 2 --target axon_periodic_bench axon_rt_profile axon_profile
 ./build/axon_rt_profile
 ```
 

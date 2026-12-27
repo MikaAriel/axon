@@ -19,6 +19,9 @@ runtime:
   frame_bytes: 1024
   simultaneous: 8
   workload: frames
+  # With workload: thread, select the endpoint used in the application.
+  # thread_endpoint: peer  # automatic, peer or local (requires AXON_WITH_LOCAL)
+  # queue_slots: 8         # simultaneous through 32, defaults to simultaneous
   tune_affinity: false
   # Only compare creator-bound frame storage when a single thread prepares frames.
   local_frame_pool: false

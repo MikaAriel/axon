@@ -27,6 +27,29 @@ Kernel candidate() {
     return Kernel::baseline;
 }
 
+ThreadEndpoint endpoint(const RuntimeOptions& o) {
+    if (o.workload == Workload::frames) {
+        if (o.thread_endpoint != ThreadEndpoint::automatic || o.queue_slots)
+            throw std::invalid_argument("endpoint and queue_slots require thread workload");
+        return ThreadEndpoint::automatic;
+    }
+    auto selected = o.thread_endpoint;
+    if (selected == ThreadEndpoint::automatic) {
+#ifdef AXON_HAS_BULK
+        selected = o.realtime ? ThreadEndpoint::local : ThreadEndpoint::peer;
+#else
+        selected = ThreadEndpoint::local;
+#endif
+    }
+#ifdef AXON_RUNTIME_LOCAL
+    if (selected == ThreadEndpoint::local) return selected;
+#endif
+#ifdef AXON_HAS_BULK
+    if (selected == ThreadEndpoint::peer && !o.realtime) return selected;
+#endif
+    throw std::invalid_argument("thread endpoint unavailable for this build or realtime policy");
+}
+
 void validate(const RuntimeOptions& o) {
     if ((o.optimization != Optimization::automatic && o.optimization != Optimization::manual) ||
         (o.pool_policy != PoolPolicy::automatic && o.pool_policy != PoolPolicy::required) ||
@@ -34,9 +57,9 @@ void validate(const RuntimeOptions& o) {
          o.profile != Profile::latency && o.profile != Profile::throughput) ||
         (o.workload != Workload::frames && o.workload != Workload::thread))
         throw std::invalid_argument("unknown runtime mode");
-#ifndef AXON_RUNTIME_PEER
-    if (o.workload == Workload::thread) throw std::invalid_argument("thread tuning requires AXON_WITH_BULK or AXON_WITH_LOCAL");
-#endif
+    (void)endpoint(o);
+    if (o.queue_slots && (*o.queue_slots < o.simultaneous || *o.queue_slots > bulk::detail::max_pending))
+        throw std::invalid_argument("queue_slots must hold the calibrated burst and fit in 32 slots");
     if (o.realtime) {
 #ifndef AXON_RUNTIME_LOCAL
         throw std::invalid_argument("realtime requires AXON_WITH_LOCAL");
@@ -77,6 +100,13 @@ memory::SizeClass size_class(const RuntimeOptions& o) {
 
 bool can_pin(const RuntimeOptions& o, const hardware::Profile& hw) {
     return o.tune_affinity && hw.worker_limit() > 1;
+}
+
+void check_placement(const RuntimePlan& p) {
+    if (p.compute_cpu && hardware::detect().cpu_quota != p.hardware.cpu_quota)
+        throw std::invalid_argument("CPU quota changed since mixed calibration");
+    if (task::allowed_cpus() != p.hardware.cpus)
+        throw std::invalid_argument("Peer CPU mask changed since calibration");
 }
 
 std::size_t product(std::size_t n, std::size_t bytes) {
@@ -139,7 +169,7 @@ void plan_buffers(const RuntimeOptions& o, RuntimePlan& p) {
     // Charge two Peers conservatively before earlier tuning choices are
     // known. Reserve an equivalent completion allowance for heap promises.
     const auto requests = product(sum(n, 1), bulk::detail::request_bytes);
-    const auto queue = bulk::detail::queue_storage_bytes(required ? n : 0);
+    const auto queue = bulk::detail::queue_storage_bytes(p.queue_slots);
     const auto peers = product(2, sum(payload, sum(requests, queue)));
     const auto bytes = sum(sum(peers, product(n, sizeof(bulk::Pending))),
                            product(o.mixed_fft_points, 3 * sizeof(float)));
@@ -212,10 +242,19 @@ Runtime::Runtime(RuntimeOptions o) : options_(std::move(o)) {
 
 const RuntimePlan& Runtime::initialize() {
     if (plan_) return *plan_;
+    const auto start = clock::now();
+    auto elapsed = [](auto since) -> std::uint64_t {
+        return std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - since).count();
+    };
     const auto& o = options_;
     benchmark::detail::TrialWindow window(o.prepare_budget_us);
     RuntimePlan p;
+    const auto detect_start = clock::now();
     p.hardware = hardware::detect();
+    p.timings.hardware_ns = elapsed(detect_start);
+    const auto plan_start = clock::now();
+    p.thread_endpoint = endpoint(o);
+    if (o.workload == Workload::thread) p.queue_slots = o.queue_slots.value_or(o.simultaneous);
     p.profile = o.profile;
     p.realtime = o.realtime;
     p.numa_node = o.numa_node;
@@ -268,8 +307,10 @@ const RuntimePlan& Runtime::initialize() {
         (o.pool_policy != PoolPolicy::required && (o.memory_budget || o.tune_requests)) ||
         can_pin(o, p.hardware));
     const bool caching = tune_runtime && numeric_caching;
+    p.timings.planning_ns = elapsed(plan_start);
     std::optional<memory::Pool> pool;
     auto reserve = [&] {
+        const auto pool_start = clock::now();
         detail::Placement placement;
         if (!placement.bind(p.execution_cpus)) throw std::runtime_error("pool placement failed");
         pool.emplace(memory::detail::reserve_pool("frame pool", {&*p.pool, 1},
@@ -279,13 +320,22 @@ const RuntimePlan& Runtime::initialize() {
             p.frame_pool_locked = true;
         }
         if (!placement.restore()) throw std::runtime_error("cannot restore pool creator affinity");
+        p.timings.pool_ns = elapsed(pool_start);
     };
     if (o.workload == Workload::frames && p.pool) reserve();
 
-    if (caching && !o.retune && detail::load_samples(o, p)) {
+    bool hit = false;
+    if (caching && !o.retune) {
+        const auto load_start = clock::now();
+        hit = detail::load_samples(o, p);
+        p.timings.cache_load_ns = elapsed(load_start);
+    }
+    if (hit) {
         p.cache = CacheStatus::hit;
+        const auto selection_start = clock::now();
         decide(o, p);
         detail::tune_shapes(o, p, executor.get(), true);
+        p.timings.planning_ns += elapsed(selection_start);
     } else if (tune_runtime) {
         auto calibrate = [&] {
             std::unique_lock<std::mutex> guard;
@@ -298,6 +348,11 @@ const RuntimePlan& Runtime::initialize() {
             window.check();
             if (p.candidate != Kernel::baseline && !p.math_skipped)
                 p.math_samples = benchmark::measure_math(p.candidate, o.columns);
+#ifdef AXON_RUNTIME_PEER
+            // Peer trials charge real queue, frame, promise and vector allocations
+            // to this same budget. Drop the synthetic allowance while they run.
+            if (o.workload == Workload::thread) scratch.reset();
+#endif
             if (o.memory_budget && o.pool_policy == PoolPolicy::automatic && !p.frame_skipped) {
                 if (o.workload == Workload::frames)
                     p.frame_samples = benchmark::measure_frames(o.frame_bytes, o.simultaneous, o.local_frame_pool);
@@ -316,6 +371,8 @@ const RuntimePlan& Runtime::initialize() {
                 p.affinity_samples = detail::measure_peer(o, p, detail::PeerTrial::affinity);
                 decide(o, p);
             }
+            if (o.managed_budget && o.workload == Workload::thread)
+                scratch = o.managed_budget->reserve(p.calibration_peak_bytes);
 #endif
             detail::tune_shapes(o, p, executor.get(), false);
             window.check();
@@ -324,24 +381,35 @@ const RuntimePlan& Runtime::initialize() {
         // Only publish a complete trial. A timed-out partial distribution
         // cannot be used for either selection or a subsequent cache hit.
         const auto defaults = p;
+        const auto trial_start = clock::now();
+        const bool run_trials = !o.cache_only && !(o.expected_calls && o.expected_calls < 20);
         try {
-            p.calibration_incomplete = o.cache_only || (o.expected_calls && o.expected_calls < 20) ||
-                                       !calibrate();
+            p.calibration_incomplete = !run_trials || !calibrate();
         } catch (benchmark::detail::Timeout) {
             p = defaults;
             p.calibration_incomplete = true;
+        } catch (const std::bad_alloc&) {
+            if (!o.managed_budget || o.workload != Workload::thread) throw;
+            p = defaults;
+            p.calibration_incomplete = true;
         }
+        if (run_trials) p.timings.calibration_ns = elapsed(trial_start);
         if (p.calibration_incomplete) {
             detail::tune_shapes(o, p, executor.get(), true);
             if (caching) p.cache = CacheStatus::unavailable;
-        } else if (caching)
+        } else if (caching) {
+            const auto save_start = clock::now();
             p.cache = detail::save_samples(o, p) ? CacheStatus::written : CacheStatus::unavailable;
+            p.timings.cache_save_ns = elapsed(save_start);
+        }
     } else detail::tune_shapes(o, p, executor.get(), true);
 
+    const auto numeric_start = clock::now();
     if (automatic && !o.cache_directory.empty() && o.pool_policy != PoolPolicy::required)
         numeric_files_ = std::make_shared<detail::NumericFiles>();
     for (const auto& shape : o.numeric)
         p.numeric.push_back(NumericPlan(o, p, shape, numeric_files_.get()));
+    if (!o.numeric.empty() || numeric_files_) p.timings.numeric_ns = elapsed(numeric_start);
 
     if (o.workload == Workload::frames && p.pool && !pool) {
         try { reserve(); }
@@ -355,6 +423,7 @@ const RuntimePlan& Runtime::initialize() {
                                    product(p.request_slots, bulk::detail::request_bytes));
     pool_ = std::move(pool);
     executor_ = std::move(executor);
+    p.timings.total_ns = elapsed(start);
     return plan_.emplace(std::move(p));
 }
 
@@ -391,13 +460,32 @@ std::optional<memory::PoolStats> Runtime::pool_stats() const {
     return pool_->stats();
 }
 
-bulk::Config Runtime::thread_config(std::string target) const {
+bulk::Config detail::thread_config(const RuntimeOptions& o, const RuntimePlan& p, std::string target) {
     bulk::Config c;
     c.target = std::move(target);
-    c.max_bytes = c.inline_bytes = options_.frame_bytes;
-    c.queue_slots = options_.simultaneous;
+    c.max_bytes = c.inline_bytes = o.frame_bytes;
+    c.queue_slots = p.queue_slots;
+    c.managed_budget = o.managed_budget;
+    c.realtime = p.realtime;
+    c.peer_cpu = p.peer_cpu;
+    c.cpu_lease = p.cpu_lease;
+    if (p.pool) {
+        c.frame_pool.push_back(*p.pool);
+        c.local_frame_pool = o.local_frame_pool;
+    }
+    c.request_slots = p.request_slots;
     bulk::detail::check_thread(c);
-    apply(c);
+    return c;
+}
+
+bulk::Config Runtime::thread_config(std::string target) const {
+    if (options_.workload != Workload::thread)
+        throw std::invalid_argument("thread profile requires a thread Peer");
+    const auto& p = plan();
+    auto c = detail::thread_config(options_, p, std::move(target));
+    if (options_.optimization == Optimization::automatic || options_.pool_policy == PoolPolicy::required)
+        check_placement(p);
+    bulk::detail::check_storage(c);
     return c;
 }
 
@@ -457,7 +545,7 @@ void Runtime::apply(bulk::Config& config) const {
         if (c.peer_cpu && std::ranges::find(p.hardware.cpus, *c.peer_cpu) == p.hardware.cpus.end())
             throw std::invalid_argument("Peer CPU outside calibrated mask");
         if ((c.request_slots && c.request_slots != p.request_slots) ||
-            (c.queue_slots && *c.queue_slots != options_.simultaneous) ||
+            (c.queue_slots && *c.queue_slots != p.queue_slots) ||
             (c.local_frame_pool && !options_.local_frame_pool))
             throw std::invalid_argument("Peer slots or ownership conflict with required pools");
         if (!c.frame_pool.empty()) {
@@ -468,20 +556,17 @@ void Runtime::apply(bulk::Config& config) const {
                 throw std::invalid_argument("Peer frame pool conflicts with required pool");
         }
     }
-    if (c.queue_slots && *c.queue_slots < options_.simultaneous)
-        throw std::invalid_argument("Peer queue is smaller than the calibrated burst");
+    if (c.queue_slots && *c.queue_slots != p.queue_slots)
+        throw std::invalid_argument("Peer queue must match the calibrated queue_slots");
     if (c.max_bytes != options_.frame_bytes)
         throw std::invalid_argument("Peer max_bytes must match calibrated frame_bytes");
-    if (p.compute_cpu && hardware::detect().cpu_quota != p.hardware.cpu_quota)
-        throw std::invalid_argument("CPU quota changed since mixed calibration");
-    if (task::allowed_cpus() != p.hardware.cpus)
-        throw std::invalid_argument("Peer CPU mask changed since calibration");
+    check_placement(p);
     if (p.pool && c.frame_pool.empty()) {
         c.frame_pool.push_back(*p.pool);
         c.local_frame_pool = options_.local_frame_pool;
     }
     c.request_slots = p.request_slots;
-    if (required) c.queue_slots = options_.simultaneous;
+    c.queue_slots = p.queue_slots;
     if (!c.peer_cpu) c.peer_cpu = p.peer_cpu;
     bulk::detail::check_storage(c);
     config = std::move(c);

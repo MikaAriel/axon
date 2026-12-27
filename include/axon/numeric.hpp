@@ -57,6 +57,7 @@ class NumericPlan {
                 NumericAlignment = {});
 public:
     [[nodiscard]] std::uint32_t provider() const noexcept;
+    [[nodiscard]] const char* kernel_name() const noexcept;
     [[nodiscard]] const NumericOptions& options() const noexcept;
     [[nodiscard]] const std::string& module_path() const noexcept;
     [[nodiscard]] const std::string& library_path() const noexcept;

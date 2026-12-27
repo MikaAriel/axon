@@ -5,6 +5,9 @@
 using TestPeer = axon::bulk::LocalPeer;
 #elif !defined(AXON_NO_BULK)
 #include <axon/net/peer.hpp>
+#ifdef AXON_HAS_LOCAL
+#include <axon/net/local.hpp>
+#endif
 using TestPeer = axon::bulk::Peer;
 #endif
 #if !defined(AXON_NO_BULK) || defined(AXON_LOCAL_RUNTIME)
@@ -49,6 +52,8 @@ void numeric_startup() {
     check(p.math_skipped && !p.math_samples.pairs && !p.shape_count && p.tbb_version.empty());
     check(!p.calibration_peak_bytes && p.thread_limit == 1 && fs::is_empty(dir.path));
     check(!p.calibration_incomplete && p.cache == CacheStatus::disabled);
+    check(p.timings.hardware_ns && p.timings.total_ns >= p.timings.hardware_ns + p.timings.planning_ns);
+    check(!p.timings.calibration_ns && !p.timings.cache_load_ns && !p.timings.cache_save_ns);
     rejects([&] { (void)rt.thread_config("invalid"); });
     o.backend = Parallel::tbb;
     rejects([&] { Runtime bad(o); });
@@ -90,6 +95,17 @@ void validation() {
     rejects([] { Runtime({.tune_affinity = true}); });
     rejects([] { Runtime({.tune_requests = true}); });
     rejects([] { Runtime({.local_frame_pool = true}); });
+    rejects([] { Runtime({.thread_endpoint = ThreadEndpoint::peer}); });
+    rejects([] { Runtime({.queue_slots = 1}); });
+    rejects([] { Runtime({.workload = Workload::thread, .thread_endpoint = static_cast<ThreadEndpoint>(99)}); });
+    rejects([] { Runtime({.simultaneous = 2, .workload = Workload::thread, .queue_slots = 1}); });
+    rejects([] { Runtime({.workload = Workload::thread, .queue_slots = 33}); });
+#ifndef AXON_HAS_LOCAL
+    rejects([] { Runtime({.workload = Workload::thread, .thread_endpoint = ThreadEndpoint::local}); });
+#endif
+#ifndef AXON_HAS_BULK
+    rejects([] { Runtime({.workload = Workload::thread, .thread_endpoint = ThreadEndpoint::peer}); });
+#endif
     rejects([] { Runtime({.profile = static_cast<Profile>(100)}); });
     rejects([] { Runtime({.pool_policy = static_cast<PoolPolicy>(100)}); });
     rejects([] { Runtime({.pool_policy = PoolPolicy::required}).initialize(); });
@@ -200,6 +216,17 @@ void local() {
     Runtime first(o);
     const auto& p = first.initialize();
     check(p.cache == CacheStatus::written && p.frame_samples.pairs == 20 && math::supported(p.kernel));
+    const auto key = detail::cache::identity(o, p);
+    auto distinguish = [&](auto edit) {
+        auto changed = p;
+        edit(changed.hardware);
+        check(detail::cache::identity(o, changed) != key);
+    };
+    distinguish([](auto& h) { h.abi += " other"; });
+    distinguish([](auto& h) { h.machine += " other"; });
+    distinguish([](auto& h) { h.vfp = !h.vfp; });
+    distinguish([](auto& h) { h.atomic64_lock_free = !h.atomic64_lock_free; });
+    distinguish([](auto& h) { h.compatible.emplace_back("test, other board"); });
     check(p.math_samples.pairs == (p.candidate == math::Kernel::baseline ? 0u : 20u));
     check(p.pool.has_value() == tuner::faster(p.frame_samples, o.profile));
     verify_frames(first);
@@ -343,7 +370,7 @@ void peer_limits() {
     RuntimeOptions o{.memory_budget = 4096, .columns = 4096, .simultaneous = 4,
                      .workload = Workload::thread, .tune_affinity = true, .tune_requests = true};
     const auto bytes = 2 * (4096 + 5 * bulk::detail::request_bytes +
-                            bulk::detail::queue_storage_bytes(0)) + 4 * sizeof(bulk::Pending);
+                            bulk::detail::queue_storage_bytes(4)) + 4 * sizeof(bulk::Pending);
     o.calibration_budget_bytes = bytes - 1;
     const auto skipped = Runtime(o).initialize();
     const bool affinity = skipped.hardware.worker_limit() > 1;
@@ -362,6 +389,45 @@ void peer_limits() {
           !required.frame_skipped && !required.request_skipped && required.affinity_skipped == affinity);
 }
 
+template<class Endpoint>
+void endpoint_parity(ThreadEndpoint endpoint, const char* cache) {
+    const auto cpu = task::allowed_cpus().front();
+    auto budget = std::make_shared<memory::MemoryBudget>(1 << 20);
+    RuntimeOptions o{.memory_budget = 256, .frame_bytes = 256, .workload = Workload::thread,
+                     .tune_requests = true, .cache_directory = cache, .managed_budget = budget,
+                     .numeric_only = true, .worker_cpu = cpu, .thread_endpoint = endpoint};
+    for (auto slots : {1u, 4u, 8u, 32u}) {
+        o.queue_slots = slots;
+        Runtime runtime(o);
+        const auto& p = runtime.initialize();
+        check(p.thread_endpoint == endpoint && p.queue_slots == slots && p.peer_cpu == cpu);
+        check(p.frame_samples.pairs == 20 && p.request_samples.pairs == 20);
+        check(p.cache == CacheStatus::written && p.timings.calibration_ns && p.timings.cache_save_ns);
+        const auto cached = Runtime(o).initialize();
+        check(cached.cache == CacheStatus::hit && !cached.timings.calibration_ns &&
+              !cached.timings.cache_save_ns && cached.timings.cache_load_ns);
+        const auto planned = 2 * (256 + 2 * bulk::detail::request_bytes +
+                                  bulk::detail::queue_storage_bytes(slots)) + sizeof(bulk::Pending);
+        check(p.calibration_peak_bytes == planned && !budget->stats().reserved_bytes);
+        auto config = runtime.thread_config("parity");
+        check(config.managed_budget == budget && config.peer_cpu == cpu && config.queue_slots == slots);
+        bulk::Config mismatch{.target = "other", .max_bytes = 256, .inline_bytes = 256};
+        mismatch.queue_slots = slots == 1 ? 2 : 1;
+        rejects([&] { runtime.apply(mismatch); });
+        Endpoint peer(config, [cpu](context, bulk::Bytes b) {
+            check(task::allowed_cpus() == std::vector{cpu});
+            return b.size();
+        });
+        auto result = peer.ask(context::for_timeout(std::chrono::seconds(2)), peer.prepare(256, [](auto) {}));
+        check(result && result->get().value().reply == 256);
+    }
+    check(!budget->stats().reserved_bytes);
+    o.managed_budget = std::make_shared<memory::MemoryBudget>(1);
+    const auto low = Runtime(o).initialize();
+    check(low.calibration_incomplete && low.cache == CacheStatus::unavailable &&
+          !low.request_samples.pairs && !low.frame_samples.pairs && !o.managed_budget->stats().reserved_bytes);
+}
+
 void peer() {
     Temp dir;
     RuntimeOptions o{.memory_budget = 4096, .simultaneous = 4,
@@ -371,6 +437,11 @@ void peer() {
     Runtime r(o);
     auto plan = r.initialize();
     check(plan.frame_samples.pairs == 20 && plan.cache == CacheStatus::written && !r.pool_stats());
+#ifdef AXON_HAS_BULK
+    check(plan.thread_endpoint == ThreadEndpoint::peer);
+#else
+    check(plan.thread_endpoint == ThreadEndpoint::local);
+#endif
     check(plan.request_samples.pairs == 20);
     check(plan.affinity_samples.pairs == (plan.hardware.worker_limit() > 1 ? 20u : 0u));
     check(!r.try_frame(1, [](auto) {}));
@@ -437,6 +508,13 @@ int main() {
 #if !defined(AXON_NO_BULK) || defined(AXON_LOCAL_RUNTIME)
     required_peer();
     peer_limits();
+    Temp cache;
+#ifdef AXON_HAS_LOCAL
+    endpoint_parity<bulk::LocalPeer>(ThreadEndpoint::local, cache.path);
+#endif
+#ifdef AXON_HAS_BULK
+    endpoint_parity<bulk::Peer>(ThreadEndpoint::peer, cache.path);
+#endif
     peer();
 #else
     rejects([] { Runtime({.workload = Workload::thread}); });

@@ -44,6 +44,50 @@ L≥4이면 앞 절반의 짝수 인덱스만 역순으로 계산한다. 나머�
 - x86 AVX2에서 FMA를 별도 검사한다. AArch64는 FMLA와 FMLS를 사용하며 ARMv7 NEON에서는 융합을 가정하지 않는다. 전역 자동 결합을 꺼도 명시적인 융합 명령은 남는다. 누적 순서와 반올림이 달라질 수 있다.
 - AXON FFT는 N개 실수 크기의 회전 인자 표를 재사용한다. 별도 출력은 순열과 입력 이동을 합치며 입력을 보존한다. 실수 역변환은 먼저 출력 버퍼에서 복소 입력을 복원한다. 별도 인덱스 표나 실행용 2N 버퍼는 요구하지 않는다.
 
+## 스칼라 수치 커널 측정과 선택
+
+일반 호출과 기본 실행 계획은 기존 AUTO 선택을 유지한다. ARMv6처럼 SIMD 경로를 쓸 수 없는 장치에서는 형상별로 스칼라 구현을 비교할 수 있다. 후보는 별도 작업 공간을 할당하거나 입력을 패킹하지 않는다.
+
+| 연산 | 비교하는 구현 |
+|---|---|
+| GEMM | `scalar_hoist`는 A 원소를 열 반복 전에 읽는다. `scalar_2x2`, `scalar_2x4`는 두 행에서 B를 공유하고 출력을 누산한다. `_kn32`, `_kn64`는 K와 N을 각각 32 또는 64 단위로 나눠 부분합을 저장한다. |
+| GEMV | `gemv_scalar_2x1`은 벡터 원소를 두 행에서 재사용한다. 패딩과 마지막 홀수 행도 처리한다. |
+| FFT·RFFT | `fft_scalar_tile128`, `fft_scalar_tile256`, `fft_scalar_tile512`는 순열 뒤 초기 단계를 타일별로 계산한다. 실수 변환의 내부 FFT 길이는 max(1,N/2)다. |
+| IFFT·IRFFT | 같은 타일 후보와 별도로 `ifft_scalar_scaled`가 마지막 나비 연산에서 정규화한다. |
+
+### 장치에서 비교하기
+
+저장소 루트에서 실행한다. 메모리가 작은 보드에서는 빌드 작업 수를 1로 제한할 수 있다.
+
+```sh
+cmake -S . -B build-scalar -DCMAKE_BUILD_TYPE=Release -DAXON_WITH_BULK=OFF -DBUILD_TESTING=ON
+cmake --build build-scalar -j1 --target axon_numeric_bench axon_profile \
+  axon_matmul_test axon_fft_test axon_numeric_calibration_test
+ctest --test-dir build-scalar --output-on-failure -R '^(matmul|fft|numeric_calibration)$'
+build-scalar/axon_numeric_bench --scalar > scalar.csv
+```
+
+`--scalar`는 SIMD 장치에서도 FP32·FP64 기준 구현과 후보를 직접 비교한다. `--scalar-large`는 128×128, 256×256 정방행렬을 추가하므로 저사양 보드에서는 시간이 오래 걸린다. 옵션 없이 실행하면 기존 baseline·AUTO 비교를 수행한다.
+
+CSV에서 연산, 정밀도, 형상, `comparison`과 `pair`가 같은 `baseline`과 `trial` 행을 짝지어 비교한다. 예열 4쌍 뒤 실행 순서를 바꿔 가며 40쌍을 기록하고 각 결과를 기준 구현과 대조한다. `phase` 행은 복소 FFT 기준 구현의 순열·나비 연산·역변환 정규화를 따로 잰 진단값이다. 측정에는 함수 호출과 시계 읽기 비용이 포함된다. 이 CSV는 실행 계획을 변경하지 않는다.
+
+### 보정하고 다시 사용하기
+
+```sh
+cache=$(mktemp -d)
+set -- --profile embedded --backend serial --cache-dir "$cache" --tune-kernels \
+  --pool-policy required --memory-budget 32768 --numeric matmul,f32,auto,32,32,32
+build-scalar/axon_profile "$@" --retune --json > calibration.json
+build-scalar/axon_profile "$@" --cache-only --json > replay.json
+```
+
+위 예제는 고정 풀 정책으로 외부 제공자 비교를 제한한다. C++에서는 `RuntimeOptions::tune_kernels = true`와 자동 최적화를 사용하고, 내장 커널만 비교할 때 `NumericOptions::axon_only = 1`을 지정한다. FFT에 이 설정을 사용하면 호출자가 계획의 수명 동안 유지할 N개 실수 크기의 `twiddles` 버퍼와 `twiddle_count`를 제공해야 한다.
+
+- 제공자와 커널을 모두 자동으로 설정한다. `provider=axon`, 명시 커널 지정, 수동 최적화에서는 내장 비교를 생략한다. AUTO가 SIMD를 선택한 형상에서는 기존 SIMD와 baseline 비교를 유지한다.
+- 보정은 독립 계산과 입력 변경 검사를 거친다. embedded에서는 연산과 호출 경로 각각 20쌍 중 12승 이상, 중앙값 5% 이상 단축, p95 악화 없음이 필요하다. `expected_calls`가 있으면 준비 비용도 반영한다. 보정 p95는 배치 기준이며 실제 요청의 기한 준수율은 별도로 측정한다.
+- `numeric[]`의 `kernel`과 C++의 `NumericPlan::kernel_name()`이 실제 선택 결과다. `kernel_trials`에서 후보별 표본과 탈락 이유를 확인한다. `kernel_cache`는 내장 비교 캐시이며 런타임과 제공자 캐시가 각각 따로 있다.
+- 캐시에는 현재 빌드, 하드웨어, 형상, 정렬과 후보 목록에 대응하는 표본을 저장한다. `--cache-only`에서 일치하는 표본이 없거나 새 보정이 시간·메모리 한도 때문에 중단되면 기존 구현을 유지한다. 시간 제한은 실행 중인 커널을 즉시 중단하지 않으므로 주기 작업 전에 보정을 마친다.
+
 ## 측정 범위
 
 FFT의 선택적 2N 버퍼 효과도 별도로 확인했다. 다음은 Xeon E5-2696 v4 KVM 게스트의 논리 CPU 13에서 FP32 16,384점 정방향을 5회 × 60개 표본으로 비교한 임시 후보 실험이다. 입력을 64바이트에 맞추고 실행 순서를 섞었다. 수치는 개발 중 후보의 중앙값과 p95로, 배포 빌드의 성능 보장은 아니다.

@@ -110,6 +110,23 @@ void compare(auto prepare, auto fft, auto path, std::size_t n) {
             std::vector<T> separate(input.size(), guard);
             bound.run(shape, table, input.data() + 1, nullptr, separate.data() + 1);
             check(separate == output && input == source);
+            if (kernel == AXON_MATH_KERNEL_BASELINE) {
+                check(!axon::detail::scalar_trials(shape).count);
+                shape.kernel = AXON_MATH_KERNEL_AUTO;
+                const auto trials = axon::detail::scalar_trials(shape);
+                const unsigned tiles = (n > 128) + (n > 256) + (n > 512);
+                check(trials.count == tiles + (inverse && n >= 8));
+                for (unsigned i = 0; i < trials.count; ++i) {
+                    for (unsigned in_place : {0u, 1u}) {
+                        shape.inplace = in_place;
+                        auto actual = input;
+                        if (!in_place) std::fill_n(actual.data() + 1, 2 * n, guard);
+                        trials.entries[i].run(shape, table, (in_place ? actual : input).data() + 1,
+                                              nullptr, actual.data() + 1);
+                        check(actual == output && input == source && storage == prepared);
+                    }
+                }
+            }
 
             if (n < 16 || kernel == AXON_MATH_KERNEL_BASELINE) check(selected == "baseline");
             else if (kernel == AXON_MATH_KERNEL_AVX2) check(selected == "avx2");
@@ -205,6 +222,27 @@ void real_cases(auto prepare, auto rfft, auto path, auto real_path, std::size_t 
         const auto packed = bins;
         check(rfft(n, table.data(), n, spectrum, count, result.data() + 1, n, 1, kernel) == AXON_OK);
         check(table == prepared && bins == packed && result.front() == -71 && result.back() == -71);
+        if (kernel == AXON_MATH_KERNEL_BASELINE) {
+            axon_numeric_options shape = AXON_NUMERIC_OPTIONS_INIT;
+            shape.precision = sizeof(T) * 8;
+            shape.n = n;
+            for (auto op : {AXON_NUMERIC_RFFT, AXON_NUMERIC_IRFFT}) {
+                shape.op = op;
+                const bool inverse = op == AXON_NUMERIC_IRFFT;
+                const auto trials = axon::detail::scalar_trials(shape);
+                const unsigned tiles = (n > 256) + (n > 512) + (n > 1024);
+                check(trials.count == tiles + (inverse && n >= 16));
+                auto expected = inverse ? result : bins;
+                if (!inverse) expected[2] = expected[count] = 0;
+                for (unsigned i = 0; i < trials.count; ++i) {
+                    auto actual = expected;
+                    std::fill(actual.begin() + 1, actual.end() - 1, std::numeric_limits<T>::quiet_NaN());
+                    trials.entries[i].run(shape, table.data(), inverse ? spectrum : input.data(),
+                                          nullptr, actual.data() + 1);
+                    check(actual == expected && table == prepared && input == original && bins == packed);
+                }
+            }
+        }
         for (std::size_t i = 0; i < n; ++i)
             check(std::abs(result[i + 1] - input[i]) <= 24 * eps);
     }

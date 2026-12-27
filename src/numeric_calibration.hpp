@@ -1,6 +1,6 @@
 #pragma once
 
-#include <axon/numeric.h>
+#include "numeric_kernel.hpp"
 #include <axon/runtime.hpp>
 
 #include <array>
@@ -16,13 +16,15 @@ struct NumericCandidate {
     std::uint64_t prepare_ns{};
 };
 
-// Provider IDs remain 1..3. A separate baseline trial uses slot zero
-// exclusively, never a vendor slot or provider index.
-inline constexpr unsigned internal_baseline = 0;
+// Provider IDs remain 1..3. Internal challengers are never used as
+// provider IDs. Their order and fingerprints are part of the cache key.
+inline constexpr unsigned internal_kernel = 4;
+inline constexpr unsigned numeric_slots = internal_kernel + KernelTrials::capacity;
+using NumericCandidates = std::array<NumericCandidate, numeric_slots>;
 bool same_numeric_hardware(const hardware::Profile&, const hardware::Profile&) noexcept;
 struct NumericCalibration {
-    std::array<benchmark::Samples, 4> compute{}, dispatch{};
-    std::array<std::string, 4> reasons{};
+    std::array<benchmark::Samples, numeric_slots> compute{}, dispatch{};
+    std::array<std::string, numeric_slots> reasons{};
     std::size_t peak_bytes{};
     CacheStatus cache{};
     unsigned selected{1};
@@ -39,8 +41,8 @@ bool fits_numeric_budget(const RuntimeOptions&, const RuntimePlan&,
 unsigned cached_providers(const RuntimeOptions&, const RuntimePlan&,
     const axon_numeric_options&, const NumericCandidate&, NumericAlignment = {});
 void remember_providers(const RuntimeOptions&, const RuntimePlan&,
-    const axon_numeric_options&, const std::array<NumericCandidate, 4>&, NumericAlignment = {});
+    const axon_numeric_options&, const NumericCandidates&, NumericAlignment = {});
 NumericCalibration calibrate_numeric(const RuntimeOptions&, const RuntimePlan&,
-    const axon_numeric_options&, const std::array<NumericCandidate, 4>&, NumericAlignment = {});
+    const axon_numeric_options&, const NumericCandidates&, NumericAlignment = {});
 
 }  // namespace axon::detail

@@ -7,7 +7,8 @@
 #include <charconv>
 #include <chrono>
 #include <cstdint>
-#include <dlfcn.h>
+#include <axon/device.hpp>
+#include "../src/math_origin.hpp"
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -128,6 +129,91 @@ void show_shape(std::size_t index, const ShapePlan& plan, const RuntimeOptions& 
     }
 }
 
+const char* endpoint_name(ThreadEndpoint endpoint) {
+    return endpoint == ThreadEndpoint::local ? "local" :
+           endpoint == ThreadEndpoint::peer ? "peer" : "none";
+}
+
+constexpr const char* states[] = {"disabled", "hit", "written", "unavailable"};
+
+void json_report(const hardware::Profile& h, const RuntimePlan* p = nullptr,
+                 const device::Recommendation* suggestion = nullptr) {
+    auto text = [](std::string_view value) {
+        std::cout << '"';
+        for (unsigned char c : value) {
+            if (c == '"' || c == '\\') std::cout << '\\';
+            std::cout << static_cast<char>(c < 32 || c >= 127 ? '?' : c);
+        }
+        std::cout << '"';
+    };
+    std::cout << std::boolalpha << R"({"schema":"axon.inspect.v1","hardware_key":)";
+    text(device::hardware_key(h));
+    std::cout << R"(,"runtime_build":)";
+    text(device::runtime_build_id());
+    std::cout << R"(,"math_build":)";
+    text(axon_math_build_id());
+    std::cout << R"(,"arch":)";
+    text(h.arch);
+    std::cout << R"(,"abi":)";
+    text(h.abi);
+    std::cout << R"(,"machine":)";
+    text(h.machine);
+    std::cout << R"(,"model":)";
+    text(h.model);
+    std::cout << R"(,"compatible":[)";
+    for (std::size_t i = 0; i < h.compatible.size(); ++i) {
+        if (i) std::cout << ',';
+        text(h.compatible[i]);
+    }
+    std::cout << R"(],"allowed_cpus":[)";
+    for (std::size_t i = 0; i < h.cpus.size(); ++i) std::cout << (i ? "," : "") << h.cpus[i];
+    std::cout << R"(],"worker_limit":)" << h.worker_limit()
+              << R"(,"cpu_quota":)" << (h.cpu_quota ? std::to_string(*h.cpu_quota) : "null")
+              << R"(,"physical_bytes":)" << h.physical_memory
+              << R"(,"memory_limit":)" << (h.memory_limit ? std::to_string(*h.memory_limit) : "null")
+              << R"(,"preempt_rt":)" << (h.realtime_kernel ? (*h.realtime_kernel ? "true" : "false") : "null")
+              << R"(,"vfp":)" << h.vfp << R"(,"neon":)" << h.neon << R"(,"sve":)" << h.sve
+              << R"(,"sve2":)" << h.sve2 << R"(,"avx2":)" << h.avx2 << R"(,"fma":)" << h.fma
+              << R"(,"avx512f":)" << h.avx512f << R"(,"bmi1":)" << h.bmi1 << R"(,"bmi2":)" << h.bmi2
+              << R"(,"hypervisor_flag":)" << h.hypervisor
+              << R"(,"atomic64_lock_free":)" << h.atomic64_lock_free;
+    auto cache = [&](const char* name, auto bytes, auto source) {
+        std::cout << ",\"" << name << R"(":{"bytes":)" << (bytes ? std::to_string(bytes) : "null")
+                  << R"(,"source":")" << hardware::cache_source(source) << "\"}";
+    };
+    cache("line", h.line_bytes, h.line_source);
+    cache("l1d", h.l1d_bytes, h.l1d_source);
+    cache("l2", h.l2_bytes, h.l2_source);
+    cache("l3", h.l3_bytes, h.l3_source);
+    if (suggestion) {
+        const auto& r = *suggestion;
+        std::cout << R"(,"recommendation":{"target":")" << r.target << R"(","reason":")" << r.reason
+                  << R"(","max_in_flight":)" << r.max_in_flight
+                  << R"(,"frame_payload_bytes":)" << r.frame_payload_bytes
+                  << R"(,"request_payload_bytes":)" << r.request_payload_bytes
+                  << R"(,"worker_storage_deferred":)" << (r.options.workload == Workload::thread)
+                  << R"(,"queue_bytes":)" << r.queue_bytes << '}';
+    }
+    if (p) {
+        const auto& t = p->timings;
+        std::cout << R"(,"cache":")" << states[static_cast<unsigned>(p->cache)]
+                  << R"(","calibration_incomplete":)" << p->calibration_incomplete
+                  << R"(,"endpoint":")" << endpoint_name(p->thread_endpoint)
+                  << R"(","queue_slots":)" << p->queue_slots << R"(,"request_slots":)" << p->request_slots
+                  << R"(,"reserved_payload_bytes":)" << p->reserved_payload_bytes
+                  << R"(,"frame_pairs":)" << p->frame_samples.pairs
+                  << R"(,"request_pairs":)" << p->request_samples.pairs
+                  << R"(,"timings_ns":{"hardware":)" << t.hardware_ns << R"(,"planning":)" << t.planning_ns
+                  << R"(,"cache_load":)" << t.cache_load_ns << R"(,"cache_save":)" << t.cache_save_ns
+                  << R"(,"calibration":)" << t.calibration_ns << R"(,"numeric":)" << t.numeric_ns
+                  << R"(,"pool":)" << t.pool_ns << R"(,"total":)" << t.total_ns << R"(},"numeric":[)";
+        for (std::size_t i = 0; i < p->numeric.size(); ++i)
+            std::cout << (i ? "," : "") << p->numeric[i].diagnostics();
+        std::cout << ']';
+    }
+    std::cout << "}\n";
+}
+
 void inspect(const hardware::Profile& h) {
     std::cout << "arch=" << h.arch << " model=" << (h.model.empty() ? "unknown" : h.model)
               << " hypervisor_flag=" << h.hypervisor << "\nallowed_cpus=";
@@ -147,10 +233,8 @@ void inspect(const hardware::Profile& h) {
         for (int id : node.cpus) std::cout << (id == node.cpus.front() ? "" : ",") << id;
         std::cout << '\n';
     }
-    // Resolve the shared-library symbol, avoiding a possible caller-side PLT address.
-    Dl_info info{};
-    const auto symbol = dlsym(RTLD_DEFAULT, "axon_math_fill_forward_positive_i64");
-    const auto file = symbol && dladdr(symbol, &info) && info.dli_fname ? info.dli_fname : "unknown";
+    const auto path = detail::math_origin();
+    const auto file = path.empty() ? "unknown" : path.c_str();
     std::cout << "math_library=" << file << "\nbuild_id=" << axon_math_build_id()
               << " math_abi=1 compiled=" << kernels(axon_math_kernels(0))
               << " available=" << kernels(axon_math_kernels(1))
@@ -170,7 +254,8 @@ int main(int argc, char** argv) try {
     RuntimeOptions o;
     std::uint32_t vendor_threads = 0;
     bool inspect_only = false;
-    bool explicit_shapes = false;
+    bool explicit_shapes = false, json = false, recommend = false, configured = false;
+    bool budget_set = false, frame_set = false, count_set = false;
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg = argv[i];
         auto next = [&]() -> std::string_view {
@@ -178,7 +263,7 @@ int main(int argc, char** argv) try {
             return argv[i];
         };
         if (arg == "--help") {
-            std::cout << "axon_profile [--inspect] [--cache-dir DIR] [--retune] [--columns N]\n"
+            std::cout << "axon_profile [--inspect] [--json] [--recommend] [--cache-dir DIR] [--retune] [--columns N]\n"
                          "  [--frame-bytes N] [--simultaneous N] [--memory-budget BYTES]\n"
                          "  [--pool-policy auto|required] [--calibration-budget-bytes N]\n"
                          "  [--managed-budget-bytes N] [--cache-only] [--tune-kernels]\n"
@@ -197,11 +282,13 @@ int main(int argc, char** argv) try {
                          "  [--config FILE (first option)]\n"
 #endif
 #if !defined(AXON_NO_BULK) || defined(AXON_LOCAL_RUNTIME)
-                         "  [--thread] [--tune-affinity] [--tune-requests]\n"
+                         "  [--thread] [--endpoint local|peer] [--queue-slots N] [--tune-affinity] [--tune-requests]\n"
 #endif
                 ;
             return 0;
         } else if (arg == "--inspect") inspect_only = true;
+        else if (arg == "--json") json = true;
+        else if (arg == "--recommend") recommend = true;
         else if (arg == "--numa-node") o.numa_node = number<int>(next(), true);
         else if (arg == "--cpu") o.cpus.push_back(number<int>(next(), true));
         else if (arg == "--lock-frame-pool") o.lock_frame_pool = true;
@@ -216,10 +303,10 @@ int main(int argc, char** argv) try {
         else if (arg == "--retune") o.retune = true;
         else if (arg == "--local-frame-pool") o.local_frame_pool = true;
         else if (arg == "--columns") o.columns = number(next());
-        else if (arg == "--memory-budget") o.memory_budget = number(next(), true);
+        else if (arg == "--memory-budget") { o.memory_budget = number(next(), true); budget_set = true; }
         else if (arg == "--calibration-budget-bytes") o.calibration_budget_bytes = number(next(), true);
-        else if (arg == "--frame-bytes") o.frame_bytes = number(next());
-        else if (arg == "--simultaneous") o.simultaneous = number(next());
+        else if (arg == "--frame-bytes") { o.frame_bytes = number(next()); frame_set = true; }
+        else if (arg == "--simultaneous") { o.simultaneous = number(next()); count_set = true; }
         else if (arg == "--backend") {
             const auto value = next();
             if (value == "auto") o.backend = Parallel::automatic;
@@ -246,12 +333,20 @@ int main(int argc, char** argv) try {
             o.shapes.push_back(shape(next()));
         }
 #if !defined(AXON_NO_BULK) || defined(AXON_LOCAL_RUNTIME)
+        else if (arg == "--queue-slots") o.queue_slots = number<unsigned>(next());
+        else if (arg == "--endpoint") {
+            const auto value = next();
+            if (value == "local") o.thread_endpoint = ThreadEndpoint::local;
+            else if (value == "peer") o.thread_endpoint = ThreadEndpoint::peer;
+            else throw std::invalid_argument("unknown thread endpoint");
+            o.workload = Workload::thread;
+        }
         else if (arg == "--tune-requests") o.tune_requests = true;
         else if (arg == "--thread") o.workload = Workload::thread;
         else if (arg == "--tune-affinity") o.tune_affinity = true;
 #endif
 #ifndef AXON_NO_BULK
-        else if (arg == "--config" && i == 1) o = load_runtime_options(std::string(next()));
+        else if (arg == "--config" && i == 1) { o = load_runtime_options(std::string(next())); configured = true; }
 #endif
         else if (arg == "--profile") {
             const auto value = next();
@@ -263,7 +358,32 @@ int main(int argc, char** argv) try {
         } else throw std::invalid_argument("unknown or misplaced option, see --help");
     }
     if (vendor_threads) detail::set_vendor_threads(o.numeric, vendor_threads);
+    std::optional<device::Recommendation> suggestion;
+    if (recommend) {
+        if (configured || inspect_only || o.numeric.size() != 1 || !o.shapes.empty() ||
+            o.thread_endpoint == ThreadEndpoint::peer || frame_set)
+            throw std::invalid_argument("--recommend needs one numeric operation and inferred frame size");
+        device::Request request{o.numeric.front(), o.profile, o.workload, o.pool_policy};
+        request.managed_budget = o.managed_budget;
+        if (count_set && o.simultaneous > 64) throw std::invalid_argument("simultaneous exceeds limit");
+        if (count_set) request.max_in_flight = o.simultaneous;
+        if (budget_set) request.memory_budget = o.memory_budget;
+        if (o.queue_slots) request.queue_slots = *o.queue_slots;
+        suggestion = device::recommend(request);
+        const auto& plan = suggestion->options;
+        o.thread_endpoint = plan.thread_endpoint;
+        o.queue_slots = plan.queue_slots;
+        o.memory_budget = plan.memory_budget;
+        o.frame_bytes = plan.frame_bytes;
+        o.simultaneous = plan.simultaneous;
+        o.numeric_only = true;
+        if (o.pool_policy == PoolPolicy::required) {
+            o.optimization = Optimization::manual;
+            o.calibration_budget_bytes = 0;
+        }
+    }
     if (inspect_only) {
+        if (json) { json_report(hardware::detect()); return 0; }
         inspect(hardware::detect());
         show_rss();
         return 0;
@@ -272,14 +392,17 @@ int main(int argc, char** argv) try {
     const auto begin = std::chrono::steady_clock::now();
     const auto& p = runtime.initialize();
     const auto elapsed = std::chrono::steady_clock::now() - begin;
+    if (json) { json_report(p.hardware, &p, suggestion ? &*suggestion : nullptr); return 0; }
     inspect(p.hardware);
+    if (suggestion) std::cout << "recommendation=" << suggestion->reason << " target="
+        << suggestion->target << " max_in_flight=" << suggestion->max_in_flight << '\n';
+    std::cout << "endpoint=" << endpoint_name(p.thread_endpoint) << " queue_slots=" << p.queue_slots << '\n';
     std::cout << "cpu_limit=" << p.cpu_limit << " selected_numa_node=" << p.numa_node.value_or(-1)
               << " locked_payload=" << p.frame_pool_locked << " placement=";
     if (p.execution_cpus.empty()) std::cout << "inherit";
     for (int id : p.execution_cpus) std::cout << (id == p.execution_cpus.front() ? "" : ",") << id;
     std::cout << '\n';
     for (const auto& plan : p.numeric) std::cout << "numeric=" << plan.diagnostics() << '\n';
-    constexpr const char* states[] = {"disabled", "hit", "written", "unavailable"};
     std::cout << "cache=" << states[static_cast<unsigned>(p.cache)] << " init_us="
               << std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count()
               << " columns=" << o.columns << " frame_bytes=" << o.frame_bytes

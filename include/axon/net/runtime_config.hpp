@@ -25,6 +25,8 @@ namespace axon {
 //     batch: positive integer, default 1
 //   columns, frame_bytes, simultaneous: positive decimal integers
 //   workload: frames | thread
+//   thread_endpoint: automatic | local | peer (thread only)
+//   queue_slots: simultaneous..32 (thread only, defaults to simultaneous)
 //   tune_affinity, tune_requests, local_frame_pool: true | false
 // Invalid syntax, unknown keys and duplicate keys throw std::invalid_argument.
 // Runtime validates dimensions and combinations before calibration.

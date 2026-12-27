@@ -16,6 +16,7 @@
 #include <limits>
 #include <locale>
 #include <numbers>
+#include <ranges>
 #include <sstream>
 #include <tuple>
 #include <span>
@@ -23,10 +24,10 @@
 namespace axon::detail {
 namespace {
 using Shape = axon_numeric_options;
-using Candidates = std::array<NumericCandidate, 4>;
+using Candidates = NumericCandidates;
 using Clock = std::chrono::steady_clock;
 constexpr unsigned base = AXON_NUMERIC_AXON;
-constexpr std::array<unsigned, 3> challengers{internal_baseline, AXON_NUMERIC_OPENBLAS, AXON_NUMERIC_ONEMKL};
+constexpr auto challengers = std::views::iota(2u, numeric_slots);
 
 bool faster(const benchmark::Samples& s, Profile profile) {
     return tuner::accept_parallel(s, profile);
@@ -98,7 +99,7 @@ std::string encode(const std::string& key, const NumericCalibration& result, con
 
 bool restore(const std::string& key, const RuntimeOptions& o, const Candidates& candidates,
              NumericCalibration& result) {
-    const auto text = cache::load(o, key, 640);
+    const auto text = cache::load(o, key, 256 * numeric_slots);
     if (text.empty()) return false;
     NumericCalibration trial;
     std::istringstream in(text.substr(key.size()));
@@ -222,6 +223,9 @@ bool measure(const Shape& s, const RuntimeOptions& options, const Candidates& ca
     const auto batch = s.inplace ? 1 : std::clamp<std::size_t>(
         32768 / s.n / (matrix ? s.m : 1) / (matrix ? s.k : std::bit_width(s.n)), 1, 256);
     auto sample = [&](const NumericCandidate& candidate, bool validate, std::size_t count) {
+        // A single large GEMM can already consume the remaining budget.
+        // Check before starting the next sample, outside the timed region.
+        benchmark::detail::TrialWindow::check();
         if (s.inplace) fft_reference(s, out, std::span<T>{});
         else std::ranges::fill(out, std::numeric_limits<T>::quiet_NaN());
         const T* input = s.inplace ? out.data() : a.data();
@@ -279,6 +283,9 @@ bool measure(const Shape& s, const RuntimeOptions& options, const Candidates& ca
 
 bool same_numeric_hardware(const hardware::Profile& a, const hardware::Profile& b) noexcept {
     return a.cpus == b.cpus && a.cpu_quota == b.cpu_quota && a.memory_limit == b.memory_limit &&
+           a.arch == b.arch && a.machine == b.machine && a.abi == b.abi && a.vfp == b.vfp &&
+           a.atomic64_lock_free == b.atomic64_lock_free && a.compatible == b.compatible &&
+           a.realtime_kernel == b.realtime_kernel &&
            a.model == b.model && a.physical_memory == b.physical_memory &&
            a.line_bytes == b.line_bytes && a.l1d_bytes == b.l1d_bytes && a.l2_bytes == b.l2_bytes &&
            a.l3_bytes == b.l3_bytes && a.avx2 == b.avx2 && a.fma == b.fma && a.bmi1 == b.bmi1 &&

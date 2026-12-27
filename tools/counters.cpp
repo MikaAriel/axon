@@ -1,4 +1,5 @@
 #include <axon/counters.hpp>
+#include <axon/runtime.hpp>
 #include <axon/math/kernel.hpp>
 #include <axon/memory/pool.hpp>
 
@@ -22,7 +23,8 @@ struct Options {
     string_view workload = "all";
     math::Kernel kernel = math::preferred();
     std::size_t iterations = 2048, columns = 256, bytes = 1024, simultaneous = 8;
-    bool pmu = true;
+    bool pmu = true, preferred = true;
+    unsigned precision = 32;
 };
 
 std::size_t positive(string_view text, std::size_t upper) {
@@ -48,10 +50,11 @@ counters::Report timed(const Options& options, auto&& run) {
 }
 
 void print(const Options& o, string_view workload, const counters::Report& report,
-           std::uint64_t checksum) {
-    const bool math_work = workload == "math";
+           std::uint64_t checksum, const char* selected = nullptr) {
+    const bool math_work = workload == "math" || selected;
     auto kernel = o.kernel == math::Kernel::avx2 ? "avx2" :
                   o.kernel == math::Kernel::neon ? "neon" : "baseline";
+    if (selected) kernel = selected;
     for (const auto& e : report.events) {
         std::cout << workload << ',' << (math_work ? kernel : "") << ',' << o.iterations << ','
                   << o.iterations * (math_work ? 1 : o.simultaneous) << ','
@@ -96,6 +99,46 @@ void run_math(const Options& o) {
     });
     if (output != expected) throw std::runtime_error("incorrect kernel output");
     print(o, "math", report, checksum);
+}
+
+template<class T>
+void run_product(const Options& o) {
+    const auto k = o.columns, n = o.workload == "gemv" ? 1 : k;
+    if (k > 1024) throw std::invalid_argument("matrix dimension must be in 1..1024");
+    RuntimeOptions options;
+    options.numeric_only = true;
+    options.optimization = Optimization::manual;
+    Runtime runtime(options);
+    runtime.initialize();
+    auto op = numeric_options(AXON_NUMERIC_MATMUL, sizeof(T) * 8, n);
+    op.provider = AXON_NUMERIC_AXON;
+    op.k = op.m = k;
+    if (!o.preferred) {
+        op.kernel = o.kernel == math::Kernel::avx2 ? AXON_MATH_KERNEL_AVX2 :
+                    o.kernel == math::Kernel::neon ? AXON_MATH_KERNEL_NEON : AXON_MATH_KERNEL_BASELINE;
+    }
+    const auto plan = runtime.prepare_numeric(op);
+    std::vector<T> a(k * k, T(1)), b(k * n, T(1)), out(k * n);
+    auto run = [&] {
+        if (plan.execute(a.data(), a.size(), b.data(), b.size(), out.data(), out.size()))
+            throw std::runtime_error("matmul failed");
+    };
+    auto verify = [&] {
+        if (!std::ranges::all_of(out, [&](T x) { return x == static_cast<T>(k); }))
+            throw std::runtime_error("incorrect matmul result");
+    };
+    run();
+    verify();
+    std::uint64_t checksum = 0;
+    const auto report = timed(o, [&] {
+        for (std::size_t i = 0; i < o.iterations; ++i) {
+            run();
+            checksum += static_cast<std::uint64_t>(out[i % out.size()]);
+        }
+    });
+    verify();
+    const auto label = std::string(o.workload) + (sizeof(T) == 4 ? "_f32" : "_f64");
+    print(o, label, report, checksum, plan.kernel_name());
 }
 
 void run_frames(const Options& o, string_view workload) {
@@ -166,12 +209,16 @@ int main(int argc, char** argv) try {
             return argv[i];
         };
         if (arg == "--help") {
-            std::cout << "axon_counters [--workload all|math|heap|pool|local] [--no-pmu]\n"
+            std::cout << "axon_counters [--workload all|math|gemm|gemv|heap|pool|local] [--precision 32|64] [--no-pmu]\n"
                          "  [--kernel preferred|baseline|avx2|neon] [--columns 1..4096]\n"
                          "  [--bytes 1..65536] [--simultaneous 1..64] [--iterations 1..1000000]\n"
-                         "One iteration is an 8-row fill or a burst of simultaneous frames.\n";
+                         "GEMM/GEMV use a square matrix (--columns 1..1024). Select explicitly, excluded from all.\n";
             return 0;
         } else if (arg == "--no-pmu") o.pmu = false;
+        else if (arg == "--precision") {
+            o.precision = positive(next(), 64);
+            if (o.precision != 32 && o.precision != 64) throw std::invalid_argument("invalid precision");
+        }
         else if (arg == "--iterations") o.iterations = positive(next(), 1000000);
         else if (arg == "--columns") o.columns = positive(next(), 4096);
         else if (arg == "--bytes" || arg == "--frame-bytes") o.bytes = positive(next(), 65536);
@@ -179,10 +226,11 @@ int main(int argc, char** argv) try {
         else if (arg == "--workload") {
             o.workload = next();
             if (o.workload != "all" && o.workload != "math" && o.workload != "heap" &&
-                o.workload != "pool" && o.workload != "local")
+                o.workload != "gemm" && o.workload != "gemv" && o.workload != "pool" && o.workload != "local")
                 throw std::invalid_argument("unknown workload");
         } else if (arg == "--kernel") {
             auto value = next();
+            o.preferred = value == "preferred";
             if (value == "preferred") o.kernel = math::preferred();
             else if (value == "baseline") o.kernel = math::Kernel::baseline;
             else if (value == "avx2") o.kernel = math::Kernel::avx2;
@@ -194,6 +242,10 @@ int main(int argc, char** argv) try {
     std::cout << "workload,kernel,iterations,operations,columns,frame_bytes,simultaneous,"
                  "elapsed_ns,checksum,event,status,errno,raw,enabled_ns,running_ns,scaled\n";
     if (o.workload == "all" || o.workload == "math") run_math(o);
+    if (o.workload == "gemm" || o.workload == "gemv") {
+        if (o.precision == 32) run_product<float>(o);
+        else run_product<double>(o);
+    }
     for (auto name : {"heap", "pool", "local"})
         if (o.workload == "all" || o.workload == name) run_frames(o, name);
 } catch (const std::exception& e) {

@@ -21,7 +21,7 @@ namespace axon {
 namespace {
 using namespace detail::validation;
 using U = std::uint64_t;
-using detail::internal_baseline;
+using detail::internal_kernel;
 constexpr const char* names[] = {"auto", "axon", "openblas", "onemkl"};
 constexpr const char* operations[] = {"", "matmul", "fft", "ifft", "rfft", "irfft"};
 constexpr const char* caches[] = {"disabled", "hit", "written", "unavailable"};
@@ -113,6 +113,12 @@ struct Operation {
 
     Operation(NumericOptions shape, const std::shared_ptr<memory::MemoryBudget>& budget)
         : o(shape), counts(shape), descriptors(budget) {}
+
+    const char* kernel_name() const noexcept {
+        if (!module.api) return bound.name;
+        if (o.op != AXON_NUMERIC_MATMUL) return "dfti";
+        return o.n == 1 ? "cblas_gemv" : "cblas";
+    }
 
     template<class T>
     void prepare_axon(const std::shared_ptr<memory::MemoryBudget>& budget) {
@@ -209,6 +215,7 @@ struct Preparation {
     std::array<std::string,4> reasons;
     detail::NumericCalibration results;
     detail::NumericCalibration kernels;
+    detail::KernelTrials trials;
     std::array<U, 4> setup{};
     std::array<U, 4> fingerprint_ns{};
     using Clock = std::chrono::steady_clock;
@@ -223,6 +230,7 @@ struct Preparation {
         const auto cap = options.calibration_budget_bytes;
         const auto& bound = ops[results.selected]->bound;
         const auto id = results.selected;
+        const auto comparison = std::max(internal_kernel, kernels.selected);
         std::ostringstream out;
         out.imbue(std::locale::classic());
         out << R"({"provider":)" << quote(names[id]) << R"(,"reason":)" << quote(reason)
@@ -230,8 +238,7 @@ struct Preparation {
             << R"(,"m":)" << o.m << R"(,"n":)" << o.n << R"(,"k":)" << o.k
             << R"(,"lda":)" << o.lda << R"(,"ldb":)" << o.ldb << R"(,"inplace":)" << o.inplace
             << R"(,"alignment_mod64":[)" << alignment.a << ',' << alignment.b << ',' << alignment.out << ']'
-            << R"(,"kernel":)" << quote(id == AXON_NUMERIC_AXON ? bound.name :
-                o.op != AXON_NUMERIC_MATMUL ? "dfti" : o.n == 1 ? "cblas_gemv" : "cblas")
+            << R"(,"kernel":)" << quote(ops[id]->kernel_name())
             << R"(,"fused":)" << (id != AXON_NUMERIC_AXON ? "null" : bound.fused ? "true" : "false")
             << R"(,"permutation":)" << quote(id == AXON_NUMERIC_AXON ? bound.permutation : "external")
             << R"(,"prepare_ns":)" << elapsed(started)
@@ -240,11 +247,27 @@ struct Preparation {
             << R"(,"calibration_budget_bytes":)" << cap
             << R"(,"shortfall_bytes":)" << (required > cap ? required - cap : 0)
             << R"(,"kernel_cache":)" << quote(caches[static_cast<unsigned>(kernels.cache)])
-            << R"(,"kernel_comparison":)" << quote(kernels.skipped.empty() ? kernels.reasons[internal_baseline] : kernels.skipped)
+            << R"(,"kernel_comparison":)" << quote(kernels.skipped.empty() ? kernels.reasons[comparison] : kernels.skipped)
             << R"(,"kernel_compute":)";
-        samples(out, kernels.compute[internal_baseline]);
+        samples(out, kernels.compute[comparison]);
         out << R"(,"kernel_dispatch":)";
-        samples(out, kernels.dispatch[internal_baseline]);
+        samples(out, kernels.dispatch[comparison]);
+        if (trials.count) {
+            out << R"(,"kernel_challenger":)" << quote(trials.entries[comparison - internal_kernel].name)
+                << R"(,"kernel_trials":{)";
+            for (unsigned i = 0; i < trials.count; ++i) {
+                if (i) out << ',';
+                const auto slot = internal_kernel + i;
+                out << quote(trials.entries[i].name) << R"(:{"reason":)"
+                    << quote(kernels.skipped.empty() ? kernels.reasons[slot] : kernels.skipped)
+                    << R"(,"compute":)";
+                samples(out, kernels.compute[slot]);
+                out << R"(,"dispatch":)";
+                samples(out, kernels.dispatch[slot]);
+                out << '}';
+            }
+            out << '}';
+        }
         out
             << R"(,"cache":)" << quote(caches[static_cast<unsigned>(results.cache)])
             << R"(,"calibration_peak_bytes":)" << std::max(kernels.peak_bytes, results.peak_bytes)
@@ -315,7 +338,7 @@ struct Preparation {
         auto create = [&] {
             return std::allocate_shared<Operation>(memory::BudgetAllocator<Operation>{budget}, o, budget);
         };
-        std::array<detail::NumericCandidate,4> candidates{};
+        detail::NumericCandidates candidates{};
         reasons.fill("not_requested");
         if (o.provider <= AXON_NUMERIC_AXON) {
             if (o.op != AXON_NUMERIC_MATMUL && !o.twiddles) {
@@ -335,25 +358,40 @@ struct Preparation {
             reasons[1] = "selected";
 
             // First compare AXON implementations, even without a vendor.
-            // The challenger borrows the same table and never reinitializes it.
+            // All challengers borrow the prepared table without reinitializing it.
             if (options.tune_kernels && automatic_trials(options, o) && (fits || can_restore)) {
                 auto baseline = o;
                 baseline.kernel = AXON_MATH_KERNEL_BASELINE;
-                Operation challenger(baseline, budget);
-                challenger.table = own->table;
-                challenger.bound = detail::bind_numeric_kernel(baseline);
-                if (challenger.bound.run && challenger.bound.run != bound.run) {
+                const auto scalar = detail::bind_numeric_kernel(baseline);
+                if (bound.run == scalar.run) {
+                    trials = detail::scalar_trials(o);
+                } else if (scalar.run) {
+                    // Preserve the existing SIMD vs scalar comparison.
+                    trials.entries[trials.count++] = scalar;
+                }
+                if (!trials.count) kernels.skipped = "single_kernel";
+                else try {
+                    // All implementations share one table and the same setup
+                    // cost. Measure every challenger against the original AUTO.
                     auto local = candidates;
-                    local[internal_baseline] = {&challenger, Operation::trial,
-                                std::string("internal/") + challenger.bound.name, 0, setup[1]};
-                    try {
-                        kernels = detail::calibrate_numeric(options, plan, o, local, alignment);
-                        if (kernels.selected == internal_baseline) {
-                            own->bound = challenger.bound;
-                            candidates[1].fingerprint = challenger.bound.name;
-                        }
-                    } catch (const std::bad_alloc&) { kernels.skipped = "allocation_failed"; }
-                } else kernels.skipped = "single_kernel";
+                    std::array<std::optional<Operation>, detail::KernelTrials::capacity> operations;
+                    for (unsigned i = 0; i < trials.count; ++i) {
+                        auto& trial = operations[i].emplace(o, budget);
+                        trial.table = own->table;
+                        trial.bound = trials.entries[i];
+                        local[internal_kernel + i] = {&trial, Operation::trial,
+                            std::string("internal/") + trial.bound.name, 0, setup[1]};
+                    }
+                    kernels = detail::calibrate_numeric(options, plan, o, local, alignment);
+                    if (kernels.selected >= internal_kernel) {
+                        const auto& selected = trials.entries[kernels.selected - internal_kernel];
+                        candidates[1].fingerprint = selected.name;
+                        own->bound = selected;
+                    }
+                } catch (const std::bad_alloc&) { kernels.skipped = "allocation_failed"; }
+            } else if (options.tune_kernels && !o.provider && !o.kernel &&
+                       options.optimization == Optimization::automatic && !fits) {
+                kernels.skipped = "calibration_budget";
             }
         }
         if (o.provider) reason = "explicit";
@@ -515,6 +553,7 @@ std::string NumericPlan::batch_fingerprint(detail::NumericFiles& files) const {
     return op.module.api ? op.module.fingerprint(files) : std::string(op.bound.name);
 }
 std::uint32_t NumericPlan::provider() const noexcept { return impl_->provider; }
+const char* NumericPlan::kernel_name() const noexcept { return impl_->operation->kernel_name(); }
 const NumericOptions& NumericPlan::options() const noexcept { return impl_->operation->o; }
 const std::string& NumericPlan::module_path() const noexcept { return impl_->operation->module.path; }
 const std::string& NumericPlan::library_path() const noexcept { return impl_->operation->module.library; }

@@ -35,7 +35,7 @@ struct Product {
     T* c;
 };
 
-template<class T>
+template<class T, bool hoist = false>
 [[gnu::always_inline]] inline void baseline(const Product<T>& x) noexcept {
     // Walk B and the result by contiguous columns. The output cannot alias
     // either input, but A and B may be two views of the same allocation.
@@ -52,7 +52,60 @@ template<class T>
         std::fill_n(row, x.n, T{});
         for (size_t p = 0; p < x.k; ++p) {
             const T* right = x.b + p * x.bs;
-            for (size_t j = 0; j < x.n; ++j) row[j] += left[p] * right[j];
+            if constexpr (hoist) {
+                const T aik = left[p];
+                for (size_t j = 0; j < x.n; ++j) row[j] += aik * right[j];
+            } else {
+                for (size_t j = 0; j < x.n; ++j) row[j] += left[p] * right[j];
+            }
+        }
+    }
+}
+
+// Keep each output's reduction in increasing k order. Only a K block
+// boundary spills the partial sum. Neither input requires packing or
+// disjoint storage and padding beyond the last element is never read.
+template<class T, size_t columns, size_t block = 0>
+void scalar_tiles(const Product<T>& x) noexcept {
+    const size_t nc = block ? block : x.n, kc = block ? block : x.k;
+    for (size_t jj = 0; jj < x.n; jj += nc) {
+        const size_t end = std::min(x.n, jj + nc);
+        for (size_t kk = 0; kk < x.k; kk += kc) {
+            const size_t stop = std::min(x.k, kk + kc);
+            for (size_t i = 0; i < x.m; i += 2) {
+                const T* a = x.a + i * x.as;
+                T* c = x.c + i * x.n;
+                size_t j = jj;
+                if (i + 1 < x.m) {
+                    for (; j + columns <= end; j += columns) {
+                        T first[columns]{}, second[columns]{};
+                        if (kk) {
+                            std::copy_n(c + j, columns, first);
+                            std::copy_n(c + x.n + j, columns, second);
+                        }
+                        for (size_t p = kk; p < stop; ++p) {
+                            const T a0 = a[p], a1 = a[x.as + p];
+                            const T* b = x.b + p * x.bs + j;
+                            for (size_t l = 0; l < columns; ++l) {
+                                first[l] += a0 * b[l];
+                                second[l] += a1 * b[l];
+                            }
+                        }
+                        std::copy_n(first, columns, c + j);
+                        std::copy_n(second, columns, c + x.n + j);
+                    }
+                }
+                // Include the unpaired row and any remaining columns.
+                for (size_t r = i; r < std::min(i + 2, x.m); ++r) {
+                    for (size_t l = j; l < end; ++l) {
+                        T& out = x.c[r * x.n + l];
+                        T sum = kk ? out : T{};
+                        for (size_t p = kk; p < stop; ++p)
+                            sum += x.a[r * x.as + p] * x.b[p * x.bs + l];
+                        out = sum;
+                    }
+                }
+            }
         }
     }
 }
@@ -89,6 +142,26 @@ void multiply_unchecked(const axon_numeric_options& o, const void*, const void* 
                         const void* b, void* out) noexcept {
     multiply({size_t(o.m), size_t(o.n), size_t(o.k), size_t(o.lda), size_t(o.ldb),
               static_cast<const T*>(a), static_cast<const T*>(b), static_cast<T*>(out)});
+}
+
+template<class T>
+void trials(const axon_numeric_options& o, axon::detail::KernelTrials& result) noexcept {
+    auto add = [&](const char* name, auto run) {
+        result.entries[result.count++] = {name, "none", false, run};
+    };
+    if (o.n == 1) {
+        if (o.m >= 2) add("gemv_scalar_2x1", multiply_unchecked<T, scalar_tiles<T, 1>>);
+        return;
+    }
+    add("scalar_hoist", multiply_unchecked<T, baseline<T, true>>);
+    if (o.m < 2) return;
+    add("scalar_2x2", multiply_unchecked<T, scalar_tiles<T, 2>>);
+    if (o.n < 4) return;
+    add("scalar_2x4", multiply_unchecked<T, scalar_tiles<T, 4>>);
+    if (o.n > 32 || o.k > 32)
+        add("scalar_2x4_kn32", multiply_unchecked<T, scalar_tiles<T, 4, 32>>);
+    if (o.n > 64 || o.k > 64)
+        add("scalar_2x4_kn64", multiply_unchecked<T, scalar_tiles<T, 4, 64>>);
 }
 
 template<class T>
@@ -161,6 +234,17 @@ extern "C" bool axon::detail::axon_bind_matmul_kernel_v1(
         o.op != AXON_NUMERIC_MATMUL || (o.precision != 32 && o.precision != 64)) return false;
     result = o.precision == 32 ? bind<float>(o) : bind<double>(o);
     return result.run != nullptr;
+}
+
+extern "C" bool axon::detail::axon_matmul_trials_v1(
+    const axon_numeric_options& o, KernelTrials& result, size_t size) noexcept {
+    NumericKernel reference;
+    if (size != sizeof(result) || o.kernel || !axon_bind_matmul_kernel_v1(o, reference, sizeof(reference)))
+        return false;
+    result = {};
+    if (o.precision == 32) trials<float>(o, result);
+    else trials<double>(o, result);
+    return true;
 }
 
 extern "C" const char* axon_math_matmul_path_f32(

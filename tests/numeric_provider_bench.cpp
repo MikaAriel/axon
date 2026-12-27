@@ -2,6 +2,7 @@
 // reference construction, correctness checks and worker creation.
 #include <axon/math.hpp>
 #include <axon/runtime.hpp>
+#include "../src/math_origin.hpp"
 
 #include <algorithm>
 #include <array>
@@ -60,20 +61,14 @@ auto threads() {
 }
 
 std::string own_path() {
+    const auto file = axon::detail::math_origin();
+    const auto symbol = dlsym(RTLD_DEFAULT, "axon_math_fill_forward_positive_i64");
     Dl_info info{};
-    if (!dladdr(reinterpret_cast<void*>(axon_math_build_id_v1), &info) || !info.dli_fname)
-        throw std::runtime_error("cannot locate AXON Math");
-    return std::filesystem::canonical(info.dli_fname);
-}
-
-template<class T>
-const char* path(const NumericPlan& plan) {
-    const auto& s = plan.options();
-    if (plan.provider() != AXON_NUMERIC_AXON) return s.op == AXON_NUMERIC_MATMUL ? "cblas" : "dfti";
-    if (s.op == AXON_NUMERIC_MATMUL) return math::matmul_path<T>(s.n, s.n, s.n);
-    if (s.op >= AXON_NUMERIC_RFFT)
-        return (sizeof(T) == 4 ? axon_math_rfft_path_f32_v1 : axon_math_rfft_path_f64_v1)(s.n, s.kernel);
-    return (sizeof(T) == 4 ? axon_math_fft_path_f32_v1 : axon_math_fft_path_f64_v1)(s.n, s.kernel);
+    if (file.empty() || !symbol || !dladdr(symbol, &info) || !info.dli_fname ||
+        !std::filesystem::equivalent(file, info.dli_fname) ||
+        std::filesystem::equivalent(file, "/proc/self/exe"))
+        throw std::runtime_error("cannot verify AXON Math symbol and build ID origin");
+    return file.string();
 }
 
 template<class T>
@@ -224,7 +219,7 @@ void run(NumericOptions s) {
     const auto library = plan.provider() == AXON_NUMERIC_AXON ? module : plan.library_path();
     if (module.empty() || library.empty()) throw std::runtime_error("missing provider origin");
     std::cout << operations[s.op] << ',' << s.precision << ',' << s.n << ',' << providers[s.provider] << ','
-              << providers[plan.provider()] << ',' << path<T>(plan) << ',' << std::quoted(module, '"', '"')
+              << providers[plan.provider()] << ',' << plan.kernel_name() << ',' << std::quoted(module, '"', '"')
               << ',' << std::quoted(library, '"', '"') << ',' << s.slots << ',' << runtime_ns << ','
               << prepare << ',' << first << ',';
     quantiles(samples);
