@@ -17,13 +17,16 @@
 
 <p align="center">
   <strong>AXON</strong> は Linux ボードとサーバー向けの C++23 フレームワークです。メモリプールと実行計画を事前に準備し、CPU・GPU での計算、通信、データベースへの書き込みを専用ワーカーに任せられます。
+  Python からは NumPy 配列を AXON に渡し、複数行を 1 回の呼び出しで処理できます。
 </p>
 
 <p align="center">
   <a href="#クイックスタート">クイックスタート</a> ·
+  <a href="#python-と-numpy-の連携">Python</a> ·
   <a href="#ライブラリの構成">ライブラリの構成</a> ·
   <a href="#データベース">データベース</a> ·
   <a href="#ビルド">ビルド</a> ·
+  <a href="#テスト済みハードウェア">テスト済みハードウェア</a> ·
   <a href="#プロファイル">プロファイル</a> ·
   <a href="#機器別-rt-プロファイルの作成">RT プロファイルの作成</a>
 </p>
@@ -41,7 +44,7 @@ Linux 上で CMake 3.20 以上と C++23 対応のコンパイラおよび標準�
 
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
-  -DAXON_WITH_BULK=OFF -DBUILD_TESTING=OFF
+  -DAXON_WITH_BULK=OFF -DBUILD_TESTING=OFF -DCMAKE_INSTALL_LIBDIR=lib
 cmake --build build --parallel 2
 cmake --install build --prefix "$PWD/build/sdk"
 ./build/sdk/bin/axon_profile --inspect
@@ -87,6 +90,48 @@ cmake --build build/demo --parallel 2
 ```
 
 行列のサイズとメモリ配置が同じなら `plan` を再利用できます。`numeric_only` は整数演算の調整と oneTBB の初期化を省きます。バッチを並列実行する場合はこの指定を外してください。
+
+## Python と NumPy の連携
+
+Python で処理の流れを制御し、AXON の CPython 拡張モジュールで NumPy 配列を処理します。例えば、256 個のセンサーからそれぞれ 3 つの測定値を受け取り、同じ重みを適用する場合は行列全体を一度に渡します。AXON は入力を直接読み、指定した出力配列に結果を書き込みます。
+
+CPython 3.10 以上、対応する開発用ヘッダー、NumPy がそろった環境でビルドします。
+
+```bash
+cmake -S . -B build-python -DCMAKE_BUILD_TYPE=Release \
+  -DAXON_WITH_BULK=OFF -DAXON_WITH_PYTHON=ON -DBUILD_TESTING=OFF \
+  -DPython3_EXECUTABLE="$(command -v python3)"
+cmake --build build-python --target axon_python --parallel 2
+export PYTHONPATH="$PWD/build-python${PYTHONPATH:+:$PYTHONPATH}"
+```
+
+```python
+import axon
+import numpy as np
+
+a = np.arange(1, 769, dtype=np.float32).reshape(256, 3)
+x = np.empty(3, dtype=np.float32)
+pool = axon.BufferPool(block_bytes=1024, slots=1)
+out = pool.empty(256)
+plan = axon.prepare_matmul(a, x, out=out)
+
+for weights in ((1, 2, 3), (3, 2, 1)):
+    x[:] = weights
+    plan.execute()
+    print(out[:2].tolist())  # [14.0, 32.0], [10.0, 28.0]
+```
+
+1 回の計算には `axon.matmul(a, x, out=out)` を使います。繰り返し処理では `prepare_matmul` がカーネルを選択し、配列を保持します。同じ配列の値を更新して `execute()` を呼びます。選択結果は `plan.provider` と `plan.kernel` で確認できます。
+
+複数の行列を 3 次元配列にまとめて渡せます。`axon.graph([p1, p2])` は準備済みの演算を順に実行し、前の演算の出力を次の入力として使えます。実行全体に対して GIL を一度だけ解放します。
+
+C 順序で連続した `float32` または `float64` の CPU 配列を使い、出力は入力と重ならないようにします。実行中は入力の変更や出力へのアクセスを避けてください。実行計画とすべてのビューが参照を解放すると、ブロックがプールに戻ります。
+
+`axon.Runtime(profile="auto", pool=pool)` の `prepare_matmul(..., expected_calls=10000)` は、予想実行回数と環境に一致するプロファイルを使って実行方法を選びます。選択結果は `plan.method` と `plan.device` で確認できます。1 次元の実数 FFT には `axon.prepare_fft(x, op="rfft")` を使います。
+
+[Python プロファイル用ツール](tools/python_profile.py) は測定記録を `benchmarks/python/<target>/<UTC>.json` に保存します。検証済みの設定ファイルは `AXON_PYTHON_PROFILE` で指定します。`python3 tools/profile_catalog.py` でデバイス、RT、Python の記録を一覧表示できます。
+
+[使い方とバッファの寿命（韓国語）](docs/python.ko.md) · [NumPy・ctypes との性能比較](tools/benchmark_python.py)
 
 ## ライブラリの構成
 
@@ -147,6 +192,7 @@ add_subdirectory(axon)
 |---|---|---|
 | `AXON_CPU_TARGET` | `PORTABLE` | 複数機種向けの基本命令セット。対象機でビルドする場合のみ `NATIVE` を選択可能 |
 | `AXON_WITH_RUNTIME_C` | `ON` | C ランタイムと配列のブリッジ。`axon::runtime_c` を個別にリンク |
+| `AXON_WITH_PYTHON` | `OFF` | CPython 拡張モジュールによる NumPy バッファの利用 |
 | `AXON_WITH_TBB`, `AXON_WITH_OPENBLAS`, `AXON_WITH_ONEMKL` | `AUTO` | 利用可能なバッチ並列処理・数値計算モジュールの自動検出 |
 | `AXON_WITH_CUDA` | `OFF` | [CUDA ドライバー、cuBLAS、cuFFT](docs/cuda-engine.ko.md) |
 | `AXON_WITH_LOCAL`, `AXON_WITH_SHM_SLOTS` | `OFF` | ローカルワーカーと共有スロットを個別に有効化。共有スロットには `axon::shm_slots` を別途リンク |
@@ -160,6 +206,17 @@ add_subdirectory(axon)
 OpenBLAS モジュールには専用の PIC 静的ライブラリ `libaxon_ob_openblas.a` が必要です。oneMKL は Linux x86-64 に対応しています。検出条件は[数値計算モジュールの設定](cmake/NumericProviders.cmake)で確認できます。
 
 C では `AXON_RUNTIME_OPTIONS_INIT` でオプションを初期化し、`axon_runtime_create` と `axon_runtime_destroy` を使います。既存の[バージョン付き ABI シンボル](include/axon/abi/runtime.h)も引き続き利用できます。
+
+## テスト済みハードウェア
+
+| ハードウェア | 実行環境 | テスト範囲 |
+|---|---|---|
+| [Raspberry Pi Zero W Rev 1.1](benchmarks/devices/raspberry-pi-zero-w/20261227.json) | 実機 · ARMv6 · Raspbian 13 | 以前のビルドでメモリプール、ローカルワーカー、行列積を確認 |
+| [Intel Xeon E5-2696 v4](benchmarks/runtime.ko.md) | KVM ゲスト · x86-64 Linux | フレームプール、スレッド間通信、キャリブレーションキャッシュの再利用 |
+| [Intel Xeon E5-2696 v4](benchmarks/rt-scaling/INDEX.md) | KVM ゲスト · Debian 13 PREEMPT_RT | 1～4 個のワーカーで行列ベクトル積と行列積を 1 ms 周期で実行 |
+| [NVIDIA Tesla V100-SXM2-16GB](docs/cuda-engine.ko.md#v100-소형-시험-결과) | GPU · Linux · CUDA 12.6 | CPU・GPU 間の転送、GEMV、GEMM、CUDA Green Contexts |
+
+[QEMU での機能テスト](benchmarks/runtime.ko.md)では、Arm Cortex-A7・Cortex-A53 と x86 の `Nehalem`・`max` モデルで、対応命令の検出と実行カーネルの選択を確認しました。実機の性能は別途測定する必要があります。
 
 ## プロファイル
 

@@ -35,5 +35,22 @@ string(FIND "${report}" "math_library=${expected}\n" found)
 if(found EQUAL -1)
     message(FATAL_ERROR "Installed axon_profile did not identify the packaged math library")
 endif()
+if(extension)
+    get_filename_component(python_dir "${prefix}/${extension}" DIRECTORY)
+    set(python_libs --unset=LD_LIBRARY_PATH)
+    if(cuda_dirs)
+        set(python_libs "LD_LIBRARY_PATH=${cuda_dirs}")
+    endif()
+    execute_process(COMMAND "${CMAKE_COMMAND}" -E env ${python_libs} --unset=AXON_PYTHON_PROFILE
+        "PYTHONPATH=${python_dir}" "${python}" -B -c
+        "import axon, pathlib, sys, numpy as np
+if not pathlib.Path(axon.__file__).samefile(sys.argv[1]):
+    raise RuntimeError('extension was not imported from the SDK')
+a = np.arange(1, 7, dtype=np.float32).reshape(2, 3)
+out = axon.BufferPool(8, 1).empty(2)
+plan = axon.Runtime().prepare_matmul(a, a[0], out=out, expected_calls=1)
+np.testing.assert_array_equal(plan.execute(), [14, 32])"
+        "${prefix}/${extension}" WORKING_DIRECTORY "${prefix}" COMMAND_ERROR_IS_FATAL ANY)
+endif()
 execute_process(COMMAND "${CMAKE_CTEST_COMMAND}" --test-dir "${client}" -C "${config}" --output-on-failure
                 COMMAND_ERROR_IS_FATAL ANY)

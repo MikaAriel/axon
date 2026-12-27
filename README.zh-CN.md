@@ -17,13 +17,16 @@
 
 <p align="center">
   <strong>AXON</strong> 是面向 Linux 开发板和服务器的 C++23 框架。可预先分配内存池、准备执行计划，将 CPU 与 GPU 计算、通信和数据库写入交给专用工作线程。
+  Python 应用可以将 NumPy 数组直接传给 AXON，一次调用处理多行数据。
 </p>
 
 <p align="center">
   <a href="#快速开始">快速开始</a> ·
+  <a href="#python-与-numpy-集成">Python</a> ·
   <a href="#模块结构">模块结构</a> ·
   <a href="#数据库">数据库</a> ·
   <a href="#构建">构建</a> ·
+  <a href="#已测试的硬件">已测试的硬件</a> ·
   <a href="#运行配置与性能档案">运行配置与性能档案</a> ·
   <a href="#为设备生成-rt-性能档案">生成 RT 性能档案</a>
 </p>
@@ -41,7 +44,7 @@
 
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
-  -DAXON_WITH_BULK=OFF -DBUILD_TESTING=OFF
+  -DAXON_WITH_BULK=OFF -DBUILD_TESTING=OFF -DCMAKE_INSTALL_LIBDIR=lib
 cmake --build build --parallel 2
 cmake --install build --prefix "$PWD/build/sdk"
 ./build/sdk/bin/axon_profile --inspect
@@ -87,6 +90,48 @@ cmake --build build/demo --parallel 2
 ```
 
 矩阵尺寸和内存布局相同时，可以复用 `plan`。`numeric_only` 会跳过整数运算校准和 oneTBB 初始化。如需并行执行批处理，请省略此选项。
+
+## Python 与 NumPy 集成
+
+Python 控制工作流程，AXON 的 CPython 扩展模块处理 NumPy 数组。例如，256 个传感器各提供 3 个读数，需要对每行应用相同的权重。一次传入整个矩阵，AXON 就能直接读取输入，并将结果写入指定的输出数组。
+
+请在安装了 CPython 3.10 或更高版本、对应的开发头文件和 NumPy 的环境中构建。
+
+```bash
+cmake -S . -B build-python -DCMAKE_BUILD_TYPE=Release \
+  -DAXON_WITH_BULK=OFF -DAXON_WITH_PYTHON=ON -DBUILD_TESTING=OFF \
+  -DPython3_EXECUTABLE="$(command -v python3)"
+cmake --build build-python --target axon_python --parallel 2
+export PYTHONPATH="$PWD/build-python${PYTHONPATH:+:$PYTHONPATH}"
+```
+
+```python
+import axon
+import numpy as np
+
+a = np.arange(1, 769, dtype=np.float32).reshape(256, 3)
+x = np.empty(3, dtype=np.float32)
+pool = axon.BufferPool(block_bytes=1024, slots=1)
+out = pool.empty(256)
+plan = axon.prepare_matmul(a, x, out=out)
+
+for weights in ((1, 2, 3), (3, 2, 1)):
+    x[:] = weights
+    plan.execute()
+    print(out[:2].tolist())  # [14.0, 32.0], [10.0, 28.0]
+```
+
+单次计算使用 `axon.matmul(a, x, out=out)`。重复计算时，`prepare_matmul` 会选择内核并保留数组引用。原地更新数组内容后调用 `execute()` 即可。通过 `plan.provider` 和 `plan.kernel` 查看实际选择。
+
+可以用三维数组批量处理多个矩阵。`axon.graph([p1, p2])` 按顺序执行已准备好的运算，前一步的输出可作为下一步的输入。扩展模块在整个执行期间只释放一次 GIL。
+
+请使用按 C 顺序连续存储的 `float32` 或 `float64` CPU 数组，输出不得与输入重叠。执行期间请勿修改输入或访问输出。执行计划和所有视图释放引用后，内存块会回到池中。
+
+`axon.Runtime(profile="auto", pool=pool)` 的 `prepare_matmul(..., expected_calls=10000)` 会根据预计调用次数和与当前环境匹配的配置选择执行方式。可通过 `plan.method` 和 `plan.device` 查看结果。一维实数 FFT 使用 `axon.prepare_fft(x, op="rfft")`。
+
+[Python 配置工具](tools/python_profile.py) 将测量记录保存在 `benchmarks/python/<target>/<UTC>.json`。通过 `AXON_PYTHON_PROFILE` 指定已审核的配置文件。运行 `python3 tools/profile_catalog.py` 可统一查看设备、RT 和 Python 记录。
+
+[用法与缓冲区生命周期（韩文）](docs/python.ko.md) · [与 NumPy 和 ctypes 的性能比较](tools/benchmark_python.py)
 
 ## 模块结构
 
@@ -147,6 +192,7 @@ add_subdirectory(axon)
 |---|---|---|
 | `AXON_CPU_TARGET` | `PORTABLE` | 面向多种设备的基础指令集。仅在目标设备上编译时可选 `NATIVE` |
 | `AXON_WITH_RUNTIME_C` | `ON` | C 运行时和数组桥接库。需单独链接 `axon::runtime_c` |
+| `AXON_WITH_PYTHON` | `OFF` | 用于 NumPy 缓冲区的 CPython 扩展模块 |
 | `AXON_WITH_TBB`, `AXON_WITH_OPENBLAS`, `AXON_WITH_ONEMKL` | `AUTO` | 自动查找可用的批处理并行计算和数值计算模块 |
 | `AXON_WITH_CUDA` | `OFF` | [CUDA 驱动、cuBLAS、cuFFT](docs/cuda-engine.ko.md) |
 | `AXON_WITH_LOCAL`, `AXON_WITH_SHM_SLOTS` | `OFF` | 分别启用本地工作线程与共享槽位。使用共享槽位时需单独链接 `axon::shm_slots` |
@@ -160,6 +206,17 @@ add_subdirectory(axon)
 OpenBLAS 模块需要专用的 PIC 静态库 `libaxon_ob_openblas.a`。oneMKL 支持 Linux x86-64。具体要求见[数值计算模块的检测逻辑](cmake/NumericProviders.cmake)。
 
 C 接口使用 `AXON_RUNTIME_OPTIONS_INIT` 初始化选项，通过 `axon_runtime_create` 和 `axon_runtime_destroy` 管理运行时。现有的[带版本号的 ABI 符号](include/axon/abi/runtime.h)仍可使用。
+
+## 已测试的硬件
+
+| 硬件 | 运行环境 | 测试范围 |
+|---|---|---|
+| [Raspberry Pi Zero W Rev 1.1](benchmarks/devices/raspberry-pi-zero-w/20261227.json) | 实体开发板 · ARMv6 · Raspbian 13 | 使用较早版本测试了内存池、本地工作线程和矩阵乘法 |
+| [Intel Xeon E5-2696 v4](benchmarks/runtime.ko.md) | KVM 虚拟机 · x86-64 Linux | 帧池、线程间通信和校准缓存复用 |
+| [Intel Xeon E5-2696 v4](benchmarks/rt-scaling/INDEX.md) | KVM 虚拟机 · Debian 13 PREEMPT_RT | 使用 1 至 4 个工作线程，以 1 ms 为周期执行矩阵向量乘法和矩阵乘法 |
+| [NVIDIA Tesla V100-SXM2-16GB](docs/cuda-engine.ko.md#v100-소형-시험-결과) | GPU · Linux · CUDA 12.6 | CPU 与 GPU 之间的数据传输、GEMV、GEMM 和 CUDA Green Contexts |
+
+[QEMU 功能测试](benchmarks/runtime.ko.md)使用 Arm Cortex-A7、Cortex-A53 以及 x86 的 `Nehalem` 和 `max` 模型，验证了指令集检测和计算内核选择。实体设备的性能需要单独测量。
 
 ## 运行配置与性能档案
 

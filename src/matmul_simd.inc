@@ -174,3 +174,98 @@ AXON_MM_TARGET [[gnu::noinline]] void gemv(const Product<T>& x) noexcept {
         if (i < x.m) dot<1, 4>(x, i, head);
     }
 }
+
+#ifndef AXON_MM_AVX2
+template<size_t width>
+AXON_MM_TARGET [[gnu::always_inline]] inline auto deinterleave(const float* p) noexcept {
+    static_assert(width >= 2 && width <= 4);
+    if constexpr (width == 2) return vld2q_f32(p);
+    else if constexpr (width == 3) return vld3q_f32(p);
+    else return vld4q_f32(p);
+}
+#endif
+
+// Short packed FP32 products vectorize across rows. Load the vector once,
+// deinterleave A in registers and store the results in their original order.
+// All packet loads end within the current group of rows.
+template<size_t width>
+AXON_MM_TARGET [[gnu::noinline]] void short_gemv(const Product<float>& x) noexcept {
+    size_t i = 0;
+#ifdef AXON_MM_AVX2
+    static_assert(width == 2 || width == 3 || width == 4 || width == 8);
+    // For K=8, each 128-bit half computes four columns of the same four rows.
+    constexpr size_t rows = width == 8 ? 4 : 8;
+    constexpr size_t columns = width == 8 ? 4 : width;
+    __m256 weights[columns];
+    for (size_t j = 0; j < columns; ++j) {
+        if constexpr (width == 8)
+            weights[j] = _mm256_set_m128(_mm_set1_ps(x.b[j + 4]), _mm_set1_ps(x.b[j]));
+        else weights[j] = _mm256_set1_ps(x.b[j]);
+    }
+    for (; i + rows <= x.m; i += rows) {
+        const auto* a = x.a + i * width;
+        const auto p = _mm256_loadu_ps(a);
+        const auto q = _mm256_loadu_ps(a + 8);
+        __m256 cols[columns];
+        if constexpr (width == 2) {
+            cols[0] = _mm256_shuffle_ps(p, q, _MM_SHUFFLE(2, 0, 2, 0));
+            cols[1] = _mm256_shuffle_ps(p, q, _MM_SHUFFLE(3, 1, 3, 1));
+        } else if constexpr (width == 3) {
+            // Form two groups of four triples. Each lane of v0/v1/v2 holds
+            // [a0 b0 c0 a1], [b1 c1 a2 b2], [c2 a3 b3 c3] respectively.
+            const auto r = _mm256_loadu_ps(a + 16);
+            const auto v0 = _mm256_permute2f128_ps(p, q, 0x30);
+            const auto v1 = _mm256_permute2f128_ps(p, r, 0x21);
+            const auto v2 = _mm256_permute2f128_ps(q, r, 0x30);
+            const auto s = _mm256_shuffle_ps(v0, v1, _MM_SHUFFLE(1, 0, 2, 1));
+            const auto t = _mm256_shuffle_ps(v1, v2, _MM_SHUFFLE(2, 1, 3, 2));
+            cols[0] = _mm256_shuffle_ps(v0, t, _MM_SHUFFLE(2, 0, 3, 0));
+            cols[1] = _mm256_shuffle_ps(s, t, _MM_SHUFFLE(3, 1, 2, 0));
+            cols[2] = _mm256_shuffle_ps(s, v2, _MM_SHUFFLE(3, 0, 3, 1));
+        } else {
+            // Two independent 4x4 transposes in the low and high halves.
+            const auto r = _mm256_loadu_ps(a + 16);
+            const auto s = _mm256_loadu_ps(a + 24);
+            const auto l0 = _mm256_unpacklo_ps(p, q), l1 = _mm256_unpacklo_ps(r, s);
+            const auto h0 = _mm256_unpackhi_ps(p, q), h1 = _mm256_unpackhi_ps(r, s);
+            cols[0] = _mm256_shuffle_ps(l0, l1, _MM_SHUFFLE(1, 0, 1, 0));
+            cols[1] = _mm256_shuffle_ps(l0, l1, _MM_SHUFFLE(3, 2, 3, 2));
+            cols[2] = _mm256_shuffle_ps(h0, h1, _MM_SHUFFLE(1, 0, 1, 0));
+            cols[3] = _mm256_shuffle_ps(h0, h1, _MM_SHUFFLE(3, 2, 3, 2));
+        }
+        __m256 sum = _mm256_mul_ps(cols[0], weights[0]);
+        for (size_t j = 1; j < columns; ++j) {
+            if constexpr (fused) sum = _mm256_fmadd_ps(cols[j], weights[j], sum);
+            else sum = _mm256_add_ps(sum, _mm256_mul_ps(cols[j], weights[j]));
+        }
+        if constexpr (width == 8) {
+            _mm_storeu_ps(x.c + i, _mm_add_ps(_mm256_castps256_ps128(sum), _mm256_extractf128_ps(sum, 1)));
+        } else {
+            if constexpr (width == 2)
+                sum = _mm256_permutevar8x32_ps(sum, _mm256_setr_epi32(0, 1, 4, 5, 2, 3, 6, 7));
+            if constexpr (width == 4)
+                sum = _mm256_permutevar8x32_ps(sum, _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7));
+            _mm256_storeu_ps(x.c + i, sum);
+        }
+    }
+#else
+    for (; i + 4 <= x.m; i += 4) {
+        const auto cols = deinterleave<width>(x.a + i * width);
+        auto sum = vmulq_n_f32(cols.val[0], x.b[0]);
+        for (size_t j = 1; j < width; ++j) {
+#ifdef __aarch64__
+            sum = vfmaq_n_f32(sum, cols.val[j], x.b[j]);
+#else
+            sum = vmlaq_n_f32(sum, cols.val[j], x.b[j]);
+#endif
+        }
+        vst1q_f32(x.c + i, sum);
+    }
+#endif
+    for (; i < x.m; ++i) {
+        const float* left = x.a + i * width;
+        float sum{};
+        for (size_t j = 0; j < width; ++j) sum += left[j] * x.b[j];
+        x.c[i] = sum;
+    }
+}

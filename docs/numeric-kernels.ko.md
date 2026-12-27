@@ -16,13 +16,17 @@
 
 행 우선 A[M,K]와 B[K,N]의 행 간격은 원소 수로 지정한다. `axon_math_matmul_path_f32`와 `axon_math_matmul_path_f64`에는 실제 `lda`, `ldb`를 넣는다. 패딩이 없는 입력은 `axon_math_matmul_packed_path_f32`와 `axon_math_matmul_packed_path_f64`로 조회할 수 있다.
 
-| AXON 자체 경로 | FP32 최소 K | FP64 최소 K | 조건 |
+| AXON 자체 경로 | FP32 K | FP64 K | 조건 |
 |---|---:|---:|---|
-| `gemv_avx2`, `gemv_avx2_fma` | 16 | 8 | x86-64 AVX2, FMA 별도 감지 |
-| `gemv_neon` | 8 | 4 | AArch64 NEON |
-| `gemv_neon` | 8 | 지원 안 함 | ARMv7 NEON |
+| `gemv_short_avx2`, `gemv_short_avx2_fma` | 2, 3, 4, 8 | 지원 안 함 | x86-64 AVX2, M≥8, lda=K |
+| `gemv_short_neon` | 2, 3, 4 | 지원 안 함 | ARMv7·AArch64 NEON, M≥8, lda=K |
+| `gemv_avx2`, `gemv_avx2_fma` | ≥16 | ≥8 | x86-64 AVX2, FMA 별도 감지 |
+| `gemv_neon` | ≥8 | ≥4 | AArch64 NEON |
+| `gemv_neon` | ≥8 | 지원 안 함 | ARMv7 NEON |
 
-자체 GEMV는 N=1, ldb=1에서 두 벡터 이상을 한 번에 누적한다. 더 긴 입력은 두 행에서 B를 공유하고 행별로 독립 누산기 네 개를 사용한다. A의 행 패딩은 허용한다. 짧은 열벡터와 ldb>1은 `baseline`에서 계산한다. 일반 GEMM은 N이 벡터 한 개보다 작거나 x86에서 M<4이면 `baseline`을 쓴다. 정렬이 벡터 폭에 못 미치는 입력도 스칼라 원소 정렬만 지키면 사용할 수 있다. 마지막 벡터 밖의 원소는 개별 처리한다. x86의 K≥512인 GEMV에서 A의 행 간격이 벡터 폭의 배수이고 두 입력 시작점이 모두 벡터 경계에서 벗어나면, A의 각 행에서 첫 벡터 경계 앞의 몇 원소를 스칼라로 처리한다. 주소에 따라 덧셈 순서가 달라질 수 있다.
+위 GEMV 경로는 모두 N=1, ldb=1인 경우에 사용한다. 짧은 FP32 내적은 여러 행을 묶어 B를 재사용한다. 예를 들어 256×3 행렬과 길이 3인 벡터를 곱하면 AVX2는 여덟 행씩, NEON은 네 행씩 A의 세 열을 레지스터 안에서 분리한다. 별도 전치 버퍼를 할당하지 않는다. AVX2는 FMA를 지원할 때만 `_fma` 경로를 사용한다. NEON은 AArch64에서 융합 곱셈·덧셈을 사용한다.
+
+일반 GEMV는 K 방향으로 두 벡터 이상을 한 번에 누적하며 A의 행 패딩을 허용한다. 더 긴 입력은 두 행에서 B를 공유하고 행별로 독립 누산기 네 개를 사용한다. 표의 조건을 충족하지 않는 GEMV는 `baseline`에서 계산한다. 일반 GEMM은 N이 벡터 한 개보다 작거나 x86에서 M<4이면 `baseline`을 쓴다. 정렬이 벡터 폭에 못 미치는 입력도 스칼라 원소 정렬만 지키면 사용할 수 있다. 마지막 벡터 밖의 원소는 개별 처리한다. x86의 K≥512인 GEMV에서 A의 행 간격이 벡터 폭의 배수이고 두 입력 시작점이 모두 벡터 경계에서 벗어나면, A의 각 행에서 첫 벡터 경계 앞의 몇 원소를 스칼라로 처리한다. 주소에 따라 덧셈 순서가 달라질 수 있다.
 
 OpenBLAS와 oneMKL은 N=1이면 `cblas_sgemv` 또는 `cblas_dgemv`로 실행한다. 이때 `incX=ldb`, `incY=1`이므로 패딩된 B도 지원한다. 계획 생성 시 LP64 정수 범위와 모듈의 심벌 출처를 확인한다. 각 제공자의 내부 작업 공간에는 자체 커널의 무할당 보장이 적용되지 않는다.
 

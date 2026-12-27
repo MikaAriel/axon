@@ -1,0 +1,613 @@
+// Python owns the arrays. Only checked, packed native arrays reach an AXON kernel.
+#define PY_SSIZE_T_CLEAN
+#include <Python.h>
+#define PY_ARRAY_UNIQUE_SYMBOL AXON_PY_ARRAY_API
+#include <numpy/arrayobject.h>
+#include <axon/runtime.hpp>
+#include <axon/counters.hpp>
+#include <axon/device.hpp>
+#include <axon/array.hpp>
+#include <optional>
+
+#include <algorithm>
+#include <array>
+#include <limits>
+#include <memory>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+int axon_python_register_fft(PyObject* module);
+int axon_python_register_pool(PyObject* module);
+
+namespace {
+using namespace axon;
+using Index = npy_intp;
+using Array = PyArrayObject;
+
+// State is local to the module. Heap types are immutable and have no public
+// constructor. In particular a user cannot manufacture an unbound plan.
+struct Module {
+    PyObject* plan;
+    PyObject* graph;
+    Runtime* runtime;
+};
+constexpr std::array<std::string_view,4> providers{"auto","axon","openblas","onemkl"};
+
+struct View {
+    Array* array;
+    void* data;
+    int rank;
+    std::array<Index, 3> shape;
+    std::size_t count;
+
+    bool capture(PyObject* obj, int type, bool write = false) {
+        // Subclasses may carry semantics (such as masks) outside the buffer.
+        if (!PyArray_CheckExact(obj)) {
+            PyErr_SetString(PyExc_TypeError, "expected a plain NumPy ndarray");
+            return false;
+        }
+        array = reinterpret_cast<Array*>(obj);
+        rank = PyArray_NDIM(array);
+        if (rank < 1 || rank > 3 || PyArray_TYPE(array) != type ||
+            !PyArray_ISNOTSWAPPED(array) || !PyArray_ISCARRAY_RO(array) ||
+            (write && !PyArray_ISWRITEABLE(array))) {
+            PyErr_SetString(PyExc_ValueError,
+                "expected matching native dtype, aligned C-contiguous storage and writable output");
+            return false;
+        }
+        data = PyArray_DATA(array);
+        count = 1;
+        const auto max = std::numeric_limits<Index>::max() / PyArray_ITEMSIZE(array);
+        for (int i = 0; i < rank; ++i) {
+            const Index d = PyArray_DIM(array, i);
+            if (d < 1 || count > std::size_t(max / d)) {
+                PyErr_SetString(PyExc_ValueError, "invalid or empty array dimensions");
+                return false;
+            }
+            shape[i] = d;
+            count *= d;
+        }
+        if (!data || count * PyArray_ITEMSIZE(array) > UINTPTR_MAX - reinterpret_cast<uintptr_t>(data)) {
+            PyErr_SetString(PyExc_ValueError, "invalid array storage");
+            return false;
+        }
+        return true;
+    }
+
+    // Holding a reference prevents ordinary resizing, but a caller can still
+    // reassign shape/dtype, revoke write access or force resize(refcheck=False).
+    bool current(int type) const noexcept {
+        if (PyArray_DATA(array) != data || PyArray_NDIM(array) != rank ||
+            PyArray_TYPE(array) != type || !PyArray_ISNOTSWAPPED(array) ||
+            !PyArray_ISCARRAY_RO(array)) return false;
+        for (int i = 0; i < rank; ++i)
+            if (PyArray_DIM(array, i) != shape[i]) return false;
+        return true;
+    }
+
+    bool overlaps(const View& other, std::size_t item) const noexcept {
+        auto p = reinterpret_cast<uintptr_t>(data);
+        auto q = reinterpret_cast<uintptr_t>(other.data);
+        return p < q + item * other.count && q < p + item * count;
+    }
+};
+
+struct Product {
+    View a{}, b{}, out{};
+    int type{};
+    std::size_t m{}, n{}, k{}, calls{};
+
+    // On success the returned reference belongs to the caller. Inputs are
+    // borrowed from the Python call until a prepared plan takes ownership.
+    PyObject* bind(PyObject* left, PyObject* right, PyObject* dest) {
+        type = PyArray_CheckExact(left) ? PyArray_TYPE(reinterpret_cast<Array*>(left)) : NPY_NOTYPE;
+        if (type != NPY_FLOAT32 && type != NPY_FLOAT64) {
+            PyErr_SetString(PyExc_TypeError, "expected float32 or float64 NumPy arrays");
+            return nullptr;
+        }
+        if (!a.capture(left, type) || !b.capture(right, type)) return nullptr;
+        const bool stacked = a.rank == 3, vector = b.rank == 1;
+        if (a.rank < 2 || (b.rank == 3 && (!stacked || a.shape[0] != b.shape[0])) ||
+            a.shape[a.rank-1] != b.shape[b.rank == 3 ? 1 : 0]) {
+            PyErr_SetString(PyExc_ValueError, "incompatible matrix or batch dimensions");
+            return nullptr;
+        }
+        // Collapse a shared right operand to a single taller matrix. Independent
+        // pairs keep their own rows and pointers, still with one Python call.
+        calls = b.rank == 3 ? b.shape[0] : 1;
+        k = a.shape[a.rank-1];
+        n = vector ? 1 : b.shape[b.rank-1];
+        m = a.count / calls / k;
+        auto dims = a.shape;
+        const int ndim = a.rank - int(vector);
+        if (!vector) dims[ndim-1] = static_cast<Index>(n);
+        auto item = std::size_t(PyArray_ITEMSIZE(a.array));
+        if (a.count / k > std::size_t(PY_SSIZE_T_MAX) / item / n) {
+            PyErr_SetString(PyExc_OverflowError, "output too large");
+            return nullptr;
+        }
+        if (dest == Py_None) {
+            dest = PyArray_SimpleNew(ndim, dims.data(), type);
+            if (!dest) return nullptr;
+        } else Py_INCREF(dest);
+        if (!out.capture(dest, type, true)) {
+            Py_DECREF(dest);
+            return nullptr;
+        }
+        if (out.rank != ndim || !std::equal(dims.begin(), dims.begin()+ndim, out.shape.begin()) ||
+            out.overlaps(a, item) || out.overlaps(b, item)) {
+            Py_DECREF(dest);
+            PyErr_SetString(PyExc_ValueError, "output must have the product shape and not overlap inputs");
+            return nullptr;
+        }
+        return dest;
+    }
+
+    bool current() const noexcept {
+        return a.current(type) && b.current(type) && out.current(type) && PyArray_ISWRITEABLE(out.array);
+    }
+
+    template<class T>
+    int run(const NumericPlan* plan) const noexcept {
+        auto* x = static_cast<const T*>(a.data);
+        auto* y = static_cast<const T*>(b.data);
+        auto* z = static_cast<T*>(out.data);
+        for (std::size_t i = 0; i < calls; ++i) {
+            int code;
+            if (plan) {
+                code = plan->execute(x, m*k, y, k*n, z, m*n);
+            } else if constexpr (std::is_same_v<T, float>) {
+                code = axon_math_matmul_f32(m,n,k,x,m*k,k,y,k*n,n,z,m*n,AXON_MATH_KERNEL_AUTO);
+            } else {
+                code = axon_math_matmul_f64(m,n,k,x,m*k,k,y,k*n,n,z,m*n,AXON_MATH_KERNEL_AUTO);
+            }
+            if (code != AXON_OK) return code;
+            x += m*k; y += k*n; z += m*n;
+        }
+        return AXON_OK;
+    }
+
+    int execute(const NumericPlan* plan = nullptr) const noexcept {
+        return type == NPY_FLOAT32 ? run<float>(plan) : run<double>(plan);
+    }
+};
+
+PyObject* failure(int status) {
+    return PyErr_Format(status == AXON_NUMERIC_BUSY ? PyExc_BlockingIOError : PyExc_RuntimeError,
+                        "AXON execution failed (status %d)", status);
+}
+
+PyObject* matmul(PyObject*, PyObject* const* args, Py_ssize_t nargs, PyObject* names) {
+    const auto keys = names ? PyTuple_GET_SIZE(names) : 0;
+    if (nargs < 2 || nargs + keys > 3 ||
+        (keys && PyUnicode_CompareWithASCIIString(PyTuple_GET_ITEM(names, 0), "out") != 0))
+        return PyErr_Format(PyExc_TypeError, "expected matmul(a, b, /, out=None)");
+    Product product;
+    PyObject* out = product.bind(args[0], args[1], nargs + keys == 3 ? args[2] : Py_None);
+    if (!out) return nullptr;
+    int status;
+    Py_BEGIN_ALLOW_THREADS
+    status = product.execute();
+    Py_END_ALLOW_THREADS
+    if (status == AXON_OK) return out;
+    Py_DECREF(out);
+    return failure(status);
+}
+
+// NumPy buffers are mutable, so borrow them on both sides of the device
+// boundary. The native plan includes transfers in its end-to-end comparison.
+struct DeviceStep {
+    axon::Array a, b, out;
+    ArrayPlan plan;
+
+    static DeviceStep prepare(const Product& p, bool tune, std::uint64_t calls) {
+        RuntimeOptions options;
+        options.numeric_only = true;
+        options.backend = Parallel::serial;
+        options.expected_calls = calls;
+        Runtime runtime(std::move(options));
+        runtime.initialize();
+        auto ctx = runtime.arrays({.device = tune ? ArrayOptions::automatic : 0});
+        const unsigned bits = p.type == NPY_FLOAT32 ? 32 : 64;
+        auto borrow = [&](const View& v, std::size_t rows, std::size_t cols, unsigned writable) {
+            return ctx.borrow({v.data, v.count * (bits / 8), rows, cols, cols, bits, 0, -1, writable});
+        };
+        auto a = borrow(p.a, p.m, p.k, 0);
+        auto b = borrow(p.b, p.k, p.n, 0);
+        auto out = borrow(p.out, p.m, p.n, 1);
+        if (tune) {
+            auto op = numeric_options(AXON_NUMERIC_MATMUL, bits, p.n);
+            op.m = p.m;
+            op.k = p.k;
+            ctx.tune(op, a, b, out);
+        }
+        return {a, b, out, ctx.prepare_matmul(a, b, out)};
+    }
+};
+
+// Prepared plans retain their arrays. A graph retains plans and writes the
+// caller's actual intermediate arrays in order, including independent outputs.
+struct Step {
+    Product product;
+    std::optional<NumericPlan> plan;
+    std::optional<DeviceStep> device;
+    bool running{};  // accessed with the GIL only
+
+    int run() noexcept {
+        if (!device) return product.execute(plan ? &*plan : nullptr);
+        try {
+            return device->plan.try_execute(device->a, device->b, device->out);
+        } catch (const NumericError& e) { return e.status; }
+          catch (...) { return AXON_NUMERIC_UNAVAILABLE; }
+    }
+    PyObject* output() const { return reinterpret_cast<PyObject*>(product.out.array); }
+};
+using Steps = std::vector<Step*>;
+
+template<class State>
+struct Handle {
+    PyObject_HEAD
+    PyObject* owners;
+    State* state;
+
+    static int visit(PyObject* obj, visitproc visit, void* arg) {
+        Py_VISIT(Py_TYPE(obj));
+        Py_VISIT(reinterpret_cast<Handle*>(obj)->owners);
+        return 0;
+    }
+    static int clear(PyObject* obj) {
+        auto* h = reinterpret_cast<Handle*>(obj);
+        delete std::exchange(h->state, nullptr);
+        Py_CLEAR(h->owners);
+        return 0;
+    }
+    static void destroy(PyObject* obj) {
+        PyObject_GC_UnTrack(obj);
+        clear(obj);
+        auto* type = Py_TYPE(obj);
+        type->tp_free(obj);
+        Py_DECREF(type);
+    }
+    static PyObject* make(PyObject* cls, PyObject* refs, std::unique_ptr<State> value) {
+        auto* type = reinterpret_cast<PyTypeObject*>(cls);
+        auto* obj = type->tp_alloc(type, 0);
+        if (obj) {
+            auto* h = reinterpret_cast<Handle*>(obj);
+            h->owners = Py_NewRef(refs);
+            h->state = value.release();
+        }
+        return obj;
+    }
+};
+using Plan = Handle<Step>;
+using Graph = Handle<Steps>;
+
+PyObject* kernel(PyObject* obj, void*) {
+    const auto& step = *reinterpret_cast<Plan*>(obj)->state;
+    if (step.device) return PyUnicode_FromString(step.device->plan.kernel_name());
+    if (step.plan) return PyUnicode_FromString(step.plan->kernel_name());
+    const auto& p = step.product;
+    auto path = p.type == NPY_FLOAT32 ? axon_math_matmul_packed_path_f32 : axon_math_matmul_packed_path_f64;
+    return PyUnicode_FromString(path(p.m, p.n, p.k, AXON_MATH_KERNEL_AUTO));
+}
+
+PyObject* method(PyObject* obj, void*) {
+    const auto& step = *reinterpret_cast<Plan*>(obj)->state;
+    return PyUnicode_FromString(step.plan || step.device ? "prepared" : "direct");
+}
+
+PyObject* device_name(PyObject* obj, void*) {
+    const auto& step = *reinterpret_cast<Plan*>(obj)->state;
+    return PyUnicode_FromString(step.device && step.device->plan.device() >= 0 ? "cuda" : "cpu");
+}
+
+PyObject* diagnostics(PyObject* obj, PyObject*) {
+    const auto& step = *reinterpret_cast<Plan*>(obj)->state;
+    if (step.running) return PyErr_Format(PyExc_BlockingIOError, "plan already executing");
+    try {
+        if (step.device) return PyUnicode_FromString(step.device->plan.diagnostics().c_str());
+        if (step.plan) return PyUnicode_FromString(step.plan->diagnostics().c_str());
+        return PyUnicode_FromString(R"({"device":-1,"provider":"axon","method":"direct"})");
+    } catch (const std::exception& e) { return PyErr_Format(PyExc_RuntimeError, "%s", e.what()); }
+}
+
+PyObject* provider_name(PyObject* obj, void*) {
+    const auto& step = *reinterpret_cast<Plan*>(obj)->state;
+    if (step.device) return PyUnicode_FromString(step.device->plan.provider_name());
+    return PyUnicode_FromString(step.plan ? providers[step.plan->provider()].data() : "axon");
+}
+
+PyObject* plan_output(PyObject* obj, void*) {
+    return Py_NewRef(reinterpret_cast<Plan*>(obj)->state->output());
+}
+
+bool ready(const Step& step) {
+    if (step.running)
+        PyErr_SetString(PyExc_BlockingIOError, "plan already executing");
+    else if (!step.product.current())
+        PyErr_SetString(PyExc_ValueError, "buffer address, shape, dtype, layout or writeability changed");
+    else return true;
+    return false;
+}
+
+PyObject* execute_plan(PyObject* obj, PyObject*) {
+    auto& step = *reinterpret_cast<Plan*>(obj)->state;
+    if (!ready(step)) return nullptr;
+    step.running = true;
+    int status;
+    Py_BEGIN_ALLOW_THREADS
+    status = step.run();
+    Py_END_ALLOW_THREADS
+    step.running = false;
+    return status ? failure(status) : Py_NewRef(step.output());
+}
+
+PyObject* plan_counters(PyObject* obj, PyObject* arg) {
+    if (!PyLong_Check(arg) || PyBool_Check(arg))
+        return PyErr_Format(PyExc_TypeError, "iterations must be an integer");
+    const Py_ssize_t iterations = PyLong_AsSsize_t(arg);
+    if (PyErr_Occurred()) return nullptr;
+    if (iterations <= 0) return PyErr_Format(PyExc_ValueError, "iterations must be positive");
+
+    auto& step = *reinterpret_cast<Plan*>(obj)->state;
+    if (!ready(step)) return nullptr;
+    step.running = true;
+    int status = AXON_OK;
+    counters::Report report{};
+    Py_BEGIN_ALLOW_THREADS
+    try {
+        report = counters::measure([&] {
+            for (Py_ssize_t i = 0; i < iterations; ++i)
+                if ((status = step.run()) != AXON_OK) break;
+        });
+    } catch (...) {
+        // Restore the GIL and the plan's availability before raising.
+        status = AXON_INTERNAL;
+    }
+    Py_END_ALLOW_THREADS
+    step.running = false;
+    if (status) return failure(status);
+
+    PyObject* events = PyDict_New();
+    if (!events) return nullptr;
+    for (const auto& event : report.events) {
+        const auto scaled = event.scaled();
+        PyObject* entry = Py_BuildValue("{s:s,s:i,s:K,s:K,s:N,s:N}",
+            "status", event.status().data(), "errno", event.error,
+            "enabled_ns", static_cast<unsigned long long>(event.enabled_ns),
+            "running_ns", static_cast<unsigned long long>(event.running_ns),
+            "raw", event.raw ? PyLong_FromUnsignedLongLong(*event.raw) : Py_NewRef(Py_None),
+            "scaled", scaled ? PyFloat_FromDouble(static_cast<double>(*scaled)) : Py_NewRef(Py_None));
+        if (!entry || PyDict_SetItemString(events, event.event.data(), entry) < 0) {
+            Py_XDECREF(entry);
+            Py_DECREF(events);
+            return nullptr;
+        }
+        Py_DECREF(entry);
+    }
+    return Py_BuildValue("{s:n,s:K,s:N}", "iterations", iterations,
+                         "elapsed_ns", static_cast<unsigned long long>(report.elapsed_ns), "events", events);
+}
+
+PyObject* execute_graph(PyObject* obj, PyObject*) {
+    const auto& steps = *reinterpret_cast<Graph*>(obj)->state;
+    // Check the entire sequence before writing its first output.
+    for (auto* step : steps) if (!ready(*step)) return nullptr;
+    for (auto* step : steps) step->running = true;
+    int status = AXON_OK;
+    Py_BEGIN_ALLOW_THREADS
+    for (auto* step : steps)
+        if ((status = step->run()) != AXON_OK) break;
+    Py_END_ALLOW_THREADS
+    for (auto* step : steps) step->running = false;
+    return status ? failure(status) : Py_NewRef(steps.back()->output());
+}
+
+PyObject* make_graph(PyObject* module, PyObject* sequence) {
+    auto* types = static_cast<Module*>(PyModule_GetState(module));
+    PyObject* refs = PySequence_Tuple(sequence);
+    if (!refs) return nullptr;
+    PyObject* result = nullptr;
+    try {
+        auto steps = std::make_unique<Steps>();
+        const Py_ssize_t count = PyTuple_GET_SIZE(refs);
+        if (!count) PyErr_SetString(PyExc_ValueError, "expected at least one plan");
+        steps->reserve(count);
+        for (Py_ssize_t i = 0; i < count; ++i) {
+            auto* obj = PyTuple_GET_ITEM(refs, i);
+            if (reinterpret_cast<PyObject*>(Py_TYPE(obj)) != types->plan) {
+                PyErr_SetString(PyExc_TypeError, "graph requires MatmulPlan instances");
+                break;
+            }
+            steps->push_back(reinterpret_cast<Plan*>(obj)->state);
+        }
+        if (!PyErr_Occurred()) result = Graph::make(types->graph, refs, std::move(steps));
+    } catch (const std::exception&) { PyErr_NoMemory(); }
+    Py_DECREF(refs);
+    return result;
+}
+
+Runtime& get_runtime(Module& module) {
+    // Keep discovery out of subsequent preparations. Only preparation uses
+    // the runtime, under the GIL. NumericPlan owns its execution resources.
+    if (!module.runtime) {
+        RuntimeOptions options;
+        options.numeric_only = true;
+        options.backend = Parallel::serial;
+        auto runtime = std::make_unique<Runtime>(std::move(options));
+        runtime->initialize();
+        module.runtime = runtime.release();
+    }
+    return *module.runtime;
+}
+
+PyObject* runtime_ready(PyObject* module, PyObject*) {
+    return PyBool_FromLong(static_cast<Module*>(PyModule_GetState(module))->runtime != nullptr);
+}
+
+NumericPlan prepare_product(Module& module, const Product& p, unsigned provider, std::uint64_t expected) {
+    auto op = numeric_options(AXON_NUMERIC_MATMUL, p.type == NPY_FLOAT32 ? 32 : 64, p.n);
+    op.m = p.m;
+    op.k = p.k;
+    op.provider = provider;
+    auto offset = [](const View& v) { return unsigned(reinterpret_cast<uintptr_t>(v.data) % 64); };
+    return get_runtime(module).prepare_numeric(op, {offset(p.a), offset(p.b), offset(p.out)}, expected);
+}
+
+PyObject* prepare_matmul(PyObject* module, PyObject* args, PyObject* kwargs) {
+    PyObject *a, *b, *output = Py_None;
+    const char* provider = nullptr;
+    const char* mode = "prepared";
+    const char* device = "cpu";
+    Py_ssize_t expected = 0;
+    static const char* names[] = {"a", "b", "out", "provider", "method", "device", "expected_calls", nullptr};
+    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "OO|O$sssn:prepare_matmul", const_cast<char**>(names),
+                                     &a, &b, &output, &provider, &mode, &device, &expected)) return nullptr;
+    const std::string_view target(device);
+    if ((target != "cpu" && target != "cuda" && target != "auto") ||
+        (expected < 1 && kwargs && PyDict_GetItemString(kwargs, "expected_calls")))
+        return PyErr_Format(PyExc_ValueError, "invalid device or expected_calls");
+    if (!provider) provider = target == "cpu" ? "axon" : "auto";
+    if (target != "cpu" && std::string_view(provider) != "auto")
+        return PyErr_Format(PyExc_ValueError, "device comparison or CUDA conflicts with a CPU provider");
+    const bool direct = std::string_view(mode) == "direct";
+    if (direct ? std::string_view(provider) != "axon" : std::string_view(mode) != "prepared")
+        return PyErr_Format(PyExc_ValueError, "expected 'prepared' or 'direct' with provider='axon'");
+    const auto it = std::find(providers.begin(), providers.end(), provider);
+    if (it == providers.end())
+        return PyErr_Format(PyExc_ValueError, "unknown provider '%s'", provider);
+    Product product;
+    auto* out = product.bind(a, b, output);
+    if (!out) return nullptr;
+    auto* refs = PyTuple_Pack(3, a, b, out);
+    Py_DECREF(out);
+    if (!refs) return nullptr;
+    auto* types = static_cast<Module*>(PyModule_GetState(module));
+    PyObject* result = nullptr;
+    try {
+        auto step = std::make_unique<Step>();
+        step->product = product;
+        if (target != "cpu") {
+            if (product.b.rank == 3) throw std::invalid_argument("device plans require a shared right operand");
+            step->device.emplace(DeviceStep::prepare(product, target == "auto", expected));
+        } else if (!direct) {
+            step->plan.emplace(prepare_product(*types, product, unsigned(it-providers.begin()), expected));
+        }
+        result = Plan::make(types->plan, refs, std::move(step));
+    } catch (const std::bad_alloc&) { PyErr_NoMemory(); }
+      catch (const std::exception& ex) { PyErr_SetString(PyExc_RuntimeError, ex.what()); }
+    Py_DECREF(refs);
+    return result;
+}
+
+PyGetSetDef properties[] = {
+    {"device", device_name, nullptr, "Selected execution device.", nullptr},
+    {"method", method, nullptr, "Bound direct call or reusable numeric plan.", nullptr},
+    {"kernel", kernel, nullptr, "Selected CPU kernel.", nullptr},
+    {"provider", provider_name, nullptr, "Selected numeric provider.", nullptr},
+    {"out", plan_output, nullptr, "The bound output array.", nullptr},
+    {}
+};
+PyMethodDef plan_methods[] = {
+    {"counters", plan_counters, METH_O, "Run N times and report user-space CPU events on the calling thread."},
+    {"diagnostics", diagnostics, METH_NOARGS, "Plan diagnostics as JSON."},
+    {"execute", execute_plan, METH_NOARGS, "Use the current contents of the bound arrays and return out."},
+    {}
+};
+PyMethodDef graph_methods[] = {
+    {"execute", execute_graph, METH_NOARGS, "Execute in declaration order and return the final output."},
+    {}
+};
+
+template<class HandleType>
+PyObject* new_type(const char* name, PyMethodDef* methods, PyGetSetDef* getters = nullptr) {
+    PyType_Slot slots[] = {
+        {Py_tp_dealloc, reinterpret_cast<void*>(HandleType::destroy)},
+        {Py_tp_traverse, reinterpret_cast<void*>(HandleType::visit)},
+        {Py_tp_clear, reinterpret_cast<void*>(HandleType::clear)},
+        {Py_tp_methods, methods},
+        {getters ? Py_tp_getset : 0, getters},
+        {}
+    };
+    PyType_Spec spec{name, sizeof(HandleType), 0, Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_GC |
+        Py_TPFLAGS_IMMUTABLETYPE | Py_TPFLAGS_DISALLOW_INSTANTIATION, slots};
+    return PyType_FromSpec(&spec);
+}
+
+PyMethodDef methods[] = {
+    {"matmul", reinterpret_cast<PyCFunction>(reinterpret_cast<void(*)()>(matmul)), METH_FASTCALL | METH_KEYWORDS,
+     "matmul(a, b, /, out=None)\nMultiply packed matrices or stacks without copying inputs."},
+    {"prepare_matmul", reinterpret_cast<PyCFunction>(reinterpret_cast<void(*)()>(prepare_matmul)), METH_VARARGS | METH_KEYWORDS,
+     "prepare_matmul(a, b, out=None, *, provider='axon', method='prepared', device='cpu', expected_calls=...)\nBind arrays and select a reusable plan."},
+    {"_runtime_ready", runtime_ready, METH_NOARGS, "Whether CPU discovery is already initialized."},
+    {"graph", make_graph, METH_O, "graph(plans)\nRun a sequence of bound plans in one native invocation."},
+    {}
+};
+
+int traverse(PyObject* module, visitproc visit, void* arg) {
+    auto* s = static_cast<Module*>(PyModule_GetState(module));
+    if (!s) return 0;
+    Py_VISIT(s->plan);
+    Py_VISIT(s->graph);
+    return 0;
+}
+int clear(PyObject* module) {
+    auto* s = static_cast<Module*>(PyModule_GetState(module));
+    if (!s) return 0;
+    Py_CLEAR(s->plan);
+    Py_CLEAR(s->graph);
+    delete std::exchange(s->runtime, nullptr);
+    return 0;
+}
+void free_module(void* module) {
+    clear(static_cast<PyObject*>(module));
+}
+PyModuleDef definition = {
+    PyModuleDef_HEAD_INIT, "axon", "AXON native NumPy operations.",
+    sizeof(Module), methods, nullptr, traverse, clear, free_module
+};
+} // namespace
+
+axon::Runtime& axon_python_runtime(PyObject* module) {
+    return get_runtime(*static_cast<Module*>(PyModule_GetState(module)));
+}
+
+static int register_policy(PyObject* module) {
+    auto* policy = PyImport_ImportModule("_axon_policy");
+    if (!policy) return -1;
+    auto* runtime = PyObject_GetAttrString(policy, "Runtime");
+    Py_DECREF(policy);
+    if (!runtime) return -1;
+    const int result = PyModule_AddObjectRef(module, "Runtime", runtime);
+    Py_DECREF(runtime);
+    if (result < 0) return -1;
+    try {
+        const auto key = axon::device::hardware_key(axon::hardware::detect());
+        if (PyModule_AddStringConstant(module, "hardware_key", key.c_str()) < 0) return -1;
+        return PyModule_AddStringConstant(module, "runtime_build_id", axon::device::runtime_build_id().data());
+    } catch (const std::exception& e) {
+        PyErr_SetString(PyExc_ImportError, e.what());
+        return -1;
+    }
+}
+
+PyMODINIT_FUNC PyInit_axon() {
+    import_array();
+    if (std::string_view(axon_math_build_id()) != AXON_MATH_BUILD_ID)
+        return PyErr_Format(PyExc_ImportError, "libaxon_math.so does not match this AXON Python build");
+    auto* module = PyModule_Create(&definition);
+    if (!module) return nullptr;
+    auto* state = static_cast<Module*>(PyModule_GetState(module));
+    state->plan = new_type<Plan>("axon.MatmulPlan", plan_methods, properties);
+    if (state->plan) state->graph = new_type<Graph>("axon.Graph", graph_methods);
+    if (!state->graph || PyModule_AddObjectRef(module, "MatmulPlan", state->plan) < 0 ||
+        PyModule_AddObjectRef(module, "Graph", state->graph) < 0 ||
+        PyModule_AddStringConstant(module, "math_build_id", axon_math_build_id()) < 0 ||
+        axon_python_register_pool(module) < 0 || axon_python_register_fft(module) < 0 ||
+        register_policy(module) < 0) {
+        Py_DECREF(module);
+        return nullptr;
+    }
+    return module;
+}

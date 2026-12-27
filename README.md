@@ -17,13 +17,16 @@
 
 <p align="center">
   <strong>AXON</strong>은 Linux 보드와 서버를 위한 C++23 프레임워크입니다. 메모리 풀과 실행 계획을 미리 준비하고 CPU·GPU 연산, 통신, DB 쓰기를 별도 작업자에 맡길 수 있습니다.
+  Python에서는 NumPy 배열을 AXON에 넘겨 여러 행의 계산을 한 번의 호출로 처리할 수 있습니다.
 </p>
 
 <p align="center">
   <a href="#빠른-시작">빠른 시작</a> ·
+  <a href="#python과-numpy-연동">Python</a> ·
   <a href="#라이브러리-구조">라이브러리 구조</a> ·
   <a href="#데이터베이스">데이터베이스</a> ·
   <a href="#빌드">빌드</a> ·
+  <a href="#테스트한-하드웨어">테스트한 하드웨어</a> ·
   <a href="#프로파일">프로파일</a> ·
   <a href="#장비별-rt-프로파일-만들기">RT 프로파일 만들기</a>
 </p>
@@ -41,7 +44,7 @@ Linux에서 CMake 3.20 이상과 C++23을 지원하는 컴파일러 및 표준 �
 
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
-  -DAXON_WITH_BULK=OFF -DBUILD_TESTING=OFF
+  -DAXON_WITH_BULK=OFF -DBUILD_TESTING=OFF -DCMAKE_INSTALL_LIBDIR=lib
 cmake --build build --parallel 2
 cmake --install build --prefix "$PWD/build/sdk"
 ./build/sdk/bin/axon_profile --inspect
@@ -87,6 +90,48 @@ cmake --build build/demo --parallel 2
 ```
 
 입력 행렬의 크기와 메모리 배치가 같으면 `plan`을 재사용할 수 있습니다. `numeric_only`를 켜면 정수 연산 보정과 oneTBB 초기화를 건너뜁니다. 병렬 배치가 필요하면 이 옵션을 빼세요.
+
+## Python과 NumPy 연동
+
+Python에서 작업 순서를 정하고 AXON의 CPython 확장 모듈로 NumPy 배열을 처리합니다. 예를 들어 센서 256개가 각각 보낸 값 3개에 같은 가중치를 적용할 때, 배열 전체를 한 번에 넘기면 Python에서 행별로 반복할 필요가 없습니다. AXON은 입력을 직접 읽고 지정한 출력 배열에 결과를 씁니다.
+
+CPython 3.10 이상과 해당 버전의 개발 헤더, NumPy가 설치된 환경에서 빌드하세요.
+
+```bash
+cmake -S . -B build-python -DCMAKE_BUILD_TYPE=Release \
+  -DAXON_WITH_BULK=OFF -DAXON_WITH_PYTHON=ON -DBUILD_TESTING=OFF \
+  -DPython3_EXECUTABLE="$(command -v python3)"
+cmake --build build-python --target axon_python --parallel 2
+export PYTHONPATH="$PWD/build-python${PYTHONPATH:+:$PYTHONPATH}"
+```
+
+```python
+import axon
+import numpy as np
+
+a = np.arange(1, 769, dtype=np.float32).reshape(256, 3)
+x = np.empty(3, dtype=np.float32)
+pool = axon.BufferPool(block_bytes=1024, slots=1)
+out = pool.empty(256)
+plan = axon.prepare_matmul(a, x, out=out)
+
+for weights in ((1, 2, 3), (3, 2, 1)):
+    x[:] = weights
+    plan.execute()
+    print(out[:2].tolist())  # [14.0, 32.0], [10.0, 28.0]
+```
+
+한 번 계산할 때는 `axon.matmul(a, x, out=out)`을 사용합니다. 반복할 때는 `prepare_matmul`이 연산 커널을 선택하고 배열을 보관합니다. 같은 배열의 값을 갱신하고 `execute()`를 호출하면 됩니다. 실제 경로는 `plan.provider`와 `plan.kernel`로 확인합니다.
+
+행렬 여러 개는 3차원 입력으로 묶을 수 있습니다. `axon.graph([p1, p2])`는 준비한 연산을 순서대로 실행하며, 앞 연산의 출력을 다음 연산의 입력으로 사용할 수 있습니다. 한 번의 실행 동안 GIL을 해제합니다.
+
+이 API는 C 순서로 연속된 `float32` 또는 `float64` CPU 배열을 받습니다. 입력과 출력은 겹치지 않아야 합니다. 실행 중에는 입력을 변경하거나 출력을 읽고 쓰지 마세요. 풀 블록은 실행 계획과 모든 뷰가 참조를 놓으면 반환됩니다.
+
+`axon.Runtime(profile="auto", pool=pool)`의 `prepare_matmul(..., expected_calls=10000)`은 예상 호출 횟수와 일치하는 프로파일을 사용해 실행 경로를 선택합니다. `plan.method`와 `plan.device`에서 결과를 확인합니다. `axon.prepare_fft(x, op="rfft")`는 1차원 실수 입력의 FFT 계획을 만듭니다.
+
+[Python 프로파일 생성·검증](docs/python.ko.md#python-프로파일) 도구는 기록을 `benchmarks/python/<target>/<UTC>.json`에 저장합니다. 검토한 설정 파일은 `AXON_PYTHON_PROFILE`로 지정합니다. `python3 tools/profile_catalog.py`로 장치·RT·Python 기록을 함께 조회합니다.
+
+[사용법과 버퍼 수명](docs/python.ko.md) · [NumPy·ctypes 성능 비교 도구](tools/benchmark_python.py)
 
 ## 라이브러리 구조
 
@@ -147,6 +192,7 @@ add_subdirectory(axon)
 |---|---|---|
 | `AXON_CPU_TARGET` | `PORTABLE` | 여러 장비에 배포할 기본 명령어 집합. 대상 장비에서 직접 빌드할 때만 `NATIVE` 선택 가능 |
 | `AXON_WITH_RUNTIME_C` | `ON` | C 런타임과 배열 브리지. `axon::runtime_c`를 별도로 링크 |
+| `AXON_WITH_PYTHON` | `OFF` | CPython 확장 모듈과 NumPy 버퍼 연동 |
 | `AXON_WITH_TBB`, `AXON_WITH_OPENBLAS`, `AXON_WITH_ONEMKL` | `AUTO` | 사용 가능한 배치 병렬화·수치 연산 모듈 탐색 |
 | `AXON_WITH_CUDA` | `OFF` | [CUDA 드라이버, cuBLAS, cuFFT](docs/cuda-engine.ko.md) |
 | `AXON_WITH_LOCAL`, `AXON_WITH_SHM_SLOTS` | `OFF` | 로컬 작업자와 공유 슬롯을 개별 활성화. 공유 슬롯은 `axon::shm_slots`를 별도로 링크 |
@@ -160,6 +206,17 @@ add_subdirectory(axon)
 OpenBLAS 모듈에는 전용 PIC 정적 라이브러리 `libaxon_ob_openblas.a`가 필요합니다. oneMKL은 Linux x86-64에서 지원합니다. [수치 연산 모듈 설정](cmake/NumericProviders.cmake)에서 탐색 조건을 확인할 수 있습니다.
 
 C에서는 `AXON_RUNTIME_OPTIONS_INIT`으로 옵션을 초기화하고 `axon_runtime_create`와 `axon_runtime_destroy`를 사용합니다. 기존 버전별 [ABI 심볼](include/axon/abi/runtime.h)도 유지합니다.
+
+## 테스트한 하드웨어
+
+| 하드웨어 | 실행 환경 | 확인한 기능 |
+|---|---|---|
+| [Raspberry Pi Zero W Rev 1.1](benchmarks/devices/raspberry-pi-zero-w/20261227.json) | 실물 보드 · ARMv6 · Raspbian 13 | 이전 빌드의 메모리 풀, 로컬 작업자, 행렬곱 |
+| [Intel Xeon E5-2696 v4](benchmarks/runtime.ko.md) | KVM 게스트 · x86-64 Linux | 프레임 풀, 스레드 간 통신, 보정 캐시 재사용 |
+| [Intel Xeon E5-2696 v4](benchmarks/rt-scaling/INDEX.md) | KVM 게스트 · Debian 13 PREEMPT_RT | 작업자 1~4개로 1ms 주기 행렬·벡터 곱과 행렬곱 실행 |
+| [NVIDIA Tesla V100-SXM2-16GB](docs/cuda-engine.ko.md#v100-소형-시험-결과) | GPU · Linux · CUDA 12.6 | CPU와 GPU 간 전송, GEMV, GEMM, CUDA Green Contexts |
+
+[QEMU 기능 시험](benchmarks/runtime.ko.md)에서는 Arm Cortex-A7·Cortex-A53과 x86 `Nehalem`·`max` 모델로 명령어 감지와 실행 경로 선택을 확인했습니다. 실물 장치의 성능은 별도로 측정해야 합니다.
 
 ## 프로파일
 

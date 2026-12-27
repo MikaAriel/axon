@@ -132,6 +132,11 @@ constexpr size_t packet_bytes = 16;
 #define AXON_MM_TARGET
 #endif
 namespace neon {
+#ifdef __aarch64__
+constexpr bool fused = true;
+#else
+constexpr bool fused = false;
+#endif
 #include "matmul_simd.inc"
 }
 #undef AXON_MM_TARGET
@@ -164,13 +169,48 @@ void trials(const axon_numeric_options& o, axon::detail::KernelTrials& result) n
         add("scalar_2x4_kn64", multiply_unchecked<T, scalar_tiles<T, 4, 64>>);
 }
 
+#if defined(AXON_MM_AVX2) || defined(AXON_MM_NEON)
+// Call only after the requested ISA and CPU capabilities have been checked.
+template<size_t width>
+NumericKernel short_kernel() noexcept {
+#ifdef AXON_MM_AVX2
+    if (__builtin_cpu_supports("fma"))
+        return {"gemv_short_avx2_fma", "none", true,
+                multiply_unchecked<float, avx2_fma::short_gemv<width>>};
+    return {"gemv_short_avx2", "none", false,
+            multiply_unchecked<float, avx2::short_gemv<width>>};
+#else
+    return {"gemv_short_neon", "none", neon::fused,
+            multiply_unchecked<float, neon::short_gemv<width>>};
+#endif
+}
+
+NumericKernel short_product(uint64_t m, uint64_t k, uint64_t as) noexcept {
+    if (m < 8 || as != k) return {};
+    switch (k) {
+    case 2: return short_kernel<2>();
+    case 3: return short_kernel<3>();
+    case 4: return short_kernel<4>();
+#ifdef AXON_MM_AVX2
+    case 8: return short_kernel<8>();
+#endif
+    default: return {};
+    }
+}
+#endif
+
 template<class T>
-NumericKernel select(uint64_t m, uint64_t n, uint64_t k, uint64_t bs, uint32_t kernel) noexcept {
+NumericKernel select(uint64_t m, uint64_t n, uint64_t k, uint64_t as, uint64_t bs, uint32_t kernel) noexcept {
     const NumericKernel base{"baseline", "none", false, multiply_unchecked<T, baseline<T>>};
     if (kernel == AXON_MATH_KERNEL_BASELINE) return base;
 #ifdef AXON_MM_AVX2
     if ((kernel == AXON_MATH_KERNEL_AUTO || kernel == AXON_MATH_KERNEL_AVX2) &&
         axon::math::supported(Kernel::avx2)) {
+        if constexpr (std::is_same_v<T, float>) {
+            if (n == 1 && bs == 1 && k <= 8) {
+                if (const auto fixed = short_product(m, k, as); fixed.run) return fixed;
+            }
+        }
         const bool gemv = n == 1 && bs == 1 && k >= 2 * packet_bytes / sizeof(T);
         if (!gemv && (m < 4 || n < packet_bytes / sizeof(T))) return base;
         if (__builtin_cpu_supports("fma"))
@@ -180,24 +220,25 @@ NumericKernel select(uint64_t m, uint64_t n, uint64_t k, uint64_t bs, uint32_t k
             multiply_unchecked<T, avx2::gemv<T>> : multiply_unchecked<T, avx2::blocked<T>>};
     }
 #elif defined(AXON_MM_NEON)
-    (void)m;
 #if defined(__arm__)
-    constexpr bool fused = false;
     if constexpr (std::is_same_v<T, float>)
-#else
-    constexpr bool fused = true;
 #endif
     {
         if ((kernel == AXON_MATH_KERNEL_AUTO || kernel == AXON_MATH_KERNEL_NEON) &&
             axon::math::supported(Kernel::neon)) {
+            if constexpr (std::is_same_v<T, float>) {
+                if (n == 1 && bs == 1 && k <= 4) {
+                    if (const auto fixed = short_product(m, k, as); fixed.run) return fixed;
+                }
+            }
             if (n == 1 && bs == 1 && k >= 2 * packet_bytes / sizeof(T))
-                return {"gemv_neon", "none", fused, multiply_unchecked<T, neon::gemv<T>>};
+                return {"gemv_neon", "none", neon::fused, multiply_unchecked<T, neon::gemv<T>>};
             if (n < packet_bytes / sizeof(T)) return base;
-            return {"neon", "none", fused, multiply_unchecked<T, neon::blocked<T>>};
+            return {"neon", "none", neon::fused, multiply_unchecked<T, neon::blocked<T>>};
         }
     }
 #else
-    (void)m; (void)n; (void)k; (void)bs;
+    (void)m; (void)n; (void)k; (void)as; (void)bs;
 #endif
     return kernel == AXON_MATH_KERNEL_AUTO ? base : NumericKernel{};
 }
@@ -205,13 +246,13 @@ NumericKernel select(uint64_t m, uint64_t n, uint64_t k, uint64_t bs, uint32_t k
 template<class T>
 NumericKernel bind(const axon_numeric_options& o) noexcept {
     if (axon::detail::validation::product_shape<T>(o.m, o.n, o.k, o.lda, o.ldb)) return {};
-    return select<T>(o.m, o.n, o.k, o.ldb, o.kernel);
+    return select<T>(o.m, o.n, o.k, o.lda, o.ldb, o.kernel);
 }
 
 template<class T>
 const char* path(uint64_t m, uint64_t n, uint64_t k, uint64_t as, uint64_t bs, uint32_t kernel) noexcept {
     if (axon::detail::validation::product_shape<T>(m, n, k, as, bs)) return "invalid";
-    return select<T>(m, n, k, bs, kernel).name;
+    return select<T>(m, n, k, as, bs, kernel).name;
 }
 
 template<class T>
@@ -219,7 +260,7 @@ int run(uint64_t m, uint64_t n, uint64_t k, const T* a, uint64_t ac, uint64_t as
         const T* b, uint64_t bc, uint64_t bs, T* out, uint64_t oc, uint32_t kernel) noexcept {
     if (const int status = axon::detail::validation::product(m, n, k, a, ac, as, b, bc, bs, out, oc))
         return status;
-    const auto impl = select<T>(m, n, k, bs, kernel);
+    const auto impl = select<T>(m, n, k, as, bs, kernel);
     if (!impl.run) return AXON_INTERNAL;
     axon_numeric_options o{};
     o.m = m; o.n = n; o.k = k; o.lda = as; o.ldb = bs;

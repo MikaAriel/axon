@@ -9,9 +9,50 @@ from pathlib import Path
 import platform
 import subprocess
 import sys
+import sysconfig
 import time
 
 SOURCE = Path(__file__).resolve().parents[1]
+
+
+def python_extension(build):
+    name = "axon" + sysconfig.get_config_var("EXT_SUFFIX")
+    for folder in (build, build / "lib", build / "lib64"):
+        path = folder / name
+        if path.is_file():
+            return path
+    return None
+
+
+def python_instruments(quick=False, cuda=False):
+    flags = ["--json"] + (["--quick"] if quick else [])
+    for precision in ("32", "64"):
+        yield "python", f"python-f{precision}.json", "benchmark_python.py", "--precision", precision, *flags
+    for name in ("workloads", "fft"):
+        yield "python", f"python-{name}.json", f"benchmark_python_{name}.py", *flags
+    if cuda:
+        yield "python", "python-device.json", "benchmark_python_device.py", *flags
+
+
+def validate_python_file(name, doc):
+    if name in ("python-f32.json", "python-f64.json"):
+        from benchmark_python import validate_python
+        count = validate_python(doc)
+        if f"python-f{doc['precision']}.json" != name:
+            raise ValueError("Python result precision mismatch")
+        return count
+    if name == "python-workloads.json":
+        from benchmark_python_workloads import validate_workloads
+        return validate_workloads(doc)
+    if name == "python-fft.json":
+        from benchmark_python_fft import validate_fft
+        validate_fft(doc)
+    elif name == "python-device.json":
+        from benchmark_python_device import validate_device
+        validate_device(doc)
+    else:
+        raise ValueError("unknown Python suite result")
+    return len(doc["results"])
 
 
 def instruments(build, providers, rpc_sweep=False):
@@ -85,6 +126,8 @@ def validate(path):
     data = path.read_text()
     if not data.strip():
         raise ValueError(f"no output in {path.name}")
+    if path.suffix == ".json":
+        return validate_python_file(path.name, json.loads(data))
     if path.suffix == ".jsonl":
         rows = [json.loads(line) for line in data.splitlines()]
         if not all(isinstance(r, dict) for r in rows):
@@ -136,10 +179,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("build", type=Path)
     parser.add_argument("output", type=Path, help="new directory for raw output and manifest")
-    parser.add_argument("--suite", choices=["profile", "memory", "task", "local", "math", "array", "bulk", "channels"],
+    parser.add_argument("--suite", choices=["profile", "memory", "task", "local", "math", "array", "bulk",
+                                            "channels", "python"],
                         action="append", help="repeat to select suites, channels (1/2/4/8) is opt-in")
+    parser.add_argument("--quick", action="store_true", help="use short Python smoke protocols")
+    parser.add_argument("--cuda", action="store_true", help="include the Python device suite with --suite python")
     args = parser.parse_args()
     build = args.build.resolve(strict=True)
+    extension = python_extension(build)
+    want_python = "python" in (args.suite or ())
+    if args.cuda and not want_python:
+        parser.error("--cuda requires --suite python")
+    if want_python and not extension:
+        parser.error("missing Python extension for this interpreter; build with AXON_WITH_PYTHON=ON")
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
     records = []
@@ -151,10 +203,13 @@ def main():
         manifest.write_text(json.dumps(report, indent=2) + "\n")
 
     save()
-    for suite, name, exe, *params in instruments(build, {"axon"}, "channels" in (args.suite or ())):
+    jobs = list(instruments(build, {"axon"}, "channels" in (args.suite or ())))
+    if want_python or (not args.suite and extension):
+        jobs.extend(python_instruments(args.quick, args.cuda))
+    for suite, name, exe, *params in jobs:
         if args.suite and suite not in args.suite:
             continue
-        binary = build / exe
+        binary = extension if suite == "python" else build / exe
         entry = dict(suite=suite, name=name, executable=exe, args=params, status="pending")
         records.append(entry)
         if not binary.is_file():
@@ -165,6 +220,13 @@ def main():
             save()
             raise SystemExit(f"missing {exe}, build axon_benchmarks with the requested components")
         cmd = [str(binary), *params]
+        env = None
+        if suite == "python":
+            tool = SOURCE / "tools" / exe
+            entry["tool_sha256"] = hashlib.sha256(tool.read_bytes()).hexdigest()
+            entry["extension"] = binary.name
+            cmd = [sys.executable, "-B", str(tool), *params]
+            env = dict(os.environ, PYTHONPATH=str(binary.parent))
         if exe in ("integration", "axon_bulk_network_bench"):
             cmd = ["bash", str(SOURCE / "tests/run.sh"), str(binary), str(SOURCE / "bulk.example.yaml"), *params]
         print(suite, name, flush=True)
@@ -174,11 +236,11 @@ def main():
             with (out / name).open("w") as log, (out / (name + ".err")).open("w") as err:
                 if exe == "axon_numeric_provider_bench":
                     subprocess.run([str(binary), "--header"], check=True, stdout=log, stderr=err, timeout=10)
-                subprocess.run(cmd, check=True, stdout=log, stderr=err, timeout=180)
+                subprocess.run(cmd, check=True, stdout=log, stderr=err, timeout=180, env=env)
             entry["rows"] = validate(out / name)
             entry["sha256"] = hashlib.sha256((out / name).read_bytes()).hexdigest()
             entry["status"] = "measured"
-        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        except (OSError, ValueError, ImportError, KeyError, TypeError, subprocess.SubprocessError) as exc:
             entry["status"] = "failed"
             print(f"{name} failed, see {name}.err ({exc})", file=sys.stderr)
         finally:

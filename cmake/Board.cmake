@@ -28,6 +28,11 @@ install(TARGETS ${board_targets} EXPORT axonTargets
     LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
     INCLUDES DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
 install(TARGETS ${board_tools} RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+if(TARGET axon_python)
+    # Keep the extension and its matching math DSO together in relocatable SDKs.
+    install(TARGETS axon_python LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}")
+    install(FILES ${axon_python_helpers} DESTINATION "${CMAKE_INSTALL_LIBDIR}")
+endif()
 install(DIRECTORY include/axon DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}" PATTERN "features.hpp" EXCLUDE)
 # The installed board SDK also works with a plain -I include path.
 set(AXON_HAS_LOCAL ${AXON_WITH_LOCAL})
@@ -47,7 +52,20 @@ install(FILES "${CMAKE_CURRENT_BINARY_DIR}/axonConfig.cmake"
               "${CMAKE_CURRENT_BINARY_DIR}/axonConfigVersion.cmake" DESTINATION "${sdk}")
 
 if(BUILD_TESTING)
+    set(python_test_args "")
+    if(TARGET axon_python)
+        list(APPEND python_test_args "-Dpython=${Python3_EXECUTABLE}"
+            "-Dextension=${CMAKE_INSTALL_LIBDIR}/$<TARGET_FILE_NAME:axon_python>")
+        if(AXON_WITH_CUDA)
+            # The relocatable SDK does not bundle NVIDIA libraries. Expose only
+            # the selected vendor directories to the installed Python smoke test.
+            get_filename_component(cublas_dir "${_axon_cuda_blas_lib}" DIRECTORY)
+            get_filename_component(cufft_dir "${_axon_cuda_fft_lib}" DIRECTORY)
+            list(APPEND python_test_args "-Dcuda_dirs=${cublas_dir}:${cufft_dir}")
+        endif()
+    endif()
     add_test(NAME sdk_installed COMMAND "${CMAKE_COMMAND}"
+        ${python_test_args}
         "-Dbuild=${CMAKE_CURRENT_BINARY_DIR}" "-Dsdk=${sdk}" "-Dconfig=$<CONFIG>"
         "-Dlocal=$<BOOL:${AXON_WITH_LOCAL}>" "-Dgenerator=${CMAKE_GENERATOR}"
         "-Dcompiler=${CMAKE_CXX_COMPILER}" "-Dtoolchain=${CMAKE_TOOLCHAIN_FILE}"

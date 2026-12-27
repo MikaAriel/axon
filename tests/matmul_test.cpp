@@ -28,12 +28,17 @@ constexpr std::array<uint32_t, 7> kernels{
 };
 
 template<class T>
-std::string_view expected_path(uint32_t kernel, size_t m, size_t n, size_t k, size_t bs) {
+std::string_view expected_path(uint32_t kernel, size_t m, size_t n, size_t k, size_t as, size_t bs) {
     if (kernel == AXON_MATH_KERNEL_BASELINE) return "baseline";
     const auto supported = axon_math_kernels_v1(1);
     const bool avx = supported & AXON_MATH_KERNEL_AVX2;
     const bool neon = (supported & AXON_MATH_KERNEL_NEON) && (sizeof(T) == 4 || sizeof(void*) == 8);
+    const bool packed = sizeof(T) == 4 && n == 1 && as == k && bs == 1 && m >= 8;
     if ((!kernel || kernel == AXON_MATH_KERNEL_AVX2) && avx) {
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+        if (packed && (k == 2 || k == 3 || k == 4 || k == 8))
+            return __builtin_cpu_supports("fma") ? "gemv_short_avx2_fma" : "gemv_short_avx2";
+#endif
         const bool gemv = n == 1 && bs == 1 && k >= 64 / sizeof(T);
         if (!gemv && (m < 4 || n < 32 / sizeof(T))) return "baseline";
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
@@ -42,6 +47,7 @@ std::string_view expected_path(uint32_t kernel, size_t m, size_t n, size_t k, si
         return gemv ? "gemv_avx2" : "avx2";
     }
     if ((!kernel || kernel == AXON_MATH_KERNEL_NEON) && neon) {
+        if (packed && (k == 2 || k == 3 || k == 4)) return "gemv_short_neon";
         if (n == 1 && bs == 1 && k >= 32 / sizeof(T)) return "gemv_neon";
         return n < 16 / sizeof(T) ? "baseline" : "neon";
     }
@@ -49,9 +55,9 @@ std::string_view expected_path(uint32_t kernel, size_t m, size_t n, size_t k, si
 }
 
 template<class T>
-void compare(auto multiply, auto path, size_t m, size_t n, size_t k, size_t padding) {
+void compare(auto multiply, auto path, size_t m, size_t n, size_t k, size_t padding, bool pad_b = true) {
     constexpr T guard = -1000;
-    const size_t as = k + padding, bs = n + 2 * padding;
+    const size_t as = k + padding, bs = n + (pad_b ? 2 * padding : 0);
     const size_t ac = (m - 1) * as + k, bc = (k - 1) * bs + n;
     // Offsets defeat SIMD alignment. No space follows the last input element.
     std::vector<T> a(ac + 1, guard), b(bc + 1, guard);
@@ -73,8 +79,8 @@ void compare(auto multiply, auto path, size_t m, size_t n, size_t k, size_t padd
         }
     }
     for (const auto kernel : kernels) {
-        const auto selected = expected_path<T>(kernel, m, n, k, bs);
-        check(expected_path<T>(kernel, m, n, k, n) == path(m, n, k, kernel), "wrong packed path");
+        const auto selected = expected_path<T>(kernel, m, n, k, as, bs);
+        check(expected_path<T>(kernel, m, n, k, k, n) == path(m, n, k, kernel), "wrong packed path");
         auto query = sizeof(T) == 4 ? axon_math_matmul_path_f32_v2 : axon_math_matmul_path_f64_v2;
         check(selected == query(m, n, k, as, bs, kernel), "wrong strided path");
         axon_numeric_options_v1 shape{};
@@ -103,6 +109,16 @@ void compare(auto multiply, auto path, size_t m, size_t n, size_t k, size_t padd
             }
         }
         check(a == original_a && b == original_b, "changed input");
+        if (selected.starts_with("gemv_short_")) {
+#ifdef __aarch64__
+            check(descriptor.fused, "AArch64 short GEMV missing FMA diagnostic");
+#else
+            check(descriptor.fused == selected.ends_with("_fma"), "short GEMV FMA diagnostic");
+#endif
+            std::vector<T> prepared(m * n);
+            descriptor.run(shape, nullptr, a.data() + 1, b.data() + 1, prepared.data());
+            check(std::equal(prepared.begin(), prepared.end(), result.begin() + 1), "prepared short GEMV");
+        }
         if (kernel == AXON_MATH_KERNEL_BASELINE) {
             check(!axon::detail::scalar_trials(shape).count, "forced baseline has challengers");
             shape.kernel = AXON_MATH_KERNEL_AUTO;
@@ -188,6 +204,26 @@ void exercise(auto multiply, auto path) {
     }
     for (size_t k : {63, 64, 65, 129}) compare<T>(multiply, path, 9, 79, k, 1);
     compare<T>(multiply, path, 5, 17, 65, 512);
+    for (size_t k : {1, 2, 3, 4, 5, 7, 8, 9}) {
+        for (size_t m : {7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 256, 257})
+            compare<T>(multiply, path, m, 1, k, 0);
+        compare<T>(multiply, path, 17, 1, k, 3, false);
+        compare<T>(multiply, path, 17, 1, k, 3);
+    }
+    for (size_t k : {2, 3, 4, 8}) {
+        // The vector can point into the matrix, including its last row.
+        std::vector<T> a(17 * k), output(17);
+        for (size_t i = 0; i < a.size(); ++i) a[i] = T(i % 13);
+        const auto before = a;
+        check(multiply(17, 1, k, a.data(), a.size(), k, a.data() + 16 * k, k, 1,
+                       output.data(), output.size(), 0) == AXON_OK, "short GEMV shared input");
+        for (size_t i = 0; i < 17; ++i) {
+            T sum{};
+            for (size_t j = 0; j < k; ++j) sum += before[i * k + j] * before[16 * k + j];
+            check(output[i] == sum, "short GEMV shared result");
+        }
+        check(a == before, "short GEMV changed shared input");
+    }
     for (size_t k : {4, 8, 15, 16, 17, 31, 32, 33, 63, 64, 65, 253, 255, 256, 257, 512, 1024, 1033}) {
         compare<T>(multiply, path, 1, 1, k, 0);
         compare<T>(multiply, path, 5, 1, k, 0);

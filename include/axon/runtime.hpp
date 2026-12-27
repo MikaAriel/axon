@@ -188,6 +188,9 @@ public:
     [[nodiscard]] const RuntimePlan& plan() const;
     [[nodiscard]] NumericPlan prepare_numeric(NumericOptions) const;
     [[nodiscard]] NumericPlan prepare_numeric(NumericOptions, NumericAlignment) const;
+    // Override only the preparation cost horizon, without changing other plans.
+    [[nodiscard]] NumericPlan prepare_numeric(NumericOptions, NumericAlignment,
+                                               std::uint64_t expected_calls) const;
     // Inspect the array layout and alignment without retaining pointers or
     // reading user data. All calibration uses independent synthetic buffers.
     template<math::Real T>

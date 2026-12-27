@@ -17,13 +17,16 @@
 
 <p align="center">
   <strong>AXON</strong> is a C++23 framework for Linux boards and servers. Prepare memory pools and execution plans ahead of time, then delegate CPU and GPU computation, communication and database writes to dedicated workers.
+  Python applications can pass NumPy arrays to AXON and process many rows in a single call.
 </p>
 
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
+  <a href="#python-and-numpy">Python</a> ·
   <a href="#modules">Modules</a> ·
   <a href="#databases">Databases</a> ·
   <a href="#build">Build</a> ·
+  <a href="#tested-hardware">Tested hardware</a> ·
   <a href="#profiles">Profiles</a> ·
   <a href="#create-an-rt-profile-for-a-device">Device RT profiles</a>
 </p>
@@ -41,7 +44,7 @@ Use Linux, CMake 3.20 or later, and a C++23 compiler and standard library. From 
 
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
-  -DAXON_WITH_BULK=OFF -DBUILD_TESTING=OFF
+  -DAXON_WITH_BULK=OFF -DBUILD_TESTING=OFF -DCMAKE_INSTALL_LIBDIR=lib
 cmake --build build --parallel 2
 cmake --install build --prefix "$PWD/build/sdk"
 ./build/sdk/bin/axon_profile --inspect
@@ -87,6 +90,48 @@ cmake --build build/demo --parallel 2
 ```
 
 Reuse `plan` for the same matrix dimensions and layout. `numeric_only` skips integer calibration and oneTBB initialization. Omit it for parallel batches.
+
+## Python and NumPy
+
+Python controls the workflow and AXON's CPython extension operates on NumPy arrays. For example, to apply the same weights to three readings from each of 256 sensors, pass the whole matrix in one call. AXON reads the inputs directly and writes into the output array you provide.
+
+Build with CPython 3.10 or later, matching development headers and NumPy installed in the selected environment.
+
+```bash
+cmake -S . -B build-python -DCMAKE_BUILD_TYPE=Release \
+  -DAXON_WITH_BULK=OFF -DAXON_WITH_PYTHON=ON -DBUILD_TESTING=OFF \
+  -DPython3_EXECUTABLE="$(command -v python3)"
+cmake --build build-python --target axon_python --parallel 2
+export PYTHONPATH="$PWD/build-python${PYTHONPATH:+:$PYTHONPATH}"
+```
+
+```python
+import axon
+import numpy as np
+
+a = np.arange(1, 769, dtype=np.float32).reshape(256, 3)
+x = np.empty(3, dtype=np.float32)
+pool = axon.BufferPool(block_bytes=1024, slots=1)
+out = pool.empty(256)
+plan = axon.prepare_matmul(a, x, out=out)
+
+for weights in ((1, 2, 3), (3, 2, 1)):
+    x[:] = weights
+    plan.execute()
+    print(out[:2].tolist())  # [14.0, 32.0], [10.0, 28.0]
+```
+
+Use `axon.matmul(a, x, out=out)` for a single product. For repeated work, `prepare_matmul` selects a kernel and retains the arrays. Update their contents in place and call `execute()`. Inspect `plan.provider` and `plan.kernel` to see the selection.
+
+Pass a 3D array to process a stack of matrices. `axon.graph([p1, p2])` runs prepared operations in order, so the output of one can feed the next. The extension releases the GIL once for the entire execution.
+
+Use C-contiguous `float32` or `float64` CPU arrays with an output that does not overlap the inputs. While a call is running, keep the inputs unchanged and avoid accessing the output. Pool blocks return when the plan and all array views release their references.
+
+`axon.Runtime(profile="auto", pool=pool)` selects a path using the expected call count and a matching profile when you call `prepare_matmul(..., expected_calls=10000)`. Inspect `plan.method` and `plan.device` for the result. Use `axon.prepare_fft(x, op="rfft")` for a one-dimensional real FFT.
+
+[Python profile tools](tools/python_profile.py) store measurements in `benchmarks/python/<target>/<UTC>.json`. Set `AXON_PYTHON_PROFILE` to a reviewed policy file. Run `python3 tools/profile_catalog.py` to list device, RT and Python records together.
+
+[Usage and buffer lifetime (Korean)](docs/python.ko.md) · [Compare against NumPy and ctypes](tools/benchmark_python.py)
 
 ## Modules
 
@@ -149,6 +194,7 @@ add_subdirectory(axon)
 |---|---|---|
 | `AXON_CPU_TARGET` | `PORTABLE` | Portable instruction baseline. Use `NATIVE` only when building on the target device |
 | `AXON_WITH_RUNTIME_C` | `ON` | C runtime and array bridge. Link `axon::runtime_c` separately |
+| `AXON_WITH_PYTHON` | `OFF` | CPython extension for NumPy buffers |
 | `AXON_WITH_TBB`, `AXON_WITH_OPENBLAS`, `AXON_WITH_ONEMKL` | `AUTO` | Detect available modules for parallel batch processing and numerical operations |
 | `AXON_WITH_CUDA` | `OFF` | Enable the [CUDA driver, cuBLAS and cuFFT](docs/cuda-engine.ko.md) |
 | `AXON_WITH_LOCAL`, `AXON_WITH_SHM_SLOTS` | `OFF` | Enable local workers and shared slots independently. Link `axon::shm_slots` separately for shared slots |
@@ -162,6 +208,17 @@ add_subdirectory(axon)
 The OpenBLAS module requires the dedicated PIC archive `libaxon_ob_openblas.a`. oneMKL is supported on Linux x86-64. See [provider detection](cmake/NumericProviders.cmake) for the build requirements.
 
 In C, initialize options with `AXON_RUNTIME_OPTIONS_INIT` and use `axon_runtime_create` and `axon_runtime_destroy`. Existing [versioned ABI symbols](include/axon/abi/runtime.h) remain available.
+
+## Tested hardware
+
+| Hardware | Environment | Test coverage |
+|---|---|---|
+| [Raspberry Pi Zero W Rev 1.1](benchmarks/devices/raspberry-pi-zero-w/20261227.json) | Physical board · ARMv6 · Raspbian 13 | Memory pools, local workers and matrix multiplication on an earlier build |
+| [Intel Xeon E5-2696 v4](benchmarks/runtime.ko.md) | KVM guest · x86-64 Linux | Frame pools, inter-thread communication and calibration cache reuse |
+| [Intel Xeon E5-2696 v4](benchmarks/rt-scaling/INDEX.md) | KVM guest · Debian 13 PREEMPT_RT | Matrix–vector and matrix–matrix products at 1 ms intervals with 1–4 workers |
+| [NVIDIA Tesla V100-SXM2-16GB](docs/cuda-engine.ko.md#v100-소형-시험-결과) | GPU · Linux · CUDA 12.6 | Host–device transfers, GEMV, GEMM and CUDA Green Contexts |
+
+[QEMU functional tests](benchmarks/runtime.ko.md) covered instruction detection and kernel selection on the Arm Cortex-A7 and Cortex-A53 and the x86 `Nehalem` and `max` CPU models. Performance on physical devices requires separate measurements.
 
 ## Profiles
 

@@ -511,18 +511,29 @@ NumericPlan Runtime::prepare_numeric(NumericOptions options) const {
 }
 
 NumericPlan Runtime::prepare_numeric(NumericOptions options, NumericAlignment alignment) const {
+    return prepare_numeric(options, alignment, options_.expected_calls);
+}
+
+NumericPlan Runtime::prepare_numeric(NumericOptions options, NumericAlignment alignment,
+                                    std::uint64_t expected_calls) const {
     const auto& p = plan();
+    std::optional<RuntimeOptions> adjusted;
+    if (expected_calls != options_.expected_calls) {
+        adjusted.emplace(options_);
+        adjusted->expected_calls = expected_calls;
+    }
+    const auto& settings = adjusted ? *adjusted : options_;
     // Both vendor and AXON-only trials must use this preparing thread's CPU
     // set, even when the runtime was initialized before an affinity change.
-    if (automatic_trials(options_, options) || options.vendor_threads > 1) {
+    if (automatic_trials(settings, options) || options.vendor_threads > 1) {
         auto current = hardware::detect();
         if (!detail::same_numeric_hardware(current, p.hardware)) {
             auto snapshot = p;
             snapshot.hardware = std::move(current);
-            return NumericPlan(options_, snapshot, options, numeric_files_.get(), alignment);
+            return NumericPlan(settings, snapshot, options, numeric_files_.get(), alignment);
         }
     }
-    return NumericPlan(options_, p, options, numeric_files_.get(), alignment);
+    return NumericPlan(settings, p, options, numeric_files_.get(), alignment);
 }
 
 template<math::Real T>
