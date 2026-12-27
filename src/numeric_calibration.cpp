@@ -97,6 +97,32 @@ std::string encode(const std::string& key, const NumericCalibration& result, con
     return out.str();
 }
 
+// A smaller synthetic calibration budget can remove a live-packed
+// challenger without changing the remaining kernels or their measurements.
+// Save their already-verified comparisons under the exact reduced key while
+// training, so a later cache-only preparation can replay without packing or
+// new trials. Keep the full record for preparations that can afford packing.
+void remember_scratch_free_kernels(const RuntimeOptions& o, const RuntimePlan& p, const Shape& s,
+                                   const Candidates& candidates, const NumericCalibration& result,
+                                   NumericAlignment alignment) {
+    bool remove = false, retain = false;
+    for (unsigned i = internal_kernel; i < candidates.size(); ++i) {
+        if (!candidates[i].run) continue;
+        if (candidates[i].extra_bytes) remove = true;
+        else retain = true;
+    }
+    if (!remove || !retain) return;
+    try {
+        auto reduced = candidates;
+        for (unsigned i = internal_kernel; i < reduced.size(); ++i)
+            if (reduced[i].extra_bytes) reduced[i] = {};
+        const auto key = cache_key(o, p, s, reduced, alignment);
+        if (!key.empty()) cache::save(o, key, encode(key, result, reduced));
+    } catch (const std::bad_alloc&) {
+        // The optional index must not discard the successful full comparison.
+    }
+}
+
 bool restore(const std::string& key, const RuntimeOptions& o, const Candidates& candidates,
              NumericCalibration& result) {
     const auto text = cache::load(o, key, 256 * numeric_slots);
@@ -418,6 +444,8 @@ NumericCalibration calibrate_numeric(const RuntimeOptions& o, const RuntimePlan&
             }
             result.cache = cache::save(o, key, encode(key, result, candidates)) ?
                            CacheStatus::written : CacheStatus::unavailable;
+            if (result.cache == CacheStatus::written)
+                remember_scratch_free_kernels(o, p, s, candidates, result, alignment);
         }
     }
     select(result, candidates, o);

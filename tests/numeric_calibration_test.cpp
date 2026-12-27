@@ -1,4 +1,5 @@
 #include "../src/numeric_calibration.hpp"
+#include "../src/numeric_panels.hpp"
 #include "../src/runtime_detail.hpp"
 
 #include <algorithm>
@@ -229,6 +230,92 @@ void aligned_trials() {
     check(changed.cache == CacheStatus::unavailable && changed.skipped == "hardware_changed");
     options.cache_only = true;
     check(tune().skipped == "cache_miss");
+}
+
+// The calibration allowance is deliberately excluded from the numeric key.
+// If it shrinks after measuring a live-packed challenger, re-use the exact
+// samples for the remaining scratch-free challengers without re-running trials.
+void narrowed_kernel_replay() {
+    Temp directory;
+    RuntimeOptions options{.cache_directory = directory.path};
+    RuntimePlan p;
+    p.hardware = hardware::detect();
+    MatrixRunner runner;
+    Candidates c{};
+    c[AXON_NUMERIC_AXON] = {&runner, MatrixRunner::run, "axon"};
+    c[internal_kernel] = {&runner, MatrixRunner::run, "direct"};
+    c[internal_kernel + 1] = {&runner, MatrixRunner::run, "packed", 256};
+    auto tune = [&] { return calibrate_numeric(options, p, matrix(), c); };
+    const auto measured = tune();
+    check(measured.cache == CacheStatus::written);
+    check(measured.compute[internal_kernel].pairs == 20);
+    check(measured.compute[internal_kernel + 1].pairs == 20);
+    runner.calls = 0;
+    check(tune().cache == CacheStatus::hit && !runner.calls);
+    c[internal_kernel + 1] = {};
+    options.cache_only = true;
+    options.calibration_budget_bytes = 0;
+    const auto replay = tune();
+    check(replay.cache == CacheStatus::hit && !replay.peak_bytes && !runner.calls);
+    check(replay.compute[internal_kernel] == measured.compute[internal_kernel]);
+    check(replay.dispatch[internal_kernel] == measured.dispatch[internal_kernel]);
+    check(replay.selected != internal_kernel + 1 && !replay.compute[internal_kernel + 1].pairs);
+    c[internal_kernel].fingerprint += "-updated";
+    check(tune().skipped == "calibration_budget" && !runner.calls);
+    c[internal_kernel].fingerprint = "direct";
+    check(calibrate_numeric(options, p, matrix(), c, {4, 0, 4}).skipped == "calibration_budget");
+    check(!runner.calls);
+    c[internal_kernel + 2] = {&runner, MatrixRunner::run, "other_direct"};
+    check(tune().skipped == "calibration_budget" && !runner.calls);
+    c[internal_kernel + 2] = {};
+
+    // The reduced entry has its own exact key and checksum. A corrupt
+    // entry, prior schema or absent reduced entry must not borrow the full
+    // record implicitly (including one trained before subset support).
+    fs::path reduced_path;
+    std::string reduced_record;
+    for (const auto& entry : fs::directory_iterator(directory.path)) {
+        std::ifstream in(entry.path());
+        std::ostringstream body;
+        body << in.rdbuf();
+        auto text = body.str();
+        const auto packed = std::to_string(internal_kernel + 1) + "=" +
+                            std::to_string(cache::checksum("packed"));
+        if (text.find(packed) != std::string::npos) continue;
+        check(reduced_path.empty());
+        reduced_path = entry.path();
+        reduced_record = std::move(text);
+    }
+    check(!reduced_path.empty() && reduced_record.starts_with("AXON-numeric/4 "));
+    std::ofstream(reduced_path) << "corrupt";
+    check(tune().skipped == "calibration_budget" && !runner.calls);
+    auto stale = reduced_record;
+    stale[std::string_view("AXON-numeric/").size()] = '3';
+    stale.resize(stale.rfind('\n', stale.size() - 2) + 1);
+    stale += std::to_string(cache::checksum(stale)) + '\n';
+    std::ofstream(reduced_path) << stale;
+    check(tune().skipped == "calibration_budget" && !runner.calls);
+    std::ofstream(reduced_path) << reduced_record;
+    check(tune().cache == CacheStatus::hit && !runner.calls);
+    check(fs::remove(reduced_path));
+    check(tune().skipped == "calibration_budget" && !runner.calls);
+    c[internal_kernel + 1] = {&runner, MatrixRunner::run, "packed", 256};
+    options.calibration_budget_bytes = 4096;
+    check(tune().cache == CacheStatus::hit && !runner.calls);
+
+    // Failure of any measured candidate cannot mint a reusable subset.
+    Temp failed;
+    options.cache_directory = failed.path;
+    options.cache_only = false;
+    options.calibration_budget_bytes = 4096;
+    MatrixRunner bad{MatrixRunner::incorrect};
+    c[internal_kernel + 1] = {&bad, MatrixRunner::run, "packed", 256};
+    check(tune().cache != CacheStatus::written);
+    c[internal_kernel + 1] = {};
+    options.cache_only = true;
+    options.calibration_budget_bytes = 0;
+    runner.calls = 0;
+    check(tune().cache != CacheStatus::hit && !runner.calls);
 }
 
 void rejection() {
@@ -480,6 +567,35 @@ void wide_plans() {
     check(!forced.diagnostics().contains("kernel_trials"));
 }
 
+void runtime_narrowed_replay() {
+    Temp directory;
+    RuntimeOptions options{.cache_directory = directory.path, .calibration_budget_bytes = 65536,
+                           .backend = Parallel::serial, .tune_kernels = true, .numeric_only = true};
+    auto s = numeric_options(AXON_NUMERIC_MATMUL, 32, 32);
+    s.m = s.k = s.lda = s.ldb = s.n;
+    if (!panel_kernel(s, 4, PanelMode::live).run) return;
+    auto prepare = [&] {
+        Runtime runtime(options);
+        runtime.initialize();
+        return runtime.prepare_numeric(s);
+    };
+    const auto measured = prepare();
+    check(measured.diagnostics().contains(R"("kernel_cache":"written")"));
+    check(measured.diagnostics().contains(R"("packed_b":{)"));
+    options.cache_only = true;
+    options.calibration_budget_bytes = 0;
+    const auto replay = prepare();
+    check(replay.diagnostics().contains(R"("kernel_cache":"hit")"));
+    check(replay.diagnostics().contains(R"("calibration_peak_bytes":0)"));
+    check(!replay.diagnostics().contains(R"("packed_b":{)"));
+    check(!replay.requirements().execution_scratch_bytes);
+    std::array<float, 32 * 32> a{}, b{}, out{};
+    a.fill(2);
+    b.fill(-3);
+    check(replay.execute(a.data(), a.size(), b.data(), b.size(), out.data(), out.size()) == AXON_OK);
+    check(std::ranges::all_of(out, [](float v) { return v == -192; }));
+}
+
 void transforms() {
     Transform fixture;
     auto& s = fixture.s;
@@ -506,11 +622,13 @@ int main() {
     budgets();
     moved_cpu();
     aligned_trials();
+    narrowed_kernel_replay();
     rejection();
     cached();
     cached(Profile::embedded);
     cached(Profile::throughput);
     scalar_plans();
     wide_plans();
+    runtime_narrowed_replay();
     transforms();
 }
