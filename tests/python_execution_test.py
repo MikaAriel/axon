@@ -77,6 +77,12 @@ class Execution(unittest.TestCase):
             plan = rt.prepare(lambda x: x @ x, a, expected_calls=128)
             self.assertEqual(plan.selection["reason"], "memory_budget")
             device.assert_not_called()
+            # Exactly two pinned endpoints fit after deduplicating the input.
+            budget = 6 * a.nbytes + 2 * max(4096, os.sysconf("SC_PAGE_SIZE"))
+            rt = axon.Runtime(device="auto", calibration_budget_bytes=budget, prepare_budget_us=500000)
+            plan = rt.prepare(lambda x: x @ x, a, expected_calls=128)
+            device.assert_called_once_with()
+            self.assertEqual(plan.selection["reason"], "memory_budget")
 
     def test_auto_charges_cuda_context_once(self):
         rt = axon.Runtime(device="auto")
@@ -162,6 +168,77 @@ class Execution(unittest.TestCase):
         np.testing.assert_array_equal(square(2*self.w), 4*self.w @ self.w)
 
     @unittest.skipUnless(os.getenv("AXON_TEST_CUDA") == "1", "CUDA test")
+    def test_upload_per_parameter(self):
+        rt = axon.Runtime(device="cuda")
+        ctx = rt.cuda
+        for dtype in (np.float32, np.float64):
+            x = np.arange(9, dtype=dtype).reshape(3, 3)
+            for op, arity in ((lambda x: x @ x, 1), (lambda x: x @ x @ x, 1),
+                              (lambda x, y: y @ x @ x @ y, 2), (lambda x, y: x @ y @ y, 2)):
+                before = json.loads(ctx.diagnostics())
+                # Same address at prepare time must not couple distinct arguments.
+                p = rt.prepare(op, *([x] * arity))
+                self.assertEqual(p.selection["extra_uploads"], arity - 1)
+                self.assertEqual(p.selection["upload_bytes_per_call"], arity * x.nbytes)
+                self.assertEqual(p.selection["download_bytes_per_call"], x.nbytes)
+                self.assertEqual(p.selection["waits_per_call"], arity)
+                self.assertEqual(p.selection["staging_bytes_per_call"], (arity + 1) * x.nbytes)
+                self.assertEqual(json.loads(ctx.diagnostics())["h2d_bytes"], before["h2d_bytes"])
+                for i in range(3):
+                    args = (x + i, np.eye(3, dtype=dtype) * (i + 2))[:arity]
+                    np.testing.assert_array_equal(p(*args), op(*args))
+                after = json.loads(ctx.diagnostics())
+                self.assertEqual(after["h2d_bytes"] - before["h2d_bytes"], 3 * arity * x.nbytes)
+                self.assertEqual(after["d2h_bytes"] - before["d2h_bytes"], 3 * x.nbytes)
+                self.assertEqual(after["exchange_waits"] - before["exchange_waits"], 3)
+            # A normal graph keeps independent positions for replacement operands.
+            a, b = ctx.upload(x), ctx.upload(x + 1)
+            graph = ctx.graph([a, a])
+            np.testing.assert_array_equal(graph.execute([a, b]).to_host(), x @ (x + 1))
+
+    @unittest.skipUnless(os.getenv("AXON_TEST_CUDA") == "1", "CUDA test")
+    def test_direct_pinned_exchange(self):
+        rt = axon.Runtime()
+        ctx = rt.cuda
+        for mode in ("chained", "replay"):
+            for dtype in (np.float32, np.float64):
+                w = np.eye(3, dtype=dtype) * 2
+                x = ctx.pinned((8, 3), dtype)
+                out = ctx.pinned((6, 3), dtype)[1:4]
+                slot, = rt.prepare_cuda_slots([ctx.upload(w), x[:3]], stage_host=False, mode=mode)
+                before = json.loads(ctx.diagnostics())
+                for i in range(3):
+                    x[1:4] = np.arange(9).reshape(3, 3) + i
+                    self.assertIs(slot.execute(x[1:4], out=out), out)
+                    np.testing.assert_array_equal(out, w @ x[1:4])
+                after = json.loads(ctx.diagnostics())
+                d = json.loads(slot.diagnostics())
+                self.assertEqual((d["pinned_exchanges"], d["exchange_waits"], d["stage_copy_bytes"]),
+                                 (3, 3, 0))
+                self.assertEqual(d["captures"], int(mode == "replay"))
+                self.assertEqual(after["pinned_exchanges"] - before["pinned_exchanges"], 3)
+                for key in ("host_copy_bytes", "pinned_reserved_bytes", "stage_copy_bytes"):
+                    self.assertEqual(after[key], before[key])
+                with slot.borrow(x[1:4]) as resident:
+                    with self.assertRaises(RuntimeError):
+                        slot.execute(x[1:4], out=out)
+                    np.testing.assert_array_equal(resident.to_host(), w @ x[1:4])
+                out.flags.writeable = False
+                with self.assertRaises(ValueError):
+                    slot.execute(x[:3], out=out)
+                out.flags.writeable = True
+                # All these must fall back before enqueueing a direct exchange.
+                source = x[1:4]
+                foreign = axon.Runtime().cuda.pinned(source.shape, dtype)
+                foreign[...] = source
+                for src, dst in ((foreign, out), (source.copy(), out), (source, x[5:]),
+                                 (source, np.empty_like(out)), (source, source)):
+                    expected = w @ src
+                    self.assertIs(slot.execute(src, out=dst), dst)
+                    np.testing.assert_array_equal(dst, expected)
+                self.assertEqual(json.loads(slot.diagnostics())["pinned_exchanges"], 3)
+
+    @unittest.skipUnless(os.getenv("AXON_TEST_CUDA") == "1", "CUDA test")
     def test_host_exchange(self):
         rt = axon.Runtime()
         a, b, c = (np.arange(i*j, dtype="d").reshape(i, j) for i, j in [(3, 4), (4, 5), (5, 2)])
@@ -175,6 +252,8 @@ class Execution(unittest.TestCase):
             d = json.loads(slot.diagnostics())
             self.assertEqual((d["host_exchanges"], d["upload_bytes"], d["download_bytes"]),
                              (7, frames.nbytes, dest.nbytes))
+            self.assertEqual((d["pinned_exchanges"], d["exchange_waits"], d["stage_copy_bytes"]),
+                             (0, 7, frames.nbytes + dest.nbytes))
             self.assertEqual(d["captures"], int(mode == "replay"))
             with self.assertRaises(ValueError):
                 slot.execute_batch(frames, out=dest[:6])

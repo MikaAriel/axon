@@ -91,6 +91,54 @@ class Device(unittest.TestCase):
                 gc.collect()
                 self.assertTrue((out == -7).all())
 
+    def test_duplex(self):
+        plan = self.rt.prepare_gemm_pipeline(7, self.b, slots=1)
+        with self.assertRaises(ValueError):
+            plan.reserve_async(9, transfer="duplex")
+        plan = self.rt.prepare_gemm_pipeline(7, self.b, slots=2)
+        with self.assertRaises(ValueError):
+            plan.reserve_async(9, transfer="duplex", _transfer="events")
+        frame = self.a[0].nbytes + self.ref[0].nbytes
+        plan.reserve_async(9, transfer="duplex", pinned_budget_bytes=11*frame-1)
+        self.assertEqual(json.loads(plan.diagnostics())["fallback"], "pinned_budget")
+        np.testing.assert_array_equal(plan.submit(self.a).wait(), self.ref)
+        plan.reserve_async(9, transfer="duplex", pinned_budget_bytes=11*frame)
+        reserved = json.loads(plan.diagnostics())
+        self.assertEqual(reserved["async_pinned_bytes"], 9*frame)
+        for count in (9, 2, 1, 7):
+            src = self.a[:count].copy()
+            out = np.full_like(self.ref[:count], -22)
+            ticket = plan.submit(src, out)
+            src.fill(-2)
+            with self.assertRaises(RuntimeError):
+                plan.submit(src)
+            self.assertTrue((out == -22).all())
+            self.assertIs(ticket.wait(), out)
+            np.testing.assert_array_equal(out, self.ref[:count])
+            with self.assertRaises(RuntimeError):
+                ticket.discard()
+            d = json.loads(plan.diagnostics())
+            self.assertEqual(d["transfer"], "duplex")
+            self.assertEqual(d["allocations"], reserved["allocations"])
+            self.assertEqual(d["host_waits"], 1)
+            self.assertEqual(d["reuse_stream_waits"], 2*max(0, count-2))
+            self.assertEqual(d["host_copy_bytes"], frame*count)
+        out = np.full_like(self.ref, -7)
+        ticket = plan.submit(self.a, out)
+        ticket.discard()
+        self.assertTrue(ticket.done())
+        with self.assertRaises(RuntimeError):
+            ticket.wait()
+        self.assertTrue((out == -7).all())
+        ticket = plan.submit(self.a, out)
+        out.flags.writeable = False
+        with self.assertRaises(ValueError):
+            ticket.wait()
+        self.assertTrue((out == -7).all())
+        plan.reserve_async(9)
+        self.assertEqual(json.loads(plan.diagnostics())["transfer"], "events")
+        np.testing.assert_array_equal(plan.submit(self.a).wait(), self.ref)
+
     def test_capacity_and_pinned_limit(self):
         frame = self.a[0].nbytes + self.ref[0].nbytes
         base = (4 << 20) + 2*self.b.nbytes + 4*frame
@@ -146,6 +194,36 @@ class Device(unittest.TestCase):
         with self.assertRaises(ValueError):
             ticket.wait()
         np.testing.assert_array_equal(plan.submit(self.a).wait(), self.ref)
+
+    def test_shared_runtime_host_budget(self):
+        page = max(4096, os.sysconf("SC_PAGE_SIZE"))
+        rt = axon.Runtime(memory_limit=16*page, profile="off")
+        ctx = rt.cuda
+        base = rt.memory_stats()["reserved_bytes"]
+        plan = ctx.prepare_gemm_pipeline(7, self.b, slots=2)
+        slots = base + 4*page
+        self.assertEqual(rt.memory_stats()["reserved_bytes"], slots)
+        self.assertGreaterEqual(rt.memory_stats()["peak_bytes"], slots+page)
+        plan.reserve_async(9, transfer="duplex")
+        self.assertEqual(rt.memory_stats()["reserved_bytes"], slots+page)
+        plan.reserve_async(9, transfer="staged")
+        self.assertEqual(rt.memory_stats()["reserved_bytes"], slots+self.a.nbytes+self.ref.nbytes)
+        # Drop idle scratch before reserving new capacity. Neither form of the
+        # larger reservation fits, and neither may keep a charge after failure.
+        with self.assertRaises(MemoryError):
+            plan.reserve_async(page, transfer="duplex")
+        self.assertEqual(rt.memory_stats()["reserved_bytes"], slots)
+        plan.reserve_async(9, transfer="duplex")
+        ticket = plan.submit(self.a)
+        del plan
+        self.assertEqual(rt.memory_stats()["reserved_bytes"], slots+page)
+        np.testing.assert_array_equal(ticket.wait(), self.ref)
+        del ticket
+        gc.collect()
+        self.assertEqual(rt.memory_stats()["reserved_bytes"], base)
+        with self.assertRaises(MemoryError):
+            rt.prepare_gemm_pipeline(page, self.b)
+        self.assertEqual(rt.memory_stats()["reserved_bytes"], base)
 
     def test_budget(self):
         peak = 4 * 1024**2 + 2 * self.b.nbytes + 4 * (self.a[0].nbytes + self.ref[0].nbytes)

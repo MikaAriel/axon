@@ -58,7 +58,8 @@ PyObject* prepare_pipeline(PyObject* obj, PyObject* args, PyObject* kwargs) {
     try {
         WithoutGIL unlocked;
         pipeline = std::make_shared<Pipeline>(session->ordinal, m, k, n,
-            std::span<const float>(static_cast<const float*>(right.data), right.count), unsigned(slots), budget, pin_limit);
+            std::span<const float>(static_cast<const float*>(right.data), right.count), unsigned(slots), budget,
+            pin_limit, session->ctx.managed_budget());
     } catch (const std::length_error& e) {
         return PyErr_Format(PyExc_MemoryError, "%s", e.what());
     }
@@ -156,6 +157,18 @@ PyObject* batch_done(PyObject* obj, PyObject* args, PyObject* kwargs) {
     return PyBool_FromLong(!t.token || (!t.waiting && t.pipeline->done(t.token)));
 }
 
+PyObject* batch_discard(PyObject* obj, PyObject* args, PyObject* kwargs) {
+    static const char* names[]{nullptr};
+    if (!PyArg_ParseTupleAndKeywords(args, kwargs, ":discard", const_cast<char**>(names))) return nullptr;
+    auto& t = *Box<BatchTicket>::get(obj);
+    if (t.waiting) return PyErr_Format(PyExc_BlockingIOError, "another caller is waiting");
+    if (t.published) throw std::runtime_error("batch already published");
+    t.waiting = true;
+    t.discard();
+    t.waiting = false;
+    Py_RETURN_NONE;
+}
+
 PyObject* batch_diagnostics(PyObject* obj, PyObject* args, PyObject* kwargs) {
     static const char* names[]{nullptr};
     if (!PyArg_ParseTupleAndKeywords(args, kwargs, ":diagnostics", const_cast<char**>(names))) return nullptr;
@@ -169,20 +182,22 @@ PyObject* batch_diagnostics(PyObject* obj, PyObject* args, PyObject* kwargs) {
 }
 
 PyObject* reserve_batch(PyObject* obj, PyObject* args, PyObject* kwargs) {
-    static const char* names[]{"batch", "pinned_budget_bytes", "_transfer", nullptr};
+    static const char* names[]{"batch", "pinned_budget_bytes", "transfer", "_transfer", nullptr};
     PyObject *count, *limit = Py_None;
-    const char* mode = "events";
-    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "O|$Os:reserve_async",
-                                     const_cast<char**>(names), &count, &limit, &mode)) return nullptr;
+    const char *mode = nullptr, *legacy = nullptr;
+    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "O|$Oss:reserve_async",
+                                     const_cast<char**>(names), &count, &limit, &mode, &legacy)) return nullptr;
+    if (mode && legacy) throw std::invalid_argument("supply only one transfer mode");
     if (!PyLong_CheckExact(count) || (limit != Py_None && !PyLong_CheckExact(limit)))
         throw TypeError("expected integer batch and pinned_budget_bytes");
     const auto n = PyLong_AsSize_t(count);
     const auto budget = limit == Py_None ? SIZE_MAX : PyLong_AsSize_t(limit);
     if (PyErr_Occurred()) return nullptr;
     using Mode = Pipeline::TransferMode;
-    const auto name = std::string_view(mode);
+    const auto name = std::string_view(mode ? mode : legacy ? legacy : "events");
     const auto transfer = name == "staged" ? Mode::staged : name == "pinned" ? Mode::pinned :
-        name == "events" ? Mode::events : throw std::invalid_argument("unknown transfer mode");
+        name == "events" ? Mode::events : name == "duplex" ? Mode::duplex :
+        throw std::invalid_argument("unknown transfer mode");
     const auto& p = Box<BatchPlan>::get(obj);
     try {
         WithoutGIL unlocked;
@@ -195,13 +210,14 @@ PyObject* reserve_batch(PyObject* obj, PyObject* args, PyObject* kwargs) {
 
 int add_pipeline(PyObject* module) {
     static PyMethodDef plans[]{
-        method<reserve_batch>("reserve_async", "Reserve a worker and private input/output storage for a batch."),
+        method<reserve_batch>("reserve_async", "Reserve private batch storage. transfer='duplex' uses three streams with two slots."),
         method<batch_run<false>>("execute", "Run distinct FP32 matrices and return every result."),
         method<batch_run<true>>("submit", "Snapshot inputs. Only wait() writes out. Drop the ticket to drain and discard."),
         method<batch_diagnostics>("diagnostics", "Fixed pipeline peak and additional async host scratch in bytes."), {}
     };
     static PyMethodDef tickets[]{
         method<batch_wait>("wait", "Wait for completion, publish all results once, and return out."),
+        method<batch_discard>("discard", "Drain an unpublished batch and free the slot without updating out."),
         method<batch_done>("done", "Has the worker finished? Call wait() to publish output and check errors."), {}
     };
     if (Box<BatchPlan>::add(module, "axon.CudaGemmPipeline", plans) < 0 ||

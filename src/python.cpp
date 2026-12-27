@@ -10,6 +10,7 @@
 #include <axon/device.hpp>
 #include <axon/array.hpp>
 #include <axon/task/graph.hpp>
+#include "array_batch.hpp"
 #ifdef AXON_PY_CUDA_BATCH
 #include <axon/cuda_pipeline.hpp>
 #endif

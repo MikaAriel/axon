@@ -26,6 +26,13 @@ struct CudaKernel {
                          unsigned mapped_mask = 0) = 0;
 };
 
+// Per-buffer DMA completion. Never shared between independent plans.
+struct TransferEvent {
+    virtual ~TransferEvent() = default;
+    virtual void record(bool bulk) = 0;
+    virtual void wait(bool bulk) = 0;
+};
+
 struct CudaReplay {
     virtual ~CudaReplay() = default;
     virtual void launch() = 0;
@@ -44,6 +51,9 @@ struct CudaEngine {
     virtual std::unique_ptr<CudaKernel> prepare_linear(const NumericOptions&, const void*) { return {}; }
     virtual void copy(void* dst, const void* src, std::size_t bytes, Transfer kind, bool bulk) = 0;
     virtual void synchronize(bool bulk) = 0;
+    virtual std::unique_ptr<TransferEvent> transfer_event() {
+        throw NumericError(AXON_NUMERIC_UNAVAILABLE, "CUDA transfer events unavailable");
+    }
     virtual void finish_exchange(bool bulk) { synchronize(bulk); }
     virtual std::uintptr_t stream(bool bulk) const = 0;
     virtual std::string diagnostics() const = 0;

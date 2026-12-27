@@ -125,6 +125,35 @@ void asynchronous(unsigned slots) {
     (void)p.submit(input); // destructor joins a running worker
 }
 
+void duplex() {
+    constexpr unsigned m = 37, k = 13, n = 23, capacity = 129;
+    Matrix b(k*n), a(capacity*m*k);
+    for (unsigned i = 0; i < b.size(); ++i) b[i] = int(i%13)-6;
+    for (unsigned i = 0; i < a.size(); ++i) a[i] = int((i/(m*k) + i*7)%151)-75;
+    const auto extra = capacity*m*(k+n)*sizeof(float);
+    Pipeline p(0,m,k,n,b,2,Pipeline::required_bytes(m,k,n,2)+extra);
+    using Mode = Pipeline::TransferMode;
+    p.reserve_async(capacity, SIZE_MAX, Mode::duplex);
+    expect(p.async_bytes() == extra);
+    rejected<std::length_error>([&] { p.reserve_async(capacity+1, SIZE_MAX, Mode::duplex); });
+    for (auto batch : {1u,2u,3u,capacity,127u,4u}) {
+        auto ticket = p.submit(std::span(a).first(batch*m*k));
+        rejected<std::logic_error>([&] { p.reserve_async(1); });
+        auto result = p.wait(ticket);
+        expect(result.size() == batch*m*n);
+        for (unsigned row = 0; row < batch*m; ++row)
+            for (unsigned col = 0; col < n; ++col) {
+                float ref = 0;
+                for (unsigned h = 0; h < k; ++h)
+                    ref += a[row*k+h]*b[h*n+col];
+                expect(result[row*n+col] == ref);
+            }
+        p.release(ticket);
+    }
+    p.release(p.submit(a));
+    (void)p.submit(a);  // destructor must wait for all three streams
+}
+
 // Dense, exact FP32 dot products. Use three source frames and a unique tag
 // per matrix so stale slot contents are detectable even after several wraps.
 void bench(unsigned n, unsigned seed) {
@@ -205,6 +234,7 @@ int main(int argc, char** argv) try {
     expect(cuDeviceGetCount(&count) == CUDA_SUCCESS);
     if (!count) return 77;
     if (argc == 1) {
+        duplex();
         for (unsigned slots : {1u, 2u}) {
             asynchronous(slots);
             exercise(1, 1, 1, slots);

@@ -7,6 +7,8 @@
 #include <initializer_list>
 #include <limits>
 
+namespace axon::detail { struct TiledExchange; }
+
 namespace axon::task {
 
 // References use zero-based indices in the supplied lists, independent of
@@ -29,7 +31,9 @@ struct ArrayNode {
 class ArrayGraphPlan {
     struct Storage;
     std::shared_ptr<Storage> state_;
-    int execute_impl(std::span<const Array>, Array&, std::size_t, const Array*, Array*) const;
+    friend struct axon::detail::TiledExchange;
+    int execute_impl(std::span<const Array>, Array&, std::size_t, const Array*, Array*,
+                     axon::detail::TiledExchange* = nullptr) const;
 public:
     ArrayGraphPlan(const ArrayContext&, std::span<const ArrayNode>,
                    std::span<const Array> inputs, const Array& output,

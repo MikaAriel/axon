@@ -296,6 +296,7 @@ struct Engine final : CudaEngine, std::enable_shared_from_this<Engine> {
         }
     }
     void synchronize(bool bulk) override { submit(bulk, [](Lane& lane) { lane.wait(); }, true); }
+    std::unique_ptr<TransferEvent> transfer_event() override;
     void finish_exchange(bool bulk) override {
         // A blocking event forces a sleep and wakeup even for a short round
         // trip. Leave explicit polling and partitioned streams unchanged.
@@ -448,6 +449,34 @@ struct Engine final : CudaEngine, std::enable_shared_from_this<Engine> {
     std::unique_ptr<CudaKernel> prepare(const NumericOptions&, bool bulk, unsigned flags) override;
     std::unique_ptr<CudaKernel> prepare_linear(const NumericOptions&, const void*) override;
 };
+
+struct DmaEvent final : TransferEvent {
+    std::shared_ptr<Engine> engine;
+    CUevent ready{};
+
+    explicit DmaEvent(std::shared_ptr<Engine> owner) : engine(std::move(owner)) {
+        Current current(engine->primary);
+        check(cuEventCreate(&ready, CU_EVENT_DISABLE_TIMING), "create transfer event");
+    }
+    ~DmaEvent() override {
+        Current current(engine->primary, false);
+        if (current) cuEventDestroy(ready);
+    }
+    void record(bool bulk) override {
+        engine->submit(bulk, [&](Lane& lane) {
+            check(cuEventRecord(ready, lane.stream), "record transfer event");
+        });
+    }
+    void wait(bool bulk) override {
+        engine->submit(bulk, [&](Lane&) {
+            check(cuEventSynchronize(ready), "wait for transfer buffer");
+        }, true);
+    }
+};
+
+std::unique_ptr<TransferEvent> Engine::transfer_event() {
+    return std::make_unique<DmaEvent>(shared_from_this());
+}
 
 struct Replay final : CudaReplay {
     std::shared_ptr<Engine> engine;

@@ -26,8 +26,6 @@ PyObject* exchange(PyObject* obj, PyObject* args, PyObject* kwargs) {
     const auto& result = output.descriptor();
     for (std::size_t i=0; i<bound.inputs.size(); ++i)
         if (i != std::size_t(index)) initialized(bound.inputs[i]);
-    const auto& source = stage_array(bound.owner, pin, input);
-    auto dest = stage_array(bound.owner, pout, result);
     View in{}, target{};
     const auto type = dtype(input);
     const int rank = batch ? 3 : 2;
@@ -42,6 +40,32 @@ PyObject* exchange(PyObject* obj, PyObject* args, PyObject* kwargs) {
     const auto item = input.precision / 8;
     if (batch && in.overlaps(target, item))
         throw std::invalid_argument("batch input and output overlap");
+    if (pin == Py_None && pout == Py_None) {
+        // Caller-owned pins are eligible only for a synchronous single frame.
+        // The lease is per allocation, so even disjoint slices of a single
+        // owner must use sequential upload and download.
+        auto* src_owner = host_owner(in);
+        auto* dst_owner = host_owner(target);
+        if (batch || !src_owner || !dst_owner || src_owner == dst_owner ||
+            !Py_IS_TYPE(src_owner, &Box<Pinned>::type) || !Py_IS_TYPE(dst_owner, &Box<Pinned>::type) ||
+            in.overlaps(target, item)) Py_RETURN_NOTIMPLEMENTED;
+        const auto source = host(bound.owner, in, input, false);
+        auto dest = host(bound.owner, target, result, true);
+        if (!source.pinned() || !dest.pinned()) Py_RETURN_NOTIMPLEMENTED;
+        int status{};
+        {
+            WithoutGIL unlocked;
+            status = bound.plan.try_exchange(bound.inputs, output, index, source, dest);
+        }
+        if (status) return failure(status);
+        bound.exchanges.record(0);
+        bound.owner->exchanges.record(0);
+        if (!in.current(type) || !target.current(type) || !PyArray_ISWRITEABLE(target.array))
+            throw std::invalid_argument("host array changed during execution");
+        return value.release();
+    }
+    const auto& source = stage_array(bound.owner, pin, input);
+    auto dest = stage_array(bound.owner, pout, result);
     // Do not allow direct user views onto either of our DMA endpoints. The
     // ordinary single-frame input and output may alias after the snapshot.
     auto overlaps = [](const View& v, const Descriptor& d, std::size_t width) {
@@ -63,6 +87,8 @@ PyObject* exchange(PyObject* obj, PyObject* args, PyObject* kwargs) {
             (i+1<dims[0] && !in.current(type)))
             throw std::invalid_argument("host array changed during execution");
         std::memcpy(static_cast<char*>(target.data)+i*result.bytes, dest.descriptor().data, result.bytes);
+        bound.exchanges.record(input.bytes + result.bytes);
+        bound.owner->exchanges.record(input.bytes + result.bytes);
     }
     return value.release();
 }

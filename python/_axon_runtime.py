@@ -9,6 +9,7 @@ import sys
 
 import numpy as np
 from _axon_policy import Runtime as _Policy, require
+from _axon_resident import _CudaSlot
 
 
 def _operands(fn, count):
@@ -81,26 +82,36 @@ class _Execution:
             binding = host.last_selection
         else:
             ctx = rt.cuda
-            # One input joins the graph submission. A repeated mutable weight
-            # has one shared device allocation and is refreshed once per call.
+            # Allocate per formal argument, even if two examples happen to
+            # refer to the same NumPy storage. One upload joins the graph.
             main = min(changing, key=order.count)
-            index = order.index(main)
             self._main = changing.index(main)
             data = {}
             for i, a in enumerate(arrays):
-                if i == main and order.count(i) == 1:
-                    continue
-                data[i] = ctx.upload(a)
-                if i in changing:
+                if i == main:
+                    data[i] = a
+                elif i in changing:
+                    data[i] = ctx.empty(a.shape, dtype)
                     self._uploads.append((changing.index(i), ctx.pinned(a.shape, dtype), data[i]))
-            chain = [arrays[i] if j == index else data[i] for j, i in enumerate(order)]
-            self._plan, = rt.prepare_cuda_slots(chain, expected_calls=calls, stage_host=True)
+                else:
+                    data[i] = ctx.upload(a)
+            if order.count(main) > 1:
+                self._plan = _repeated_slot(rt, data, order, main, calls)
+            else:
+                chain = [data[i] for i in order]
+                self._plan, = rt.prepare_cuda_slots(chain, expected_calls=calls, stage_host=True)
             binding = rt.last_selection
         self._cuda = device == "cuda"
         self.selection = dict(device=device, method="expression", binding=binding,
                               expected_calls=calls, arguments=changing, reason="explicit",
                               extra_uploads=len(self._uploads) if self._cuda else 0,
                               binding_ns=perf_counter_ns() - start)
+        if self._cuda:
+            upload = sum(arrays[i].nbytes for i in changing)
+            self.selection.update(upload_bytes_per_call=upload, download_bytes_per_call=self._dest.nbytes)
+            if binding.get("transfer") not in ("tile_in", "tile_private"):
+                self.selection.update(staging_bytes_per_call=upload + self._dest.nbytes,
+                                      waits_per_call=1 + len(self._uploads))
 
     def __call__(self, *args, out=None):
         if (self._cuda and not self._uploads and len(args) == 1 and
@@ -146,8 +157,6 @@ def _choose(rt, arrays, order, changing, calls, start):
     # Include whole pages for both staging endpoints and mutable weights.
     page = max(4096, os.sysconf("SC_PAGE_SIZE"))
     stages = [arrays[i].nbytes for i in changing] + [cpu._dest.nbytes]
-    if min(map(order.count, changing)) > 1:
-        stages.append(arrays[min(changing, key=order.count)].nbytes)
     pinned = sum((n+page-1)//page*page for n in stages)
     if size * 3 + pinned > limit:
         return fallback("memory_budget")
@@ -256,6 +265,65 @@ class _HostChain:
         return self._slot.diagnostics()
 
 
+def _repeated_slot(rt, data, order, main, calls):
+    """Share one private input across every use of a repeated argument."""
+    from _axon_resident import _record, chain
+    start = perf_counter_ns()
+    ctx, template = rt.cuda, data[main]
+    data[main] = ctx._expression_input(template.shape, template.dtype)
+    plan = chain(rt, [data[i] for i in order], None, calls)
+    selection, rt.last_selection = rt.last_selection, None
+    stage = ctx.pinned(template.shape, template.dtype), ctx.pinned(plan.out.shape, template.dtype)
+    index = order.index(main)
+    slot = _HostChain(_CudaSlot(data[main], plan, stage), index)
+    return _record(rt, slot, start, calls, "resident_slots", selection["reason"], selection["cache"],
+                   graph_mode=selection["graph_mode"], slots=1, input_index=index,
+                   first_binding=selection, staging_bytes_per_slot=sum(x.nbytes for x in stage),
+                   calibration_ns=selection["calibration_ns"])
+
+
+class _DirectSlot(_CudaSlot):
+    """Try a single-fence exchange only for compatible AXON pinned endpoints."""
+    __slots__ = ("_index", "_failed")
+
+    def __init__(self, slot, index):
+        super().__init__(slot._input, slot._plan, None)
+        self._index = index
+        self._failed = False
+
+    def execute(self, array, out=None):
+        if out is None:
+            return super().execute(array)
+        if not self._busy.acquire(blocking=False):
+            raise RuntimeError("CUDA slot is already in use")
+        try:
+            if self._failed:
+                raise RuntimeError("discard a failed CUDA slot")
+            try:
+                result = self._plan._exchange(self._index, array, None, None, out)
+            except RuntimeError:
+                self._failed = True
+                raise
+            if result is not NotImplemented:
+                return result
+            self._input.copy_from(array)
+            return self._plan.execute().to_host(out=out)
+        finally:
+            self._busy.release()
+
+    @contextmanager
+    def borrow(self, array):
+        if not self._busy.acquire(blocking=False):
+            raise RuntimeError("CUDA slot is already in use")
+        try:
+            if self._failed:
+                raise RuntimeError("discard a failed CUDA slot")
+            self._input.copy_from(array)
+            yield self._plan.execute()
+        finally:
+            self._busy.release()
+
+
 class Runtime(_Policy):
     """Prepare CPU or GPU operations for repeated, shape-stable inputs."""
 
@@ -296,16 +364,25 @@ class Runtime(_Policy):
         return plan
 
     def prepare_cuda_slots(self, matrices, *, slots=1, expected_calls=1, mode="auto",
-                           stage_host=False):
+                           stage_host=False, transfer="auto", tile_bytes=None):
         """Prepare a slot for each caller. Stage ordinary host data in pinned memory.
 
         With stage_host=True, chained and replay plans submit both transfers
         and the entire graph before the final wait. borrow() keeps the result
         resident. Use stage_host=False for existing pinned NumPy arrays.
         """
+        if transfer != "whole":
+            from _axon_streaming import streaming_slots
+            matrices = tuple(matrices)
+            special = streaming_slots(self, matrices, slots, expected_calls, mode, stage_host, transfer, tile_bytes)
+            if special is not None:
+                return special
+        elif tile_bytes is not None:
+            raise ValueError("whole transfers do not take a tile size")
         bound = super().prepare_cuda_slots(matrices, slots=slots, expected_calls=expected_calls,
                                            mode=mode, stage_host=stage_host)
-        if stage_host and self.last_selection["graph_mode"] in ("chained", "replay"):
+        if self.last_selection["graph_mode"] in ("chained", "replay"):
             index = self.last_selection["input_index"]
-            return tuple(_HostChain(slot, index) for slot in bound)
+            wrapper = _HostChain if stage_host else _DirectSlot
+            return tuple(wrapper(slot, index) for slot in bound)
         return bound

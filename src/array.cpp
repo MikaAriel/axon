@@ -684,28 +684,37 @@ std::size_t ArrayBatch::share_workspace(std::span<const ArrayPlan* const> plans)
     return peak;
 }
 
+#include "array_transfer.inc"
+
 int ArrayBatch::run(std::size_t frame, std::span<const Array> inputs, Array& output,
-                    GraphCounts& counts, std::size_t index, const Array* source, Array* destination) try {
+                    GraphCounts& counts, std::size_t index, const Array* source, Array* destination,
+                    TiledExchange* tiled) try {
     auto& first=*calls.front().plan->op_;
     auto& state=*first.state;
     auto& gpu=*state.engine;
     const bool bulk=first.bulk;
-
-    // Hold the changing operand exclusively through the final fence. Fixed
-    // operands already have read leases. Never enqueue against borrowed or
-    // pageable host pointers. Duplicating the changing input is an alias.
-    const auto* dynamic=source ? &inputs[index] : nullptr;
-    if (source) {
-        require(!state.config.copy_never && !state.realtime && source->pinned() && destination->pinned() &&
-                source->storage_->state.get()==&state && destination->storage_->state.get()==&state &&
+    const auto* dynamic=(source || tiled) ? &inputs[index] : nullptr;
+    if (dynamic) {
+        auto owned=[&](const Array& v) {
+            return v.storage_->state.get()==&state && v.desc_.stride==v.desc_.columns &&
+                   bool(v.storage_->gpu.data);
+        };
+        require(!state.config.copy_never && !state.realtime && owned(*dynamic) && owned(output) &&
                 dynamic->desc_.device==first.device && output.desc_.device==first.device &&
-                dynamic->desc_.writable && !dynamic->immutable() && destination->desc_.writable &&
-                !destination->immutable() && same_shape(source->desc_,dynamic->desc_) &&
-                same_shape(destination->desc_,output.desc_), "invalid CUDA graph endpoints");
-        for (auto* v : {source,static_cast<const Array*>(destination),dynamic,static_cast<const Array*>(&output)})
-            require(v->desc_.stride==v->desc_.columns && v->storage_->gpu.data,
-                    "CUDA graph exchange requires packed owned storage");
-        require(!overlap(source->desc_,destination->desc_), "overlapping staging arrays", AXON_ALIAS);
+                dynamic->desc_.writable && !dynamic->immutable(), "invalid CUDA graph operands");
+        if (source)
+            require(destination && source->pinned() && owned(*source) &&
+                    same_shape(source->desc_,dynamic->desc_), "invalid CUDA graph input");
+        if (destination)
+            require(destination->pinned() && owned(*destination) && destination->desc_.writable &&
+                    !destination->immutable() && same_shape(destination->desc_,output.desc_),
+                    "invalid CUDA graph output");
+        if (source && destination)
+            require(!overlap(source->desc_,destination->desc_), "overlapping staging arrays", AXON_ALIAS);
+        if (tiled) {
+            for (auto& tile : tiled->buffers.tiles)
+                require(owned(tile) && tile.pinned(), "foreign CUDA transfer buffers");
+        }
         for (std::size_t i=0; i<inputs.size(); ++i) {
             require(inputs[i].desc_.device==first.device, "all graph operands must be resident");
             if (i!=index) require(!overlap(dynamic->desc_,inputs[i].desc_), "changing input aliased", AXON_ALIAS);
@@ -756,13 +765,16 @@ int ArrayBatch::run(std::size_t frame, std::span<const Array> inputs, Array& out
         }
         // Endpoints stay outside the captured kernel sequence. A later
         // device-only execution must never replay an old user's transfer.
-        if (source)
+        if (tiled) tiled->upload(gpu,bulk,dynamic->desc_.data);
+        else if (source)
             gpu.copy(dynamic->desc_.data,source->desc_.data,source->desc_.bytes,Transfer::h2d,bulk);
         if (eligible && replay) replay->launch();
         else enqueue(false);
         if (destination) {
             gpu.copy(destination->desc_.data,output.desc_.data,output.desc_.bytes,Transfer::d2h,bulk);
             gpu.finish_exchange(bulk);
+        } else if (tiled && !tiled->resident) {
+            tiled->download(gpu,bulk,output.desc_.data);
         } else gpu.synchronize(bulk);
         for (const auto& call : calls) {
             auto& op=*call.plan->op_;
@@ -779,24 +791,31 @@ int ArrayBatch::run(std::size_t frame, std::span<const Array> inputs, Array& out
     } catch (...) {
         // No retry here: a failed submission may have already written data.
         output.storage_->valid=false;
-        if (source) {
-            dynamic->storage_->valid=false;
-            destination->storage_->valid=false;
-        }
+        if (dynamic) dynamic->storage_->valid=false;
+        if (destination) destination->storage_->valid=false;
+        if (tiled) tiled->buffers.failed=true;
         disabled=true;
         auto failed=std::move(replay);
         gpu.synchronize(bulk);
         throw;
     }
     write.publish();
-    if (source) {
+    if (dynamic) {
         upload.publish();
-        download.publish();
-        counts.upload_bytes+=source->desc_.bytes;
-        counts.download_bytes+=destination->desc_.bytes;
-        state.traffic.h2d+=source->desc_.bytes;
-        state.traffic.d2h+=destination->desc_.bytes;
-        ++counts.exchanges;
+        if (destination) download.publish();
+        const auto up=dynamic->desc_.bytes;
+        const auto down=tiled && tiled->resident ? 0 : output.desc_.bytes;
+        counts.upload_bytes+=up;
+        counts.download_bytes+=down;
+        state.traffic.h2d+=up;
+        state.traffic.d2h+=down;
+        if (tiled) {
+            ++counts.tiled;
+            counts.tile_waits+=tiled->waits;
+            counts.transfer_host_copy+=up+down;
+        }
+        if (down) ++counts.exchanges;
+        else ++counts.resident_uploads;
     }
     if (replay) ++counts.replay;
     else ++counts.chained;

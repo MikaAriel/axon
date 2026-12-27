@@ -7,6 +7,8 @@
 #include <span>
 #include <string>
 
+namespace axon::memory { class MemoryBudget; }
+
 namespace axon::experimental {
 
 // Opt-in FP32 batch C[i] = A[i] B. Requires AXON_WITH_CUDA.
@@ -14,7 +16,7 @@ namespace axon::experimental {
 // copies B. Use a new pipeline when B or the layout changes.
 class CudaGemmPipeline {
 public:
-    enum class TransferMode { staged, pinned, events };
+    enum class TransferMode { staged, pinned, events, duplex };
 private:
     struct State;
     struct Execution;
@@ -35,6 +37,11 @@ public:
     CudaGemmPipeline(int device, std::size_t m, std::size_t k, std::size_t n,
                      std::span<const float> fixed_b, unsigned slots, std::size_t budget_bytes,
                      std::size_t pinned_budget_bytes = SIZE_MAX);
+    // Optional shared host cap in addition to both pipeline payload caps.
+    // Each pinned allocation is charged in pages, pageable scratch in bytes.
+    CudaGemmPipeline(int device, std::size_t m, std::size_t k, std::size_t n,
+                     std::span<const float> fixed_b, unsigned slots, std::size_t budget_bytes,
+                     std::size_t pinned_budget_bytes, std::shared_ptr<memory::MemoryBudget> host);
     ~CudaGemmPipeline();
     CudaGemmPipeline(const CudaGemmPipeline&) = delete;
     CudaGemmPipeline& operator=(const CudaGemmPipeline&) = delete;
@@ -52,6 +59,8 @@ public:
     // The pin cap includes the fixed host slots and the initial B staging peak.
     // Insufficient optional pin capacity falls back to staged storage. No caller
     // memory is registered. A larger submit can grow into pageable storage.
+    // duplex requires two slots and uses distinct upload, compute and download
+    // streams. It adds no batch payload. Actual overlap depends on the GPU.
     void reserve_async(std::size_t batch, std::size_t pinned_budget = SIZE_MAX,
                        TransferMode mode = TransferMode::events);
     [[nodiscard]] std::string diagnostics();

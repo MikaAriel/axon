@@ -43,12 +43,30 @@ struct Box {
     }
 };
 
+// These are Python exchange counters. They are updated under the GIL and
+// deliberately kept separate from the native graph's per-node traffic.
+struct ExchangeStats {
+    std::uint64_t stage_bytes{}, waits{}, direct{};
+    void record(std::size_t bytes) {
+        stage_bytes += bytes;
+        ++waits;
+        if (!bytes) ++direct;
+    }
+    std::string append(std::string json) const {
+        json.pop_back();
+        return json + ",\"stage_copy_bytes\":" + std::to_string(stage_bytes) +
+            ",\"exchange_waits\":" + std::to_string(waits) +
+            ",\"pinned_exchanges\":" + std::to_string(direct) + "}";
+    }
+};
+
 struct Session {
     bool tune;
     std::uint64_t expected;
     int ordinal;
     unsigned rounds;
     ArrayContext ctx;
+    ExchangeStats exchanges;
     static ArrayContext create(bool tune, std::uint64_t expected, std::size_t bytes, std::uint64_t micros,
                                int ordinal, bool kernels, PythonBudget managed) {
         RuntimeOptions options;
@@ -70,7 +88,13 @@ struct Session {
           ctx(create(tune, expected, bytes, micros, ordinal, kernels, std::move(managed))) {}
 };
 using Context = std::shared_ptr<Session>;
-struct Buffer { Context owner; Native data; };
+struct Buffer {
+    Context owner;
+    Native data;
+    // Only the private input of a compiled Python expression is shared.
+    // Regular graph operands remain independently rebindable by position.
+    bool expression_input = false;
+};
 struct Pinned { Context owner; Native data; };
 
 template<class Operation>
@@ -79,6 +103,9 @@ struct Bound {
     std::vector<Native> inputs;
     Ref out;
     Operation plan;
+    struct None {};
+    [[no_unique_address]] std::conditional_t<std::is_same_v<Operation, task::ArrayGraphPlan>,
+                                             ExchangeStats, None> exchanges{};
 };
 using Matrix = Bound<ArrayPlan>;
 using Row = Bound<OperatorChain>;
@@ -138,11 +165,16 @@ Descriptor layout(std::uint64_t rows, std::uint64_t cols, unsigned bits, int dev
     return {nullptr, rows * cols * (bits / 8), rows, cols, cols, bits, 0, device, 1};
 }
 
+PyObject* host_owner(const View& v) {
+    PyObject* base = PyArray_BASE(v.array);
+    while (base && PyArray_Check(base)) base = PyArray_BASE(reinterpret_cast<Array*>(base));
+    return base;
+}
+
 Native host(const Context& s, const View& v, const Descriptor& d, bool write) {
     // Preserve the allocator's pinned flag and AXON's shared access lease.
     // Only whole rows from the same context are eligible for direct DMA.
-    PyObject* base = PyArray_BASE(v.array);
-    while (base && PyArray_Check(base)) base = PyArray_BASE(reinterpret_cast<Array*>(base));
+    PyObject* base = host_owner(v);
     if (base && Py_IS_TYPE(base, &Box<Pinned>::type)) {
         const auto& pin = Box<Pinned>::get(base);
         const auto& orig = pin.data.descriptor();
@@ -162,7 +194,7 @@ PyObject* new_buffer(const Context& s, const Descriptor& d) {
     return Box<Buffer>::make({s, s->ctx.empty(d)});
 }
 
-template<bool pinned, bool zeros = false>
+template<bool pinned, bool zeros = false, bool expression_input = false>
 PyObject* allocate(PyObject* obj, PyObject* args, PyObject* kwargs) {
     const auto& s = explicit_cuda(obj);
     Py_ssize_t m, n;
@@ -180,6 +212,7 @@ PyObject* allocate(PyObject* obj, PyObject* args, PyObject* kwargs) {
     if (code != NPY_FLOAT32 && code != NPY_FLOAT64) throw TypeError("expected native float32 or float64");
     auto d = layout(m, n, code == NPY_FLOAT32 ? 32 : 64, pinned ? -1 : s->ordinal);
     if constexpr (zeros) return Box<Buffer>::make({s, s->ctx.device_zeros(d)});
+    if constexpr (expression_input) return Box<Buffer>::make({s, s->ctx.empty(d), true});
     if (!pinned) return new_buffer(s, d);
     auto storage = s->ctx.empty(d, true);
     auto* data = storage.descriptor().data;
@@ -252,13 +285,31 @@ Native& resident(const Context& s, PyObject* obj) {
     return b.data;
 }
 
-std::vector<Native> operands(const Context& s, PyObject* seq) {
+std::vector<Native> operands(const Context& s, PyObject* seq, std::vector<std::size_t>* order = nullptr) {
     Ref tuple(PySequence_Tuple(seq));
     if (!tuple) return {};
     std::vector<Native> inputs;
-    for (Py_ssize_t i=0; i<PyTuple_GET_SIZE(tuple.get()); ++i)
-        inputs.push_back(resident(s, PyTuple_GET_ITEM(tuple.get(), i)));
-    if (inputs.size() < 2) throw std::invalid_argument("at least two matrices are required");
+    const auto count = PyTuple_GET_SIZE(tuple.get());
+    if (count < 2) throw std::invalid_argument("at least two matrices are required");
+    PyObject* shared = nullptr;
+    std::size_t index = 0;
+    for (Py_ssize_t i=0; i<count; ++i) {
+        auto* item = PyTuple_GET_ITEM(tuple.get(), i);
+        if (item == shared) {
+            order->push_back(index);
+            continue;
+        }
+        const auto& data = resident(s, item);
+        if (order) {
+            if (Box<Buffer>::get(item).expression_input) {
+                if (shared) throw std::invalid_argument("only one shared expression input is supported");
+                shared = item;
+                index = inputs.size();
+            }
+            order->push_back(inputs.size());
+        }
+        inputs.push_back(data);
+    }
     return inputs;
 }
 
@@ -361,6 +412,7 @@ template<class T>
 PyObject* prepare(PyObject* obj, PyObject* args, PyObject* kwargs) {
     const auto& s = explicit_cuda(obj);
     std::vector<Native> inputs;
+    std::vector<std::size_t> order;
     PyObject *a, *b, *out = Py_None;
     ArrayGraphMode mode{};
     int flags = 0;
@@ -369,6 +421,7 @@ PyObject* prepare(PyObject* obj, PyObject* args, PyObject* kwargs) {
         if (!PyArg_ParseTupleAndKeywords(args, kwargs, "OO|O$i:prepare_matmul", const_cast<char**>(names),
                                          &a, &b, &out, &flags)) return nullptr;
         inputs = {resident(s, a), resident(s, b)};
+        order = {0, 1};
     } else {
         static const char* names[]{"inputs", "out", "_mode", nullptr};
         const char* requested = nullptr;
@@ -382,14 +435,14 @@ PyObject* prepare(PyObject* obj, PyObject* args, PyObject* kwargs) {
             else if (name == "replay") mode = ArrayGraphMode::replay;
             else throw std::invalid_argument("expected staged, chained or replay graph mode");
         }
-        inputs = operands(s, a);
+        inputs = operands(s, a, &order);
         if (inputs.empty()) return nullptr;
     }
     const auto& first = inputs.front().descriptor();
     auto k = first.columns;
     std::vector<task::ArrayNode> nodes;
-    for (std::size_t i=1; i<inputs.size(); ++i) {
-        const auto& rhs = inputs[i].descriptor();
+    for (std::size_t i=1; i<order.size(); ++i) {
+        const auto& rhs = inputs[order[i]].descriptor();
         if (k != rhs.rows || first.precision != rhs.precision)
             throw std::invalid_argument("incompatible matrix dimensions or dtype");
         if constexpr (std::is_same_v<T, Chain>) {
@@ -397,7 +450,7 @@ PyObject* prepare(PyObject* obj, PyObject* args, PyObject* kwargs) {
             op.m = first.rows;
             op.k = k;
             using Value = task::GraphValue;
-            nodes.push_back({op, i == 1 ? Value::input(0) : Value::node(i-2), Value::input(i)});
+            nodes.push_back({op, i == 1 ? Value::input(0) : Value::node(i-2), Value::input(order[i])});
         }
         k = rhs.columns;
     }
@@ -483,11 +536,15 @@ PyObject* report(PyObject* obj, PyObject* args, PyObject* kwargs) {
     static const char* names[]{nullptr};
     if (!PyArg_ParseTupleAndKeywords(args, kwargs, ":diagnostics", const_cast<char**>(names))) return nullptr;
     const auto& s = Box<T>::get(obj);
-    if constexpr (std::is_same_v<T, Context>) return PyUnicode_FromString(s->ctx.diagnostics().c_str());
+    if constexpr (std::is_same_v<T, Context>)
+        return PyUnicode_FromString(s->exchanges.append(s->ctx.diagnostics()).c_str());
+    else if constexpr (std::is_same_v<T, Chain>)
+        return PyUnicode_FromString(s.exchanges.append(s.plan.diagnostics()).c_str());
     else return PyUnicode_FromString(s.plan.diagnostics().c_str());
 }
 
 #include "python_exchange.inc"
+#include "python_transfer.inc"
 
 template<class T>
 int register_plan(PyObject* module, const char* name) {
@@ -495,7 +552,9 @@ int register_plan(PyObject* module, const char* name) {
         method<execute<T>>("execute", "Run with bound or replacement device operands and return out."),
         method<execute_many<T>>("execute_many", "Repeat bound execution synchronously and return the final output."),
         method<report<T>>("diagnostics", "Execution counters as JSON."),
-        std::is_same_v<T, Chain> ? method<exchange>("_exchange", "Submit a complete host round trip.") : PyMethodDef{}, {}
+        std::is_same_v<T, Chain> ? method<exchange>("_exchange", "Submit a complete host round trip.") : PyMethodDef{},
+        std::is_same_v<T, Chain> ? method<prepare_transfer>("_prepare_transfer", "Reserve a bounded host transfer.") : PyMethodDef{},
+        std::is_same_v<T, Chain> ? method<run_transfer>("_transfer", "Exchange via prepared host transfer.") : PyMethodDef{}, {}
     };
     static PyGetSetDef props[]{{"out", result<T>, nullptr, "Bound device output.", nullptr}, {}};
     return Box<T>::add(module, name, methods, props);
@@ -509,6 +568,7 @@ int add(PyObject* module) {
     static PyMethodDef factory[]{method<create_context>("_device_context", "Create a shared CUDA context."), {}};
     static PyMethodDef methods[]{
         method<allocate<false>>("empty", "Reserve an uninitialized device matrix."),
+        method<allocate<false,false,true>>("_expression_input", "Reserve one repeated expression argument."),
         method<allocate<false,true>>("_zeros", "Allocate a zeroed resident matrix for calibration."),
         method<allocate<true>>("pinned", "Create a zeroed, pinned NumPy matrix."),
         method<transfer<true,false>>("upload", "Copy a NumPy matrix to a new device array."),

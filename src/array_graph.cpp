@@ -195,6 +195,10 @@ std::string ArrayGraphPlan::diagnostics() const {
       << R"(,"host_exchanges":)" << p.counts.exchanges.load()
       << R"(,"upload_bytes":)" << p.counts.upload_bytes.load()
       << R"(,"download_bytes":)" << p.counts.download_bytes.load()
+      << R"(,"tiled_exchanges":)" << p.counts.tiled.load()
+      << R"(,"tile_waits":)" << p.counts.tile_waits.load()
+      << R"(,"transfer_host_copy_bytes":)" << p.counts.transfer_host_copy.load()
+      << R"(,"resident_uploads":)" << p.counts.resident_uploads.load()
       << R"(,"staged_calls":)" << p.counts.staged.load()
       << R"(,"chained_calls":)" << p.counts.chained.load()
       << R"(,"replay_calls":)" << p.counts.replay.load()
@@ -225,7 +229,7 @@ int ArrayGraphPlan::try_exchange(std::span<const Array> inputs, Array& output, s
 }
 
 int ArrayGraphPlan::execute_impl(std::span<const Array> inputs, Array& output, std::size_t changing,
-                                 const Array* source, Array* destination) const {
+                                 const Array* source, Array* destination, axon::detail::TiledExchange* tiled) const {
     auto& p=*state_;
     expect(inputs.size()==p.count && output);
     const auto& y=output.descriptor();
@@ -269,9 +273,28 @@ int ArrayGraphPlan::execute_impl(std::span<const Array> inputs, Array& output, s
             }
             else if (auto status=step.plan.try_execute(a,b,out)) return status;
         }
-        if (p.chain) return slot.batch.run(index,inputs,output,p.counts,changing,source,destination);
+        if (p.chain) return slot.batch.run(index,inputs,output,p.counts,changing,source,destination,tiled);
     }
     ++p.counts.staged;
     return AXON_OK;
 }
 } // namespace axon::task
+
+namespace axon::detail {
+int TiledExchange::execute(const task::ArrayGraphPlan& graph, std::span<const Array> inputs,
+                           Array& out, std::size_t index) {
+    if (!graph.state_->chain || index >= inputs.size() || !out ||
+        source.empty() || source.size()!=inputs[index].descriptor().bytes ||
+        (resident ? !exclusive.empty() :
+            buffers.destination ? !exclusive.empty() : exclusive.size()!=out.descriptor().bytes))
+        throw std::invalid_argument("invalid bounded transfer");
+    if (buffers.busy.test_and_set(std::memory_order_acquire)) return AXON_NUMERIC_BUSY;
+    struct Unlock {
+        TransferBuffers& b;
+        ~Unlock() { b.busy.clear(std::memory_order_release); }
+    } guard{buffers};
+    if (buffers.failed) throw std::runtime_error("discard failed CUDA transfer");
+    auto* dest = !resident && buffers.destination ? &buffers.destination : nullptr;
+    return graph.execute_impl(inputs,out,index,nullptr,dest,this);
+}
+} // namespace axon::detail

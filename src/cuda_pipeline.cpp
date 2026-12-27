@@ -1,4 +1,5 @@
 #include <axon/cuda_pipeline.hpp>
+#include <axon/memory/budget.hpp>
 #include "cuda_engine.hpp"
 
 #include <cuda.h>
@@ -17,6 +18,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <unistd.h>
 
 namespace axon::experimental {
 namespace {
@@ -74,6 +76,12 @@ CUcontext primary(int ordinal) {
     return ctx;
 }
 
+size_t pinned_charge(size_t bytes) {
+    // All payloads are bounded by PTRDIFF_MAX via required_bytes or grow.
+    static const auto page = size_t(std::max<long>(4096, sysconf(_SC_PAGESIZE)));
+    return ((bytes + page - 1) / page) * page;
+}
+
 void host_range(const float* data, size_t count) {
     const auto address = reinterpret_cast<std::uintptr_t>(data);
     if (!data || address % alignof(float) || !count || count > PTRDIFF_MAX / sizeof(float) ||
@@ -85,25 +93,42 @@ void host_range(const float* data, size_t count) {
 struct CudaGemmPipeline::State {
     struct Slot {
         std::shared_ptr<void> host_a, host_c, a, c;
-        CUevent ready{}, done{};
+        CUevent ready{}, computed{}, done{};
     };
     std::shared_ptr<detail::CudaEngine> gpu;
     std::unique_ptr<detail::CudaKernel> kernel;
     CUcontext ctx{};
-    CUstream compute{}, upload{};
+    CUstream compute{}, upload{}, download{};
     // Every DMA endpoint, including an asynchronous snapshot, shares this
     // lifetime. Failure to drain quarantines the entire state.
+    std::shared_ptr<memory::MemoryBudget> host;
+    memory::Reservation slot_charge, staging_charge, batch_charge;
     std::shared_ptr<void> b, workspace, staging, pinned_batch;
     Trace trace;
     std::array<Slot, 2> buffers;
-    size_t depth{}, a_count{}, c_count{};
+    size_t depth{}, a_count{}, c_count{}, pinned_elements{};
+
+    // Only reserve_async(duplex) prepares these objects. The ordinary engine
+    // keeps ownership of the two original streams and all data allocations.
+    void prepare_duplex() {
+        if (download) return;
+        Current current(ctx);
+        for (auto& slot : buffers)
+            if (!slot.computed)
+                check(cuEventCreate(&slot.computed, CU_EVENT_DISABLE_TIMING), "create compute event");
+        CUstream stream{};
+        check(cuStreamCreate(&stream, CU_STREAM_NON_BLOCKING), "create download stream");
+        download = stream;
+    }
 
     ~State() {
         if (!ctx || cuCtxPushCurrent(ctx) != CUDA_SUCCESS) return;
         for (auto& slot : buffers) {
             if (slot.ready) cuEventDestroy(slot.ready);
+            if (slot.computed) cuEventDestroy(slot.computed);
             if (slot.done) cuEventDestroy(slot.done);
         }
+        if (download) cuStreamDestroy(download);
         CUcontext previous{};
         cuCtxPopCurrent(&previous);
     }
@@ -119,6 +144,7 @@ struct CudaGemmPipeline::Execution {
 // caller can wait with owner_ held. Stop and join before releasing CUDA state.
 struct CudaGemmPipeline::Queue {
     CudaGemmPipeline& pipeline;
+    memory::Reservation pageable_charge;
     std::unique_ptr<float[]> pageable;
     float* scratch{};
     TransferMode mode{};
@@ -198,7 +224,12 @@ std::size_t CudaGemmPipeline::required_bytes(size_t m, size_t k, size_t n, unsig
 
 CudaGemmPipeline::CudaGemmPipeline(int device, size_t m, size_t k, size_t n,
                                  std::span<const float> fixed_b, unsigned slots, size_t budget_bytes,
-                                 size_t pinned_budget_bytes) {
+                                 size_t pinned_budget_bytes)
+    : CudaGemmPipeline(device, m, k, n, fixed_b, slots, budget_bytes, pinned_budget_bytes, {}) {}
+
+CudaGemmPipeline::CudaGemmPipeline(int device, size_t m, size_t k, size_t n,
+                                 std::span<const float> fixed_b, unsigned slots, size_t budget_bytes,
+                                 size_t pinned_budget_bytes, std::shared_ptr<memory::MemoryBudget> host) {
     const auto peak = required_bytes(m, k, n, slots);
     if (device < 0 || fixed_b.size() != k * n)
         throw std::invalid_argument("invalid pipeline device or B size");
@@ -216,6 +247,12 @@ CudaGemmPipeline::CudaGemmPipeline(int device, size_t m, size_t k, size_t n,
     s.depth = slots;
     s.a_count = m * k;
     s.c_count = m * n;
+    s.host = std::move(host);
+    if (s.host) {
+        const auto slot = pinned_charge(s.a_count * sizeof(float)) + pinned_charge(s.c_count * sizeof(float));
+        s.slot_charge = s.host->reserve(slots * slot);
+        s.staging_charge = s.host->reserve(pinned_charge(fixed_b.size_bytes()));
+    }
     detail::CudaConfig config;
     config.device = device;
     s.gpu = detail::make_cuda_engine(config);
@@ -253,6 +290,7 @@ CudaGemmPipeline::CudaGemmPipeline(int device, size_t m, size_t k, size_t n,
         throw;
     }
     s.staging.reset();
+    s.staging_charge.reset();
 }
 
 CudaGemmPipeline::~CudaGemmPipeline() { queue_.reset(); }
@@ -260,9 +298,10 @@ CudaGemmPipeline::~CudaGemmPipeline() { queue_.reset(); }
 void CudaGemmPipeline::drain_after_failure() noexcept {
     const auto a = cuStreamSynchronize(state_->upload);
     const auto b = cuStreamSynchronize(state_->compute);
+    const auto c = state_->download ? cuStreamSynchronize(state_->download) : CUDA_SUCCESS;
     // No caller pointer is a DMA endpoint. If the driver cannot establish
     // completion, quarantine internal leases and reject any further use.
-    if (a != CUDA_SUCCESS || b != CUDA_SUCCESS) (void)state_.release();
+    if (a != CUDA_SUCCESS || b != CUDA_SUCCESS || c != CUDA_SUCCESS) (void)state_.release();
 }
 
 void CudaGemmPipeline::run(std::span<const float> input, std::span<float> output) {
@@ -286,7 +325,13 @@ void CudaGemmPipeline::run_owned(std::span<const float> input, std::span<float> 
     Current current(s.ctx);
     const auto in_bytes = s.a_count * sizeof(float), out_bytes = s.c_count * sizeof(float);
     const bool direct = async && async->mode != TransferMode::staged;
-    const bool events = async && async->mode == TransferMode::events;
+    const bool duplex = async && async->mode == TransferMode::duplex;
+    const bool events = duplex || (async && async->mode == TransferMode::events);
+    // The third stream only touches our private, capacity-checked storage.
+    if (duplex && (s.depth != 2 || !s.download || input.data() != s.pinned_batch.get() ||
+                   output.data() != input.data() + input.size() ||
+                   input.size() + output.size() > s.pinned_elements))
+        throw std::logic_error("invalid duplex pipeline reservation");
     const auto begin = async ? Clock::now() : Clock::time_point{};
     auto finish = [&](size_t i) {
         auto& slot = s.buffers[i % s.depth];
@@ -306,9 +351,10 @@ void CudaGemmPipeline::run_owned(std::span<const float> input, std::span<float> 
                 if (i >= s.depth) {
                     if (!events) finish(i - s.depth);
                     else if (s.depth == 2) {
-                        // Capture the previous generation before recording the
-                        // next ready event. One slot uses only the compute stream.
-                        check(cuStreamWaitEvent(s.upload, slot.done, 0), "wait for slot reuse");
+                        // A can be overwritten once GEMM has consumed it. In
+                        // duplex mode the previous C can still be in flight.
+                        check(cuStreamWaitEvent(s.upload, duplex ? slot.computed : slot.done, 0),
+                              "wait for input slot reuse");
                         ++async->stream_waits;
                     }
                 }
@@ -319,16 +365,32 @@ void CudaGemmPipeline::run_owned(std::span<const float> input, std::span<float> 
                 if (s.depth == 2) {
                     check(cuEventRecord(slot.ready, s.upload), "record upload");
                     check(cuStreamWaitEvent(s.compute, slot.ready, 0), "wait for upload");
+                    if (duplex && i >= s.depth) {
+                        // Capture the old C generation before recording the
+                        // next download. Reusing A and C has separate fences.
+                        check(cuStreamWaitEvent(s.compute, slot.done, 0), "wait for output slot reuse");
+                        ++async->stream_waits;
+                    }
                 }
                 s.kernel->execute(slot.a.get(), s.b.get(), slot.c.get(), s.workspace.get());
                 auto* dst = direct ? output.data() + i * s.c_count : slot.host_c.get();
-                s.gpu->copy(dst, slot.c.get(), out_bytes, detail::Transfer::d2h, false);
-                check(cuEventRecord(slot.done, s.compute), "record download");
+                if (duplex) {
+                    check(cuEventRecord(slot.computed, s.compute), "record GEMM completion");
+                    check(cuStreamWaitEvent(s.download, slot.computed, 0), "wait for GEMM");
+                    check(cuMemcpyDtoHAsync(dst, reinterpret_cast<CUdeviceptr>(slot.c.get()),
+                                            out_bytes, s.download), "pipeline download");
+                } else {
+                    s.gpu->copy(dst, slot.c.get(), out_bytes, detail::Transfer::d2h, false);
+                }
+                check(cuEventRecord(slot.done, duplex ? s.download : s.compute), "record download");
             }
         }
         if (async) async->enqueue_ns = elapsed(begin);
         Range scope(s.trace, "axon_pipeline_drain");
-        for (size_t i = count - std::min(count, s.depth); i < count; ++i) finish(i);
+        // The last completion on the ordered download stream also covers
+        // every upstream compute and upload event for this private batch.
+        if (duplex) finish(count - 1);
+        else for (size_t i = count - std::min(count, s.depth); i < count; ++i) finish(i);
     } catch (...) {
         drain_after_failure();
         state_.reset();
@@ -351,6 +413,7 @@ void CudaGemmPipeline::grow(size_t count, TransferMode target, size_t pin_budget
         target = TransferMode::staged;
         fallback = "pinned_budget";
     }
+    if (target == TransferMode::duplex) s.prepare_duplex();
     if (!queue_) {
         const auto start = Clock::now();
         queue_ = std::make_unique<Queue>(*this);
@@ -375,11 +438,17 @@ void CudaGemmPipeline::grow(size_t count, TransferMode target, size_t pin_budget
     q.capacity = 0;
     q.scratch = nullptr;
     q.pageable.reset();
+    q.pageable_charge.reset();
     s.pinned_batch.reset();
+    s.batch_charge.reset();
+    s.pinned_elements = 0;
     const auto alloc_begin = Clock::now();
     if (pin) {
         try {
+            memory::Reservation charge;
+            if (s.host) charge = s.host->reserve(pinned_charge(bytes));
             s.pinned_batch = s.gpu->allocate(bytes, true);
+            s.batch_charge = std::move(charge);
         } catch (const std::bad_alloc&) {
             fallback = "pinned_oom";
         } catch (const std::runtime_error& error) {
@@ -389,7 +458,10 @@ void CudaGemmPipeline::grow(size_t count, TransferMode target, size_t pin_budget
     }
     if (!s.pinned_batch) {
         target = TransferMode::staged;
+        memory::Reservation charge;
+        if (s.host) charge = s.host->reserve(bytes);
         q.pageable = std::make_unique_for_overwrite<float[]>(elements);
+        q.pageable_charge = std::move(charge);
     }
     q.allocation_ns = elapsed(alloc_begin);
     q.first_touch_ns = 0;
@@ -402,6 +474,7 @@ void CudaGemmPipeline::grow(size_t count, TransferMode target, size_t pin_budget
     q.mode = target;
     q.fallback = fallback;
     q.scratch = s.pinned_batch ? static_cast<float*>(s.pinned_batch.get()) : q.pageable.get();
+    if (s.pinned_batch) s.pinned_elements = elements;
     q.capacity = elements;
     ++q.allocations;
 }
@@ -410,8 +483,11 @@ void CudaGemmPipeline::reserve_async(size_t count, size_t pinned_budget, Transfe
     std::unique_lock lock(owner_, std::try_to_lock);
     if (!lock || (queue_ && queue_->pending)) throw std::logic_error("pipeline busy");
     if (!state_) throw std::runtime_error("pipeline unavailable after CUDA failure");
-    if (mode != TransferMode::staged && mode != TransferMode::pinned && mode != TransferMode::events)
+    if (mode != TransferMode::staged && mode != TransferMode::pinned &&
+        mode != TransferMode::events && mode != TransferMode::duplex)
         throw std::invalid_argument("invalid pipeline transfer mode");
+    if (mode == TransferMode::duplex && slots_ != 2)
+        throw std::invalid_argument("duplex transfers require two slots");
     const auto start = Clock::now();
     grow(count, mode, pinned_budget, true);
     queue_->prepare_ns = elapsed(start);
@@ -512,7 +588,8 @@ std::string CudaGemmPipeline::diagnostics() {
     stream << R"(,"async_bytes":)" << bytes
            << R"(,"async_pinned_bytes":)" << (pinned ? bytes : 0)
            << R"(,"allocations":)" << q.allocations
-           << R"(,"transfer":")" << (q.mode == TransferMode::events ? "events" : pinned ? "pinned" : "staged")
+           << R"(,"transfer":")" << (q.mode == TransferMode::duplex ? "duplex" :
+                                    q.mode == TransferMode::events ? "events" : pinned ? "pinned" : "staged")
            << R"(","fallback":")" << q.fallback << R"(","pending":)" << (q.pending ? "true" : "false")
            << R"(,"reserve_ns":)" << q.prepare_ns
            << R"(,"worker_start_ns":)" << q.worker_start_ns
