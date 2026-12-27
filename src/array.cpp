@@ -1,4 +1,5 @@
 #include <axon/array.hpp>
+#include "array_batch.hpp"
 #include "array_selection.hpp"
 #include "cuda_engine.hpp"
 #include "numeric_validation.hpp"
@@ -49,10 +50,10 @@ bool overlap(const Desc& a, const Desc& b) {
     return x < y + b.bytes && y < x + a.bytes;
 }
 struct Traffic {
-    std::atomic<std::uint64_t> h2d{}, d2h{}, d2d{}, host{}, calls{};
+    std::atomic<std::uint64_t> h2d{}, d2h{}, d2d{}, host{}, mapped{}, calls{};
     void report(std::ostream& s) const {
         s << "\"h2d_bytes\":" << h2d << ",\"d2h_bytes\":" << d2h << ",\"d2d_bytes\":" << d2d
-          << ",\"host_copy_bytes\":" << host << ",\"calls\":" << calls;
+          << ",\"host_copy_bytes\":" << host << ",\"mapped_bytes\":" << mapped << ",\"calls\":" << calls;
     }
 };
 struct Allocation {
@@ -82,6 +83,7 @@ struct ArrayState {
     ArrayOptions config;
     Budget host, pinned, device;
     bool strict;
+    bool realtime{};
     std::shared_ptr<RuntimeResources> resources;
     std::mutex tuning, comparing;
     std::map<std::string, Comparison> choices;
@@ -98,7 +100,9 @@ struct ArrayState {
         if (!engine) {
 #ifdef AXON_HAS_CUDA
             if (resources) device=resources->region(id,config.device_bytes);
-            engine = make_cuda_engine({id, config.latency_sms, config.chunk_bytes});
+            engine = make_cuda_engine({id, config.latency_sms, config.chunk_bytes,
+                                       config.latency_polls, config.bulk_polls,
+                                       config.chunks_per_wait, config.mapped_io});
             ordinal = id;
 #else
             throw NumericError(AXON_NUMERIC_UNAVAILABLE, "CUDA backend not built");
@@ -195,11 +199,18 @@ void move_rows(void* dst, std::size_t dst_stride, const void* src, std::size_t s
 ArrayContext Runtime::arrays(const ArrayOptions& config) const { return ArrayContext(*this, config); }
 ArrayContext Runtime::arrays() const { return arrays({}); }
 int ArrayContext::preferred_device() const noexcept { return state_->config.device; }
+ArrayGraphMode ArrayContext::graph_mode() const noexcept { return state_->config.graph_mode; }
 Budget ArrayContext::managed_budget() const { return state_->host; }
 ArrayContext::ArrayContext(const Runtime& rt, ArrayOptions config) {
     (void)rt.plan();
     require(config.device >= -2 && (!config.latency_sms || config.device >= 0),
             "green contexts require a specific CUDA device");
+    require(config.latency_polls >= -1 && config.latency_polls <= 256 &&
+            config.bulk_polls >= -1 && config.bulk_polls <= 256 &&
+            config.chunks_per_wait && config.chunks_per_wait <= 64 &&
+            (config.chunk_bytes || config.chunks_per_wait == 1) &&
+            (config.graph_mode == ArrayGraphMode::staged || config.graph_mode == ArrayGraphMode::chained ||
+             config.graph_mode == ArrayGraphMode::replay), "invalid array CUDA execution options");
     state_ = std::allocate_shared<detail::ArrayState>(memory::BudgetAllocator<detail::ArrayState>{rt.managed_budget()},
         rt, config, rt.options_.pool_policy == PoolPolicy::required);
     auto region = [&](int device, std::size_t limit) {
@@ -207,6 +218,7 @@ ArrayContext::ArrayContext(const Runtime& rt, ArrayOptions config) {
         return std::make_shared<memory::MemoryBudget>(limit);
     };
     state_->resources = rt.options_.resources;
+    state_->realtime = rt.options_.realtime.has_value();
     state_->pinned = config.device == -1 ? std::make_shared<memory::MemoryBudget>(0) :
                      region(-1, config.pinned_bytes);
     state_->device = std::make_shared<memory::MemoryBudget>(config.device_bytes);
@@ -369,6 +381,7 @@ struct ArrayOperation {
         // Mutable or foreign arrays must be uploaded on every invocation.
         std::weak_ptr<void> uploaded[2];
         std::unique_ptr<CudaKernel> kernel;
+        unsigned mapped{}; // effective mask for this binding, also used on replay
     };
     std::shared_ptr<ArrayState> state;
     NumericOptions spec;
@@ -376,6 +389,7 @@ struct ArrayOperation {
     bool bulk;
     Desc layout[3];
     bool pinned[3];
+    unsigned mapped_mask{};
     std::optional<NumericPlan> cpu;
     std::vector<Slot,memory::BudgetAllocator<Slot>> slots;
     std::atomic<std::uint64_t> free{};
@@ -391,6 +405,9 @@ struct ArrayOperation {
             require(v && v.storage_->state == state && same_shape(v.desc_,layout[i]) &&
                 v.desc_.device == layout[i].device && v.desc_.stride == layout[i].stride &&
                 (device < 0 || v.pinned() == pinned[i]), "array plan layout or context mismatch");
+            if (v.desc_.device >= 0 && spec.op != AXON_NUMERIC_MATMUL)
+                require(reinterpret_cast<uintptr_t>(v.desc_.data) % (spec.precision/4) == 0,
+                        "cuFFT requires complex-aligned device arrays");
         }
         require(out && out.desc_.writable && !out.immutable(), "read-only output");
         require(!overlap(a.desc_,out.desc_) && !overlap(b.desc_,out.desc_), "output overlaps input", AXON_ALIAS);
@@ -454,6 +471,15 @@ struct ArrayOperation {
                 for (unsigned i=0;i<3;++i) {
                     const auto& d=layout[i];
                     if (!d.data || d.device>=0) continue;
+                    // Mapped addresses are only granted to packed AXON-owned,
+                    // pinned operands. IRFFT preserves its input via D2D.
+                    if (gpu.mapped_io() && pinned[i] && d.stride==d.columns &&
+                        !(i==0 && o.op==AXON_NUMERIC_IRFFT)) {
+                        mapped_mask |= 1u << i;
+                        // A real row view can become misaligned on rebind.
+                        // Keep a preallocated staging buffer for that case.
+                        if (o.op==AXON_NUMERIC_MATMUL || d.complex_data) continue;
+                    }
                     const auto n=d.rows*d.columns*element(d);
                     slot.dev[i]=state->allocate(n,false);
                     if (!pinned[i]) slot.stage[i]=state->allocate(n,true);
@@ -468,49 +494,87 @@ struct ArrayOperation {
         free.store(~std::uint64_t{} >> (64-o.slots));
     }
 
-    void run_gpu(Slot& slot, const Array& a, const Array& b, Array& out) {
+    // Caller owns the lane and this slot until complete_gpu. During capture
+    // only packed, AXON-owned pinned endpoints and device buffers are used.
+    void enqueue_gpu(Slot& slot, const Array& a, const Array& b, Array& out, bool recording=false) {
         const Desc args[]{a.desc_,b.desc_,out.desc_};
         const Array* inputs[]{&a,&b};
         void* data[3]{};
         auto& gpu = *state->engine;
         auto& t = state->traffic;
+        slot.mapped=mapped_mask;
+        for (unsigned i=0;i<3;++i) {
+            const auto& d=args[i];
+            data[i]=d.data;
+            if (!d.data || d.device >= 0) continue;
+            if (slot.mapped & (1u<<i)) {
+                if (spec.op==AXON_NUMERIC_MATMUL ||
+                    reinterpret_cast<uintptr_t>(d.data) % (spec.precision/4) == 0) continue;
+                slot.mapped &= ~(1u<<i);
+            }
+            data[i]=slot.dev[i].data.get();
+            if (i == 2) continue;
+            if (recording) {
+                gpu.copy(data[i],d.data,d.bytes,Transfer::h2d,bulk);
+                continue;
+            }
+            if (inputs[i]->immutable() && slot.uploaded[i].lock().get() == d.data) {
+                reused_h2d += d.rows*d.columns*element(d);
+                continue;
+            }
+            // Invalidate before the first write, including failed transfers.
+            slot.uploaded[i].reset();
+            auto* p = slot.stage[i].data.get();
+            if (p) move_rows(p,d.columns,d.data,d.stride,d,nullptr,Transfer::h2d,false,t,&traffic);
+            move_rows(data[i],d.columns,p ? p : d.data,p ? d.columns : d.stride,d,&gpu,
+                      Transfer::h2d,bulk,t,&traffic);
+        }
+        slot.kernel->execute(data[0],data[1],data[2],slot.workspace.data.get(),slot.mapped);
+        const auto& z=args[2];
+        if (z.device < 0 && !(slot.mapped & 4)) {
+            auto* p=slot.stage[2].data.get();
+            if (recording) gpu.copy(z.data,data[2],z.bytes,Transfer::d2h,bulk);
+            else move_rows(p ? p : z.data,z.columns,data[2],z.columns,z,&gpu,Transfer::d2h,bulk,t,&traffic);
+        }
+    }
+
+    void complete_gpu(Slot& slot, const Array& a, const Array& b, Array& out, bool replayed=false) {
+        const Array* args[]{&a,&b,&out};
+        auto& t=state->traffic;
+        const auto& z=out.desc_;
+        if (auto* p=slot.stage[2].data.get())
+            move_rows(z.data,z.columns,p,z.columns,z,nullptr,Transfer::d2h,bulk,t,&traffic);
+        if (spec.op==AXON_NUMERIC_IRFFT) {
+            traffic.d2d += a.desc_.bytes;
+            t.d2d += a.desc_.bytes;
+        }
+        for (unsigned i=0;i<3;++i) {
+            const auto& v=*args[i];
+            const auto& d=v.desc_;
+            if (!d.data || d.device>=0) continue;
+            if (slot.mapped & (1u<<i)) {
+                traffic.mapped += d.bytes;
+                t.mapped += d.bytes;
+            } else if (replayed) {
+                // Graph launches bypass move_rows. Count transfers on each
+                // completed launch, never when merely recording a graph.
+                (i==2 ? traffic.d2h : traffic.h2d) += d.bytes;
+                (i==2 ? t.d2h : t.h2d) += d.bytes;
+            } else if (i<2 && v.immutable()) {
+                slot.uploaded[i] = std::shared_ptr<void>(v.storage_,d.data);
+            }
+        }
+    }
+
+    void run_gpu(Slot& slot, const Array& a, const Array& b, Array& out) {
         std::lock_guard guard(state->lane[bulk]);
         try {
-            for (unsigned i=0;i<3;++i) {
-                const auto& d=args[i];
-                data[i]=d.data;
-                if (!d.data || d.device >= 0) continue;
-                data[i]=slot.dev[i].data.get();
-                if (i == 2) continue;
-                if (inputs[i]->immutable() && slot.uploaded[i].lock().get() == d.data) {
-                    reused_h2d += d.rows*d.columns*element(d);
-                    continue;
-                }
-                // Invalidate before the first write, including failed transfers.
-                slot.uploaded[i].reset();
-                auto* p = slot.stage[i].data.get();
-                if (p) move_rows(p,d.columns,d.data,d.stride,d,nullptr,Transfer::h2d,bulk,t,&traffic);
-                move_rows(data[i],d.columns,p ? p : d.data,p ? d.columns : d.stride,d,&gpu,
-                          Transfer::h2d,bulk,t,&traffic);
-            }
-            slot.kernel->execute(data[0],data[1],data[2],slot.workspace.data.get());
-            if (spec.op == AXON_NUMERIC_IRFFT) {
-                traffic.d2d += args[0].bytes;
-                t.d2d += args[0].bytes;
-            }
-            const auto& z=args[2];
-            auto* p=slot.stage[2].data.get();
-            if (z.device < 0)
-                move_rows(p ? p : z.data,z.columns,data[2],z.columns,z,&gpu,Transfer::d2h,bulk,t,&traffic);
-            gpu.synchronize(bulk);
-            if (p) move_rows(z.data,z.columns,p,z.columns,z,nullptr,Transfer::d2h,bulk,t,&traffic);
-            for (unsigned i=0;i<2;++i) {
-                if (args[i].device < 0 && inputs[i]->immutable())
-                    slot.uploaded[i] = std::shared_ptr<void>(inputs[i]->storage_,args[i].data);
-            }
+            enqueue_gpu(slot,a,b,out);
+            state->engine->synchronize(bulk);
+            complete_gpu(slot,a,b,out);
         } catch (...) {
             out.storage_->valid=false;
-            gpu.synchronize(bulk);
+            state->engine->synchronize(bulk);
             throw;
         }
     }
@@ -544,6 +608,86 @@ struct ArrayOperation {
         return AXON_OK;
     }
 };
+
+int ArrayBatch::run(std::size_t frame, std::span<const Array> inputs, Array& output,
+                    GraphCounts& counts) try {
+    auto& first=*calls.front().plan->op_;
+    auto& state=*first.state;
+    auto& gpu=*state.engine;
+    const bool bulk=first.bulk;
+
+    // All external inputs have read leases. The intermediates, plans and
+    // workspaces are private to this frame, including on the error path.
+    Access write(output.storage_.get(),true,output.desc_.bytes);
+    std::lock_guard guard(state.lane[bulk]);
+
+    // An aliased weak reference checks both the lifetime of the allocation
+    // and the offset of a row view. Never retain the user's example arrays.
+    bool eligible=!bindings.empty() && !disabled && !state.realtime &&
+                  !state.config.chunk_bytes && !state.config.latency_sms;
+    bool stable=eligible;
+    if (eligible) {
+        for (std::size_t i=0;i<bindings.size();++i) {
+            const auto& v=i==inputs.size() ? output : inputs[i];
+            if (!v.storage_->gpu.data || (v.desc_.device<0 &&
+                (!v.pinned() || v.immutable() || v.desc_.stride!=v.desc_.columns))) {
+                eligible=false;
+                break;
+            }
+            if (bindings[i].lock().get()!=v.desc_.data) stable=false;
+        }
+        if (!eligible || !stable) replay.reset();
+    }
+    auto enqueue=[&](bool recording) {
+        for (const auto& call : calls) {
+            auto& op=*call.plan->op_;
+            op.enqueue_gpu(op.slots[frame],*call.a,*call.b,*call.out,recording);
+        }
+    };
+    try {
+        // Warm the exact operands once before attempting capture. Capture
+        // failure may fall back only before any graph has been launched.
+        if (eligible && stable && !replay) {
+            replay=gpu.capture(bulk,[](void* arg) {
+                (*static_cast<decltype(enqueue)*>(arg))(true);
+            },&enqueue);
+            if (replay) ++counts.captures;
+            else {
+                disabled=true;
+                ++counts.failures;
+            }
+        }
+        if (eligible && replay) replay->launch();
+        else enqueue(false);
+        gpu.synchronize(bulk);
+        for (const auto& call : calls) {
+            auto& op=*call.plan->op_;
+            op.complete_gpu(op.slots[frame],*call.a,*call.b,*call.out,bool(replay));
+            ++op.traffic.calls;
+            ++state.traffic.calls;
+        }
+        if (eligible && !stable) {
+            for (std::size_t i=0;i<bindings.size();++i) {
+                const auto& v=i==inputs.size() ? output : inputs[i];
+                bindings[i]=std::shared_ptr<void>(v.storage_,v.desc_.data);
+            }
+        }
+    } catch (...) {
+        // No retry here: a failed submission may have already written data.
+        output.storage_->valid=false;
+        disabled=true;
+        auto failed=std::move(replay);
+        gpu.synchronize(bulk);
+        throw;
+    }
+    write.publish();
+    if (replay) ++counts.replay;
+    else ++counts.chained;
+    return AXON_OK;
+} catch (const NumericError& e) {
+    if (e.status==AXON_NUMERIC_BUSY) return e.status;
+    throw;
+}
 } // namespace detail
 
 #include "array_calibration.inc"
@@ -580,6 +724,14 @@ Array ArrayContext::transform(std::uint32_t op,const Array& in,std::size_t n) co
 }
 ArrayPlan::ArrayPlan(std::shared_ptr<detail::ArrayOperation> p) : op_(std::move(p)) {}
 int ArrayPlan::device() const { return op_->device; }
+const char* ArrayPlan::provider_name() const noexcept {
+    static constexpr const char* names[]{"auto","axon","openblas","onemkl"};
+    if (op_->cpu) return names[op_->cpu->provider()];
+    return op_->spec.op == AXON_NUMERIC_MATMUL ? "cublas" : "cufft";
+}
+const char* ArrayPlan::kernel_name() const noexcept {
+    return op_->cpu ? op_->cpu->kernel_name() : provider_name();
+}
 void ArrayPlan::validate(const Array& a,const Array& b,const Array& out) const {
     op_->check(a,b,out);
 }
@@ -601,10 +753,9 @@ void ArrayPlan::execute(const Array& a,const Array& b,Array& out) const {
 }
 std::string ArrayPlan::diagnostics() const {
     auto& p=*op_;
-    const char* names[]{"auto","axon","openblas","onemkl"};
     std::ostringstream s;
     s << "{\"device\":" << p.device << ",\"provider\":\"" <<
-        (p.cpu ? names[p.cpu->provider()] : p.spec.op==AXON_NUMERIC_MATMUL ? "cublas" : "cufft")
+        provider_name()
       << "\",\"workspace_bytes\":" << p.workspace << ",\"slots\":" << p.spec.slots
       << ",\"bulk\":" << (p.bulk ? "true" : "false") << ",";
     p.traffic.report(s);

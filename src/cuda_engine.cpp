@@ -23,6 +23,7 @@ namespace axon::detail {
 namespace {
 using std::size_t;
 using std::uintptr_t;
+constexpr unsigned event_polls = AXON_CUDA_EVENT_POLLS;
 
 void check(CUresult code, const char* action) {
     if (code == CUDA_SUCCESS) return;
@@ -68,13 +69,16 @@ public:
     explicit operator bool() const { return pushed_; }
 };
 
-struct Lane {
+struct alignas(64) Lane {
     CUgreenCtx green{};
     CUstream stream{};
     CUevent completed{};
     unsigned sms{};
     int priority{};
-    std::atomic<size_t> chunks{};
+    unsigned polls{};
+    bool recording{}; // protected by the owning array context's lane lock
+    size_t recorded_chunks{};
+    std::atomic<size_t> chunks{}, query_hits{}, blocking_waits{};
 
     void create(CUdevice device, CUdevResource* resource) {
         if (resource) {
@@ -99,6 +103,17 @@ struct Lane {
     // Only this lane is fenced. The scheduler owns the lane until completion.
     void wait() {
         check(cuEventRecord(completed, stream), "cuEventRecord");
+        // Avoid a sleep/wakeup for short work. Never spin until completion.
+        for (unsigned i = 0; i != polls; ++i) {
+            const auto status = cuEventQuery(completed);
+            if (status == CUDA_SUCCESS) {
+                query_hits.fetch_add(1, std::memory_order_relaxed);
+                return;
+            }
+            if (status != CUDA_ERROR_NOT_READY) check(status, "cuEventQuery");
+        }
+        // Count transitions to the blocking API, not inferred host sleeps.
+        blocking_waits.fetch_add(1, std::memory_order_relaxed);
         check(cuEventSynchronize(completed), "cuEventSynchronize");
     }
     void destroy() noexcept {
@@ -112,6 +127,7 @@ struct Lane {
 struct Engine final : CudaEngine, std::enable_shared_from_this<Engine> {
     struct Allocation { size_t bytes; bool pinned; };
     CudaConfig config;
+    bool mapped{};
     CUdevice device{};
     CUcontext primary{};
     Lane lanes[2];
@@ -130,6 +146,15 @@ struct Engine final : CudaEngine, std::enable_shared_from_this<Engine> {
 
     void init(CudaConfig c) {
         require(c.device >= 0 && c.chunk_bytes <= PTRDIFF_MAX, "invalid CUDA configuration");
+        auto budget = [](int polls) {
+            require(polls >= -1 && polls <= 256, "CUDA event polls must be -1 or 0..256");
+            return polls < 0 ? event_polls : static_cast<unsigned>(polls);
+        };
+        lanes[0].polls = budget(c.latency_polls);
+        lanes[1].polls = budget(c.bulk_polls);
+        require(c.chunks_per_wait >= 1 && c.chunks_per_wait <= 64 &&
+                (c.chunk_bytes || c.chunks_per_wait == 1),
+                "CUDA chunks per wait must be 1..64 and 1 without chunking");
         config = c;
         check(cuInit(0), "cuInit");
         check(cuDeviceGet(&device, config.device), "cuDeviceGet");
@@ -140,6 +165,9 @@ struct Engine final : CudaEngine, std::enable_shared_from_this<Engine> {
         };
         const int major = attribute(CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR);
         const int minor = attribute(CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR);
+        mapped = c.mapped_io && attribute(CU_DEVICE_ATTRIBUTE_INTEGRATED) &&
+                 attribute(CU_DEVICE_ATTRIBUTE_CAN_MAP_HOST_MEMORY) &&
+                 attribute(CU_DEVICE_ATTRIBUTE_UNIFIED_ADDRESSING);
         const auto sms = unsigned(attribute(CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT));
         require(c.latency_sms < sms, "CUDA split must leave SMs for bulk");
 #if CUDA_VERSION >= 13000
@@ -183,6 +211,8 @@ struct Engine final : CudaEngine, std::enable_shared_from_this<Engine> {
             ",\"async_engines\":" + std::to_string(attribute(CU_DEVICE_ATTRIBUTE_ASYNC_ENGINE_COUNT)) +
             ",\"integrated\":" + std::to_string(attribute(CU_DEVICE_ATTRIBUTE_INTEGRATED)) +
             ",\"can_map_host\":" + std::to_string(attribute(CU_DEVICE_ATTRIBUTE_CAN_MAP_HOST_MEMORY)) +
+            ",\"mapped_io_requested\":" + (c.mapped_io ? "true" : "false") +
+            ",\"mapped_io\":" + (mapped ? "true" : "false") +
             ",\"pageable_access\":" + std::to_string(attribute(CU_DEVICE_ATTRIBUTE_PAGEABLE_MEMORY_ACCESS)) +
             ",\"green\":" + (c.latency_sms ? "true" : "false") +
             ",\"requested_latency_sms\":" + std::to_string(c.latency_sms) +
@@ -190,7 +220,11 @@ struct Engine final : CudaEngine, std::enable_shared_from_this<Engine> {
             ",\"bulk_sms\":" + std::to_string(lanes[1].sms) +
             ",\"latency_priority\":" + std::to_string(lanes[0].priority) +
             ",\"bulk_priority\":" + std::to_string(lanes[1].priority) +
+            ",\"event_polls\":" + std::to_string(event_polls) +
+            ",\"latency_polls\":" + std::to_string(lanes[0].polls) +
+            ",\"bulk_polls\":" + std::to_string(lanes[1].polls) +
             ",\"chunk_bytes\":" + std::to_string(c.chunk_bytes) +
+            ",\"chunks_per_wait\":" + std::to_string(c.chunks_per_wait) +
             ",\"work_queue_partition\":false,\"deadline_guarantee\":false";
     }
     ~Engine() override {
@@ -208,6 +242,10 @@ struct Engine final : CudaEngine, std::enable_shared_from_this<Engine> {
     std::string diagnostics() const override {
         return info + ",\"latency_chunks\":" + std::to_string(lanes[0].chunks.load()) +
             ",\"bulk_chunks\":" + std::to_string(lanes[1].chunks.load()) +
+            ",\"latency_query_hits\":" + std::to_string(lanes[0].query_hits.load()) +
+            ",\"bulk_query_hits\":" + std::to_string(lanes[1].query_hits.load()) +
+            ",\"latency_blocking_waits\":" + std::to_string(lanes[0].blocking_waits.load()) +
+            ",\"bulk_blocking_waits\":" + std::to_string(lanes[1].blocking_waits.load()) +
             ",\"bulk_deferrals\":" + std::to_string(deferred.load()) +
             ",\"poisoned\":" + (poisoned.load() ? "true}" : "false}");
     }
@@ -216,18 +254,27 @@ struct Engine final : CudaEngine, std::enable_shared_from_this<Engine> {
     // Any failure after a successful enqueue must drain prior work before
     // ownership is returned to the caller, including partially copied batches.
     template<class F>
-    void submit(bool bulk, F operation) {
+    void submit(bool bulk, F operation, bool fence=false) {
         Current current(primary);
-        if (poisoned.load()) throw std::runtime_error("CUDA engine failed to drain a stream");
         auto& lane = lanes[bulk];
+        if (poisoned.load()) {
+            // The other lane may have failed after we submitted work. Refuse
+            // new work but still drain this lane before releasing its leases.
+            if (fence) check(cuStreamSynchronize(lane.stream), "cuStreamSynchronize after error");
+            throw std::runtime_error("CUDA engine failed to drain a stream");
+        }
         try {
             operation(lane);
         } catch (...) {
-            if (cuStreamSynchronize(lane.stream) != CUDA_SUCCESS) poisoned = true;
+            // During capture no commands are running. End the capture before
+            // attempting to synchronize or query the stream.
+            if (!lane.recording && cuStreamSynchronize(lane.stream) != CUDA_SUCCESS) poisoned = true;
             throw;
         }
     }
-    void synchronize(bool bulk) override { submit(bulk, [](Lane& lane) { lane.wait(); }); }
+    void synchronize(bool bulk) override { submit(bulk, [](Lane& lane) { lane.wait(); }, true); }
+    bool mapped_io() const noexcept override { return mapped; }
+    std::unique_ptr<CudaReplay> capture(bool bulk, void (*enqueue)(void*), void* arg) override;
 
     void release(void* ptr, bool pinned) noexcept {
         {
@@ -246,7 +293,7 @@ struct Engine final : CudaEngine, std::enable_shared_from_this<Engine> {
         if (poisoned.load()) throw std::runtime_error("CUDA engine unavailable");
         void* p{};
         if (pinned) {
-            check(cuMemHostAlloc(&p, bytes, 0), "cuMemHostAlloc");
+            check(cuMemHostAlloc(&p, bytes, mapped ? CU_MEMHOSTALLOC_DEVICEMAP : 0), "cuMemHostAlloc");
         } else {
             CUdeviceptr ptr{};
             check(cuMemAlloc(&ptr, bytes), "cuMemAlloc");
@@ -256,6 +303,11 @@ struct Engine final : CudaEngine, std::enable_shared_from_this<Engine> {
             engine->release(ptr, pinned);
         });
         if (pinned) {
+            if (mapped) {
+                CUdeviceptr alias{};
+                check(cuMemHostGetDevicePointer(&alias, p, 0), "cuMemHostGetDevicePointer");
+                require(alias == address(p), "mapped host allocation requires unified addressing");
+            }
             std::memset(p, 0, bytes);
         } else {
             std::lock_guard init_guard(initialization);
@@ -315,6 +367,7 @@ struct Engine final : CudaEngine, std::enable_shared_from_this<Engine> {
             require(contains(dst, n, kind == Transfer::d2h) && contains(src, n, kind == Transfer::h2d) &&
                     !overlap(dst, n, src, n), "invalid CUDA transfer range, kind or overlap");
             const auto chunk = bulk && config.chunk_bytes ? config.chunk_bytes : n;
+            unsigned pending = 0;
             for (size_t offset = 0; offset < n;) {
                 const auto bytes = std::min(chunk, n - offset);
                 std::unique_lock guard(dma, std::defer_lock);
@@ -346,19 +399,78 @@ struct Engine final : CudaEngine, std::enable_shared_from_this<Engine> {
                 else
                     check(cuMemcpyDtoDAsync(address(dst) + offset, address(src) + offset,
                                             bytes, lane.stream), "cuMemcpyDtoDAsync");
-                lane.chunks.fetch_add(1, std::memory_order_relaxed);
+                if (lane.recording) ++lane.recorded_chunks;
+                else lane.chunks.fetch_add(1, std::memory_order_relaxed);
                 offset += bytes;
                 if (latency_transfer && !bulk)
                     check(cuEventRecord(latency_transfer, lane.stream), "cuEventRecord");
                 if (guard.owns_lock()) guard.unlock();
-                // Do not put the entire bulk transfer on the DMA queue ahead
-                // of a short latency-sensitive transfer.
-                if (latency_transfer && bulk) lane.wait();
+                // Recheck latency admission for every chunk. Bound outstanding
+                // work within each copy and always drain the final partial group.
+                if (latency_transfer && bulk && (++pending == config.chunks_per_wait || offset == n)) {
+                    lane.wait();
+                    pending = 0;
+                }
             }
         });
     }
     std::unique_ptr<CudaKernel> prepare(const NumericOptions&, bool bulk) override;
 };
+
+struct Replay final : CudaReplay {
+    std::shared_ptr<Engine> engine;
+    bool bulk;
+    CUgraphExec executable{};
+    size_t chunks{};
+
+    Replay(std::shared_ptr<Engine> owner, bool background)
+        : engine(std::move(owner)), bulk(background) {}
+    ~Replay() override {
+        Current current(engine->primary, false);
+        if (current && executable) cuGraphExecDestroy(executable);
+    }
+    void launch() override {
+        engine->submit(bulk, [&](Lane& lane) {
+            check(cuGraphLaunch(executable, lane.stream), "cuGraphLaunch");
+            lane.chunks.fetch_add(chunks, std::memory_order_relaxed);
+        });
+    }
+};
+
+std::unique_ptr<CudaReplay> Engine::capture(bool bulk, void (*enqueue)(void*), void* arg) {
+    if (config.chunk_bytes || config.latency_sms) return {};
+    Current current(primary);
+    if (poisoned.load()) throw std::runtime_error("CUDA engine unavailable");
+    auto& lane=lanes[bulk];
+    auto replay=std::make_unique<Replay>(shared_from_this(),bulk);
+    struct Graph {
+        CUgraph handle{};
+        ~Graph() { if (handle) cuGraphDestroy(handle); }
+    } graph;
+    auto rc=cuStreamBeginCapture(lane.stream,CU_STREAM_CAPTURE_MODE_THREAD_LOCAL);
+    if (rc==CUDA_ERROR_NOT_SUPPORTED || rc==CUDA_ERROR_STREAM_CAPTURE_UNSUPPORTED) return {};
+    check(rc,"cuStreamBeginCapture");
+    lane.recorded_chunks=0;
+    lane.recording=true;
+    try {
+        enqueue(arg);
+    } catch (...) {
+        lane.recording=false;
+        rc=cuStreamEndCapture(lane.stream,&graph.handle);
+        if (rc==CUDA_ERROR_STREAM_CAPTURE_INVALIDATED) return {};
+        check(rc,"cuStreamEndCapture");
+        throw;
+    }
+    lane.recording=false;
+    rc=cuStreamEndCapture(lane.stream,&graph.handle);
+    if (rc==CUDA_ERROR_STREAM_CAPTURE_INVALIDATED) return {};
+    check(rc,"cuStreamEndCapture");
+    rc=cuGraphInstantiate(&replay->executable,graph.handle,0);
+    if (rc==CUDA_ERROR_NOT_SUPPORTED || rc==CUDA_ERROR_OUT_OF_MEMORY) return {};
+    check(rc,"cuGraphInstantiate");
+    replay->chunks=lane.recorded_chunks;
+    return replay;
+}
 
 struct Kernel final : CudaKernel {
     static constexpr size_t blas_bytes = 4 * 1024 * 1024;
@@ -401,8 +513,9 @@ struct Kernel final : CudaKernel {
                      op.op == AXON_NUMERIC_IFFT) && !op.m && !op.k && !op.lda && !op.ldb &&
                     !(op.inplace && (forward_real || inverse_real)) && op.n <= INT_MAX &&
                     validation::length_status<T>(op.n) == AXON_OK, "invalid CUDA FFT layout");
-            if (!forward_real) a_alignment *= 2;
-            if (!inverse_real) out_alignment *= 2;
+            // cuFFT requires complex alignment on both sides of a real FFT.
+            a_alignment *= 2;
+            out_alignment *= 2;
             const size_t spec = 2 * (op.n / 2 + 1);
             a_bytes = (forward_real ? op.n : inverse_real ? spec : 2 * op.n) * sizeof(T);
             out_bytes = (inverse_real ? op.n : forward_real ? spec : 2 * op.n) * sizeof(T);
@@ -471,18 +584,25 @@ struct Kernel final : CudaKernel {
         }
         if (blas) { // AXON's inverse is normalized. cuFFT performs an unscaled inverse.
             const T scale = T{1} / static_cast<T>(op.n);
-            const int count = int(out_bytes / sizeof(T));
-            if constexpr (sizeof(T) == 4) check(cublasSscal(blas, count, &scale, out, 1), "cublasSscal");
-            else check(cublasDscal(blas, count, &scale, out, 1), "cublasDscal");
+            // A valid 2^30-point complex IFFT has 2^31 real components.
+            const auto count = static_cast<std::int64_t>(out_bytes / sizeof(T));
+            if constexpr (sizeof(T) == 4)
+                check(cublasSscal_64(blas, count, &scale, out, 1), "cublasSscal_64");
+            else check(cublasDscal_64(blas, count, &scale, out, 1), "cublasDscal_64");
         }
     }
 
-    void execute(const void* a, const void* b, void* out, void* workspace) override {
+    void execute(const void* a, const void* b, void* out, void* workspace,
+                 unsigned mapped_mask) override {
         engine->submit(bulk, [&](Lane& lane) {
             const auto bytes = workspace_bytes();
-            require(engine->contains(a, a_bytes) && engine->contains(out, out_bytes) &&
+            require(!mapped_mask || (engine->mapped && mapped_mask<8 &&
+                    !(mapped_mask & 1 && op.op==AXON_NUMERIC_IRFFT) &&
+                    (!(mapped_mask & 2) || b_bytes)), "invalid mapped CUDA operands");
+            require(engine->contains(a, a_bytes, mapped_mask & 1) &&
+                    engine->contains(out, out_bytes, mapped_mask & 4) &&
                     !(address(a) % a_alignment) && !(address(out) % out_alignment) &&
-                    (b_bytes ? engine->contains(b, b_bytes) && !(address(b) % a_alignment) : !b) &&
+                    (b_bytes ? engine->contains(b, b_bytes, mapped_mask & 2) && !(address(b) % a_alignment) : !b) &&
                     (!bytes || (engine->contains(workspace, bytes) && !(address(workspace) % 256))),
                     "invalid CUDA argument, range, alignment or workspace");
             require((op.inplace ? a == out : !overlap(a, a_bytes, out, out_bytes)) &&

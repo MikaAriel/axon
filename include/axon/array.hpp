@@ -5,7 +5,8 @@
 #include <vector>
 
 namespace axon {
-namespace detail { struct ArrayState; struct ArrayStorage; struct ArrayOperation; }
+namespace detail { struct ArrayState; struct ArrayStorage; struct ArrayOperation; struct ArrayBatch; }
+enum class ArrayGraphMode { staged, chained, replay };
 
 struct ArrayOptions {
     static constexpr int automatic = -2, cpu = -1;
@@ -13,6 +14,10 @@ struct ArrayOptions {
     bool copy_never = false;
     unsigned latency_sms = 0;
     std::size_t pinned_bytes = SIZE_MAX, device_bytes = SIZE_MAX, chunk_bytes = 0;
+    int latency_polls = -1, bulk_polls = -1;  // -1 inherits AXON_CUDA_EVENT_POLLS
+    unsigned chunks_per_wait = 1;
+    bool mapped_io = false; // opt in to mapped AXON pinned buffers on integrated CUDA
+    ArrayGraphMode graph_mode = ArrayGraphMode::staged;
 };
 using ArrayDescriptor = axon_array_desc;
 
@@ -37,6 +42,7 @@ public:
 class Array {
     friend class ArrayContext;
     friend struct detail::ArrayOperation;
+    friend struct detail::ArrayBatch;
     std::shared_ptr<detail::ArrayStorage> storage_;
     ArrayDescriptor desc_{};
     Array(std::shared_ptr<detail::ArrayStorage>, ArrayDescriptor);
@@ -59,6 +65,7 @@ public:
 
 class ArrayPlan {
     friend class ArrayContext;
+    friend struct detail::ArrayBatch;
     std::shared_ptr<detail::ArrayOperation> op_;
     explicit ArrayPlan(std::shared_ptr<detail::ArrayOperation>);
 public:
@@ -67,6 +74,8 @@ public:
     void validate(const Array& a,const Array& b,const Array& out) const;
     void execute(const Array& a, const Array& b, Array& out) const;
     [[nodiscard]] int device() const;
+    [[nodiscard]] const char* provider_name() const noexcept;
+    [[nodiscard]] const char* kernel_name() const noexcept;
     [[nodiscard]] std::string diagnostics() const;
 };
 
@@ -77,6 +86,7 @@ class ArrayContext {
 public:
     explicit ArrayContext(const Runtime&, ArrayOptions = {});
     [[nodiscard]] int preferred_device() const noexcept;
+    [[nodiscard]] ArrayGraphMode graph_mode() const noexcept;
     [[nodiscard]] std::shared_ptr<memory::MemoryBudget> managed_budget() const;
     [[nodiscard]] Array borrow(ArrayDescriptor, std::shared_ptr<void> owner = {}) const;
     [[nodiscard]] Array empty(ArrayDescriptor, bool pinned = false) const;

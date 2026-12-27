@@ -5,12 +5,16 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <climits>
 #include <cmath>
 #include <cstring>
 #include <iostream>
 #include <source_location>
 #include <stdexcept>
+#include <string>
+#include <string_view>
 #include <thread>
 
 namespace {
@@ -43,7 +47,14 @@ struct Memory {
     }
 };
 
-void transfer(CudaEngine& e, bool green) {
+size_t field(const std::string& json, const std::string& name) {
+    const auto key = "\"" + name + "\":";
+    const auto start = json.find(key);
+    expect(start != std::string::npos);
+    return std::stoull(json.substr(start + key.size()));
+}
+
+void transfer(CudaEngine& e, bool green, unsigned group = 1) {
     Memory a(e, 37), b(e, 37);
     expect(std::all_of(a.host<char>(), a.host<char>() + a.bytes, [](auto v) { return !v; }));
     std::memset(a.host<char>(), 17, a.bytes);
@@ -79,6 +90,28 @@ void transfer(CudaEngine& e, bool green) {
         expect(bool(attached[bulk]) == green);
     }
     if (green) expect(attached[0] != attached[1]);
+    // Pending work must finish even when the query budget runs out.
+    static std::array<std::atomic<bool>, 2> finished{};
+    for (bool bulk : {false, true}) {
+        finished[bulk] = false;
+        auto stream = reinterpret_cast<CUstream>(e.stream(bulk));
+        expect(cuLaunchHostFunc(stream, [](void* arg) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            static_cast<std::atomic<bool>*>(arg)->store(true);
+        }, &finished[bulk]) == CUDA_SUCCESS);
+        e.synchronize(bulk);
+        expect(finished[bulk].load());
+        context(primary);
+    }
+    // Each 37-byte copy has three chunks. H2D, D2D and D2H must each
+    // finish their own partial group, then download and the callback fence.
+    const auto stats = e.diagnostics();
+    expect(field(stats, "chunks_per_wait") == group);
+    expect(field(stats, "bulk_query_hits") + field(stats, "bulk_blocking_waits")
+           == 3 * ((3 + group - 1) / group) + 2);
+    expect(field(stats, "latency_query_hits") + field(stats, "latency_blocking_waits") == 2);
+    if (!field(stats, "bulk_polls")) expect(!field(stats, "bulk_query_hits"));
+    if (!field(stats, "latency_polls")) expect(!field(stats, "latency_query_hits"));
     expect(cuMemAlloc(&external, 256) == CUDA_SUCCESS);
     expect(e.owns(reinterpret_cast<void*>(external + 64), 192));
     expect(!e.owns(reinterpret_cast<void*>(external + 64), 193));
@@ -147,6 +180,34 @@ template<class T> void transform(CudaEngine& e, bool real, bool inplace) {
     context();
 }
 
+// Explicit opt-in only. The signal alone takes 8 GiB, before cuFFT scratch.
+void large_ifft() {
+    constexpr size_t n = size_t{1} << 30;
+    constexpr size_t block = size_t{1} << 20;
+    auto e = make_cuda_engine({0});
+    auto op = numeric_options(AXON_NUMERIC_IFFT, 32, n);
+    op.inplace = 1;
+    auto plan = e->prepare(op, false);
+    std::cout << "IFFT n=" << n << " workspace_bytes=" << plan->workspace_bytes() << std::endl;
+    auto work = e->allocate(plan->workspace_bytes(), false);
+    auto signal = e->allocate(2 * n * sizeof(float), false);
+    auto host = e->allocate(2 * block * sizeof(float), true);
+    auto* values = static_cast<float*>(host.get());
+    // A single nonzero DC bin gives exactly (1,-1) after normalization.
+    values[0] = static_cast<float>(n);
+    values[1] = -values[0];
+    e->copy(signal.get(), values, 2 * sizeof(float), Transfer::h2d, false);
+    plan->execute(signal.get(), nullptr, signal.get(), work.get());
+    for (size_t i = 0; i < n; i += block) {
+        e->copy(values, static_cast<float*>(signal.get()) + 2 * i,
+                2 * block * sizeof(float), Transfer::d2h, false);
+        e->synchronize(false);
+        for (size_t j = 0; j < 2 * block; j += 2)
+            expect(values[j] == 1.f && values[j+1] == -1.f);
+    }
+    std::cout << "verified_complex_values=" << n << std::endl;
+}
+
 void device_selection() {
     RuntimeOptions options;
     options.numeric_only=true;
@@ -205,7 +266,17 @@ int run(bool green) {
     context();
     invalid([] { make_cuda_engine({-1}); });
     invalid([] { make_cuda_engine({0, UINT_MAX}); });
+    for (const int polls : {-2, 257}) {
+        invalid([&] { make_cuda_engine({.latency_polls = polls}); });
+        invalid([&] { make_cuda_engine({.bulk_polls = polls}); });
+    }
+    invalid([] { make_cuda_engine({.chunk_bytes = 16, .chunks_per_wait = 0}); });
+    invalid([] { make_cuda_engine({.chunk_bytes = 16, .chunks_per_wait = 65}); });
+    invalid([] { make_cuda_engine({.chunks_per_wait = 2}); });
     auto e = make_cuda_engine({0, green ? 2u : 0u, 16});
+    const auto defaults = e->diagnostics();
+    expect(field(defaults, "latency_polls") == field(defaults, "event_polls"));
+    expect(field(defaults, "bulk_polls") == field(defaults, "event_polls"));
     expect(e->stream(false) && e->stream(true) && e->stream(true) != e->stream(false));
     expect(e->diagnostics().find(green ? "\"green\":true" : "\"green\":false") != std::string::npos);
     std::cout << e->diagnostics() << std::endl;
@@ -244,15 +315,27 @@ int run(bool green) {
     });
     worker.join();
     expect(engine.expired());
+    {
+        auto grouped = make_cuda_engine({0, green ? 2u : 0u, 16, 256, 0, 2});
+        const auto settings = grouped->diagnostics();
+        expect(field(settings, "latency_polls") == 256 && field(settings, "bulk_polls") == 0);
+        transfer(*grouped, green, 2);
+    }
     if (!green) device_selection();
     context();
     return 0;
 }
 } // namespace
 
-int main(int argc, char**) {
+int main(int argc, char** argv) {
     try {
-        return run(argc > 1);
+        if (argc == 1) return run(false);
+        if (argc == 2 && std::string_view(argv[1]) == "--green") return run(true);
+        if (argc == 2 && std::string_view(argv[1]) == "--large-ifft") {
+            large_ifft();
+            return 0;
+        }
+        throw std::invalid_argument("usage: axon_cuda_engine_test [--green|--large-ifft]");
     } catch (const std::exception& ex) {
         std::cerr << ex.what() << '\n';
         return 1;

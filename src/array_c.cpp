@@ -1,11 +1,27 @@
 #include "c_alias.hpp"
 #include "runtime_handle.hpp"
 #include <axon/array.hpp>
+#include <axon/task/graph.hpp>
+#include <atomic>
 #include <cstdio>
+#include <vector>
 
 struct axon_arrays_v1 { axon::ArrayContext value; };
 struct axon_array_v1 { axon::Array value; };
 struct axon_array_plan_v1 { axon::ArrayPlan value; };
+struct axon_array_graph_v1 {
+    using Inputs = std::vector<axon::Array, axon::memory::BudgetAllocator<axon::Array>>;
+    axon::task::ArrayGraphPlan value;
+    Inputs inputs;
+    const std::size_t input_count;
+    std::atomic_flag active{};
+    axon_array_graph_v1(const axon::ArrayContext& context, std::span<const axon::task::ArrayNode> nodes,
+                        Inputs examples, const axon::Array& output, bool bulk)
+        : value(context, nodes, examples, output, 1, bulk), inputs(std::move(examples)),
+          input_count(inputs.size()) {
+        inputs.clear(); // Keep capacity only, never hold borrowed arrays between calls.
+    }
+};
 
 namespace {
 thread_local int code;
@@ -17,6 +33,19 @@ void failed(int status, const char* what) noexcept {
 }
 void check(bool valid) {
     if (!valid) throw axon::NumericError(AXON_BAD_ABI,"invalid array ABI argument");
+}
+axon::ArrayOptions array_options(const axon_array_config& c) {
+    check(c.struct_size==sizeof(c) && c.abi_version==1 && c.copy_never<=1 &&
+          c.chunk_bytes<=SIZE_MAX && (c.device_bytes==UINT64_MAX || c.device_bytes<=SIZE_MAX) &&
+          (c.pinned_bytes==UINT64_MAX || c.pinned_bytes<=SIZE_MAX));
+    return {c.device,bool(c.copy_never),c.latency_sms,std::size_t(c.pinned_bytes),
+            std::size_t(c.device_bytes),std::size_t(c.chunk_bytes)};
+}
+void append_inputs(axon_array_graph::Inputs& values, const axon_array* const* inputs, std::size_t n) {
+    for (std::size_t i=0;i<n;++i) {
+        check(inputs[i]);
+        values.push_back(inputs[i]->value);
+    }
 }
 template<class F> auto call(F f) noexcept -> decltype(f()) {
     code=0;
@@ -35,12 +64,21 @@ const char* axon_array_error() { return message; }
 int32_t axon_array_status() { return code; }
 axon_arrays* axon_arrays_create(const axon_runtime* rt, const axon_array_config* c) {
     return call([&] {
+        check(rt && c);
+        return new axon_arrays{rt->runtime.arrays(array_options(*c))};
+    });
+}
+axon_arrays* axon_arrays_create_ex(const axon_runtime* rt, const axon_array_config_ex* c) {
+    return call([&] {
         check(rt && c && c->struct_size==sizeof(*c) && c->abi_version==1 &&
-              c->copy_never<=1 && c->chunk_bytes<=SIZE_MAX &&
-              (c->device_bytes==UINT64_MAX || c->device_bytes<=SIZE_MAX) &&
-              (c->pinned_bytes==UINT64_MAX || c->pinned_bytes<=SIZE_MAX));
-        return new axon_arrays{rt->runtime.arrays({c->device,bool(c->copy_never),c->latency_sms,
-                std::size_t(c->pinned_bytes),std::size_t(c->device_bytes),std::size_t(c->chunk_bytes)})};
+              c->mapped_io<=1 && c->graph_mode<=AXON_ARRAY_GRAPH_REPLAY);
+        auto o = array_options(c->base);
+        o.latency_polls = c->latency_polls;
+        o.bulk_polls = c->bulk_polls;
+        o.chunks_per_wait = c->chunks_per_wait;
+        o.mapped_io = bool(c->mapped_io);
+        o.graph_mode = static_cast<axon::ArrayGraphMode>(c->graph_mode);
+        return new axon_arrays{rt->runtime.arrays(o)};
     });
 }
 void axon_arrays_destroy(axon_arrays* p) { delete p; }
@@ -101,6 +139,59 @@ const char* axon_array_diagnostics(const axon_array_plan* p) {
     return call([&] { check(p); report=p->value.diagnostics(); return report.c_str(); });
 }
 void axon_array_plan_destroy(axon_array_plan* p) { delete p; }
+axon_array_graph* axon_array_graph_prepare(axon_arrays* p,
+        const axon_array_graph_node* nodes, uint64_t count, const axon_array* const* inputs,
+        uint64_t n, const axon_array* out, uint32_t bulk) {
+    return call([&] {
+        check(p && nodes && count && inputs && n && out && bulk<=1 &&
+              count<=PTRDIFF_MAX/sizeof(*nodes) && n<=PTRDIFF_MAX/sizeof(axon::Array));
+        using namespace axon::task;
+        auto budget = p->value.managed_budget();
+        std::vector<ArrayNode,axon::memory::BudgetAllocator<ArrayNode>> steps{
+            axon::memory::BudgetAllocator<ArrayNode>{budget}};
+        steps.reserve(count);
+        for (std::size_t i=0;i<count;++i) {
+            const auto& node = nodes[i];
+            const auto& o = node.options;
+            check(o.struct_size==sizeof(o) && o.abi_version==1 && o.slots<=1);
+            auto ref = [&](uint64_t index) {
+                if (index<n) return GraphValue::input(index);
+                if (index-n>=i) throw std::invalid_argument("invalid array graph operand");
+                return GraphValue::node(index-n);
+            };
+            steps.push_back({o, ref(node.a), node.b==UINT64_MAX ? GraphValue{} : ref(node.b)});
+        }
+        axon_array_graph::Inputs examples{axon::memory::BudgetAllocator<axon::Array>{budget}};
+        examples.reserve(n);
+        append_inputs(examples,inputs,n);
+        return new axon_array_graph(p->value,steps,std::move(examples),out->value,bulk);
+    });
+}
+int32_t axon_array_graph_execute(axon_array_graph* p, const axon_array* const* inputs,
+                                uint64_t n, axon_array* out) {
+    call([&] {
+        check(p && inputs && out);
+        if (p->active.test_and_set(std::memory_order_acquire))
+            throw axon::NumericError(AXON_NUMERIC_BUSY,"array graph busy");
+        struct Release {
+            axon_array_graph* graph;
+            ~Release() {
+                graph->inputs.clear();
+                graph->active.clear(std::memory_order_release);
+            }
+        } release{p};
+        check(n==p->input_count);
+        append_inputs(p->inputs,inputs,n);
+        if (const int status=p->value.try_execute(p->inputs,out->value))
+            throw axon::NumericError(status,"array graph execution failed");
+        return true;
+    });
+    return code;
+}
+const char* axon_array_graph_diagnostics(const axon_array_graph* p) {
+    return call([&] { check(p); report=p->value.diagnostics(); return report.c_str(); });
+}
+void axon_array_graph_destroy(axon_array_graph* p) { delete p; }
 int32_t axon_array_tune(axon_arrays* p,const axon_numeric_options* o,
         const axon_array* a,const axon_array* b,const axon_array* y,
         uint32_t bulk,int32_t ordinal,uint32_t rounds) {
@@ -118,6 +209,11 @@ AXON_C_ALIAS(axon_array_host_ready_v1, axon_array_host_ready);
 AXON_C_ALIAS(axon_array_generation_v1, axon_array_generation);
 AXON_C_ALIAS(axon_array_rows_v1, axon_array_rows);
 AXON_C_ALIAS(axon_arrays_create_v1, axon_arrays_create);
+AXON_C_ALIAS(axon_arrays_create_ex_v1, axon_arrays_create_ex);
+AXON_C_ALIAS(axon_array_graph_prepare_v1, axon_array_graph_prepare);
+AXON_C_ALIAS(axon_array_graph_execute_v1, axon_array_graph_execute);
+AXON_C_ALIAS(axon_array_graph_diagnostics_v1, axon_array_graph_diagnostics);
+AXON_C_ALIAS(axon_array_graph_destroy_v1, axon_array_graph_destroy);
 AXON_C_ALIAS(axon_arrays_destroy_v1, axon_arrays_destroy);
 AXON_C_ALIAS(axon_array_stream_v1, axon_array_stream);
 AXON_C_ALIAS(axon_array_borrow_v1, axon_array_borrow);

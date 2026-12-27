@@ -10,13 +10,22 @@ struct CudaConfig {
     int device = 0;
     unsigned latency_sms = 0;
     std::size_t chunk_bytes = 0;
+    int latency_polls = -1, bulk_polls = -1; // -1 inherits the build setting.
+    unsigned chunks_per_wait = 1;
+    bool mapped_io = false;
 };
 enum class Transfer { h2d, d2h, d2d };
 
 struct CudaKernel {
     virtual ~CudaKernel() = default;
     virtual std::size_t workspace_bytes() const = 0;
-    virtual void execute(const void* a, const void* b, void* out, void* workspace) = 0;
+    virtual void execute(const void* a, const void* b, void* out, void* workspace,
+                         unsigned mapped_mask = 0) = 0;
+};
+
+struct CudaReplay {
+    virtual ~CudaReplay() = default;
+    virtual void launch() = 0;
 };
 
 struct CudaEngine {
@@ -28,6 +37,10 @@ struct CudaEngine {
     virtual std::uintptr_t stream(bool bulk) const = 0;
     virtual std::string diagnostics() const = 0;
     virtual bool owns(const void* p, std::size_t bytes) const = 0;
+    virtual bool mapped_io() const noexcept = 0;
+    // Capture only submits to a recording stream. A null result means no
+    // execution took place and the caller can safely use ordinary submission.
+    virtual std::unique_ptr<CudaReplay> capture(bool bulk, void (*enqueue)(void*), void*) = 0;
 };
 std::shared_ptr<CudaEngine> make_cuda_engine(const CudaConfig&);
 } // namespace axon::detail

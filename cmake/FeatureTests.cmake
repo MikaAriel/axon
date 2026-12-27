@@ -96,7 +96,7 @@ axon_label(transport config protocol request_pool request_allocations integratio
 axon_label(ipc shm shm_slots slot_hub)
 axon_label(storage db)
 axon_label(sdk c_api sdk_consumer sdk_installed public_api runtime_c)
-axon_label(cuda cuda_engine cuda_green)
+axon_label(cuda cuda_engine cuda_green array_graph_cuda)
 
 # Only build the optional instruments. Never start a benchmark or network listener at build time.
 add_custom_target(axon_benchmarks)

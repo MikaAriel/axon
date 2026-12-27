@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <ctime>
 #include <iostream>
 #include <string_view>
 #include <thread>
@@ -99,17 +100,33 @@ void experiment(int device,unsigned repetitions) {
     auto* dst=static_cast<float*>(y.descriptor().data);
     std::vector<long long> timings(repetitions);
     const auto stats=opts.managed_budget->stats();
-    for (unsigned i=0;i<repetitions;++i) {
+    auto execute=[&](unsigned i) {
         src[i%n]=float(i+1);
-        t=Clock::now();
+        const auto start=Clock::now();
         plan.execute(a,x,y);
-        timings[i]=elapsed(t);
+        const auto duration=elapsed(start);
         check(std::equal(src,src+n,dst),"wrong GEMV result");
-    }
+        return duration;
+    };
+    const auto first=execute(0);
+    constexpr unsigned warmup=5;
+    for (unsigned i=1;i<=warmup;++i) execute(i);
+    auto thread_ns=[] {
+        timespec ts{};
+        check(clock_gettime(CLOCK_THREAD_CPUTIME_ID,&ts)==0,"thread CPU clock unavailable");
+        return ts.tv_sec*1000000000LL+ts.tv_nsec;
+    };
+    const auto cpu_start=thread_ns();
+    for (unsigned i=0;i<repetitions;++i) timings[i]=execute(i+warmup+1);
+    const auto cpu_ns=thread_ns()-cpu_start;
     check(stats.peak_bytes==opts.managed_budget->stats().peak_bytes,"unexpected new managed allocations");
     std::sort(timings.begin(),timings.end());
+    auto percentile=[&](unsigned p) { return timings[(repetitions*p-1)/100]; };
     std::cout<<"{\"workload\":\"gemv\",\"n\":"<<n<<",\"setup_ns\":"<<setup
-             <<",\"p50_ns\":"<<timings[repetitions/2]<<",\"max_ns\":"<<timings.back()
+             <<",\"first_ns\":"<<first<<",\"warmup\":"<<warmup<<",\"samples\":"<<repetitions
+             <<",\"thread_cpu_ns\":"<<cpu_ns<<",\"p50_ns\":"<<percentile(50)
+             <<",\"p95_ns\":"<<percentile(95)<<",\"p99_ns\":"<<percentile(99)
+             <<",\"max_ns\":"<<timings.back()
              <<",\"plan\":"<<plan.diagnostics()<<",\"context\":"<<ctx.diagnostics()<<"}\n";
 
     // GEMV -> RFFT. Only CPU endpoints cross the device boundary.

@@ -141,8 +141,11 @@ if(TARGET axon_runtime_c)
 endif()
 string(APPEND runtime_build "|${math_id}|${AXON_WITH_TBB}|${TBB_VERSION}|${AXON_WITH_LOCAL}|${AXON_ONEMKL_THREADED}")
 string(APPEND runtime_build "|${AXON_WITH_CUDA}")
+if(AXON_WITH_CUDA)
+    string(APPEND runtime_build "|${AXON_CUDA_EVENT_POLLS}")
+endif()
 foreach(input CMakeLists.txt cmake/Atomic.cmake src/math_origin.hpp src/device.cpp src/device_rules.hpp include/axon/device.hpp include/axon/abi/runtime.h include/axon/abi/array.h src/array.cpp src/array_graph.cpp src/array_calibration.inc src/cuda_engine.hpp include/axon/array.h include/axon/array.hpp
-              cmake/CudaEngine.cmake src/cuda_engine.cpp src/array_selection.hpp src/isolation.cpp
+              cmake/CudaEngine.cmake src/cuda_engine.cpp src/array_selection.hpp src/array_batch.hpp src/array_c.cpp src/isolation.cpp
               include/axon/task/isolation.hpp include/axon/task/slot_worker.hpp
               src/placement.hpp src/resources.cpp include/axon/resources.hpp include/axon/task/realtime.hpp include/axon/task/in_flight.hpp
               cmake/Local.cmake src/local.cpp include/axon/net/local.hpp src/net/constraints.hpp src/net/work_queue.hpp src/net/spsc_inbox.hpp

@@ -35,6 +35,7 @@ public:
                    unsigned slots = 1, bool bulk = false);
     [[nodiscard]] int try_execute(std::span<const Array>, Array& output) const;
     [[nodiscard]] std::size_t intermediate_bytes_per_slot() const noexcept;
+    [[nodiscard]] std::string diagnostics() const;
 };
 struct GraphFailure {
     static constexpr auto no_node = std::numeric_limits<std::size_t>::max();
