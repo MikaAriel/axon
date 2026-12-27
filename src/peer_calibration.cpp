@@ -46,7 +46,7 @@ public:
                 if (stop_) return;
                 std::fill_n(values, 2 * n, 0.f);
                 values[0] = 1;
-                valid_ = axon_math_fft_f32_v1(n, data.data(), n, values, 2*n, 0, 0) == AXON_OK &&
+                valid_ = axon_math_fft_f32(n, data.data(), n, values, 2*n, 0, 0) == AXON_OK &&
                          values[0] == 1 && values[2*n - 2] == 1;
                 done_.release();
             }
@@ -106,7 +106,7 @@ benchmark::Samples measure_peer(const RuntimeOptions& o, const RuntimePlan& plan
     std::optional<Transform> ordinary, separated;
     if (trial == PeerTrial::affinity && o.mixed_fft_points) {
         data.resize(3 * o.mixed_fft_points);
-        if (axon_math_fft_prepare_f32_v1(o.mixed_fft_points, data.data(), o.mixed_fft_points))
+        if (axon_math_fft_prepare_f32(o.mixed_fft_points, data.data(), o.mixed_fft_points))
             throw std::runtime_error("mixed FFT table preparation failed");
         ordinary.emplace(data, std::nullopt);
         separated.emplace(data, plan.hardware.cpus.front());

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "benchmark.hpp"
+#include "core/profile.hpp"
 #include "hardware.hpp"
 #include "resources.hpp"
 #include "task/realtime.hpp"
@@ -8,9 +9,11 @@
 #include "memory/budget.hpp"
 #include "runtime.h"
 #include "numeric.hpp"
+#include "math/kernel.hpp"
 #include "net/config.hpp"
 
 #include <array>
+#include <chrono>
 #include <memory>
 #include <span>
 #include <vector>
@@ -21,11 +24,13 @@
 namespace axon {
 
 enum class Optimization { automatic, manual };
-enum class Profile { balanced, embedded, latency, throughput };
 enum class Workload { frames, thread };
 enum class PoolPolicy { automatic, required };
 enum class Parallel { automatic, serial, tbb };
 enum class CacheStatus { disabled, hit, written, unavailable };
+
+using MathShape = axon_shape;
+using MathJob = axon_math_job;
 
 struct RuntimeOptions {
     Optimization optimization = Optimization::automatic;
@@ -45,7 +50,7 @@ struct RuntimeOptions {
     Parallel backend = Parallel::automatic;
     std::size_t max_threads = 0;  // 0 follows hardware limits
     std::vector<NumericOptions> numeric{}; // prepared at initialize()
-    std::vector<axon_shape_v1> shapes{}; // at most 8. Empty uses standard presets.
+    std::vector<MathShape> shapes{}; // at most 8. Empty uses standard presets.
     std::shared_ptr<memory::MemoryBudget> managed_budget{};
     std::uint64_t expected_calls{}, prepare_budget_us{}; // 0 means unspecified
     bool cache_only{}, tune_kernels{};
@@ -62,8 +67,6 @@ struct RuntimeOptions {
     bool lock_frame_pool{};  // standalone frames, fixed capacity only
 };
 
-using MathShape = axon_shape_v1;
-using MathJob = axon_math_job_v1;
 // One call of a prepared out-of-place plan. Counts are real scalar elements.
 struct NumericJob {
     const void* a;
@@ -77,6 +80,27 @@ struct BatchResult {
     std::int32_t status;
     unsigned threads; // requested partitions for this invocation, 0 if rejected
 };
+
+// The idle interval applies only to synthetic preparation trials. Running a
+// plan does not sleep, allocate calibration buffers or change its selection.
+class NumericBatchPlan {
+    friend class Runtime;
+    NumericPlan operation_;
+    std::size_t count_;
+    std::chrono::microseconds idle_;
+    unsigned threads_ = 1;
+    CacheStatus cache_{};
+    std::array<benchmark::Samples, 4> samples_{}; // serial vs 2, 4, 8 and 16 partitions
+    NumericBatchPlan(const NumericPlan& op, std::size_t count, std::chrono::microseconds idle)
+        : operation_(op), count_(count), idle_(idle) {}
+public:
+    [[nodiscard]] std::size_t count() const noexcept { return count_; }
+    [[nodiscard]] std::chrono::microseconds idle() const noexcept { return idle_; }
+    [[nodiscard]] unsigned threads() const noexcept { return threads_; }
+    [[nodiscard]] CacheStatus cache() const noexcept { return cache_; }
+    [[nodiscard]] auto samples() const noexcept { return samples_; }
+};
+
 inline constexpr std::array<unsigned, 5> positive_percent{0, 5, 50, 85, 100};
 inline constexpr std::size_t max_shapes = 8;
 
@@ -140,6 +164,7 @@ class Runtime {
     std::optional<memory::Pool> pool_;
     std::shared_ptr<detail::Executor> executor_;
     std::shared_ptr<detail::NumericFiles> numeric_files_;
+    BatchResult dispatch_numeric(const NumericPlan&, std::span<const NumericJob>, std::size_t) const;
 public:
     explicit Runtime(RuntimeOptions options = {});
     const RuntimePlan& initialize();
@@ -165,10 +190,15 @@ public:
     [[nodiscard]] BatchResult run_batch(std::span<const MathJob>) const;
     // Uses one parallel layer only. Inputs may be shared, outputs must be disjoint.
     [[nodiscard]] BatchResult run_numeric_batch(const NumericPlan&, std::span<const NumericJob>) const;
+    // Opt in to measuring complete batches outside the execution path. The
+    // number of jobs passed to run must match the prepared count.
+    [[nodiscard]] NumericBatchPlan prepare_numeric_batch(const NumericPlan&, std::size_t count,
+        std::chrono::microseconds idle = {}) const;
+    [[nodiscard]] BatchResult run_numeric_batch(const NumericBatchPlan&, std::span<const NumericJob>) const;
     // Recheck cgroup/affinity after a limits change. A stale executor stays
     // serial until a new runtime is initialized.
     [[nodiscard]] bool refresh_limits() const;
-    [[nodiscard]] std::int32_t fill_forward(const axon_i64_view_v1*, const std::int64_t* seed,
+    [[nodiscard]] std::int32_t fill_forward(const math::I64View*, const std::int64_t* seed,
         std::uint64_t seed_count, std::int64_t* output, std::uint64_t output_count) const;
     // Local frame workload. The selected fixed pool never overflows to the heap.
     [[nodiscard]] std::expected<bulk::Frame, status> try_frame(
@@ -182,6 +212,11 @@ public:
     // Thread workload only. Preserve explicit user settings. Reject a mismatch.
     void apply(bulk::Config&) const;
     [[nodiscard]] bulk::Config thread_config(std::string target) const;
+#ifdef AXON_HAS_BULK
+    // Only opt into parallel dispatch for independent RPCs. Explicit channel
+    // settings win. This configures a client, never an RT callback or a server.
+    [[nodiscard]] bulk::Config network_config(bulk::Config, std::size_t independent_requests = 1) const;
+#endif
 };
 
 }  // namespace axon

@@ -1,3 +1,4 @@
+#include "c_alias.hpp"
 #include <axon/memory.h>
 
 #include <cerrno>
@@ -47,7 +48,7 @@ int write_all(int fd, iovec* parts, int count) noexcept {
 }
 }  // namespace
 
-extern "C" int axon_memory_seal_v1(const void* prefix, std::size_t prefix_size,
+extern "C" int axon_memory_seal(const void* prefix, std::size_t prefix_size,
                                    const void* data, std::size_t data_size) noexcept {
     if (!data || !data_size || (!prefix && prefix_size)) return -EINVAL;
     if (prefix_size > std::numeric_limits<std::size_t>::max() - data_size ||
@@ -75,3 +76,5 @@ extern "C" int axon_memory_seal_v1(const void* prefix, std::size_t prefix_size,
     const int copy = ::fcntl(file.fd, F_DUPFD_CLOEXEC, 3);
     return copy < 0 ? -errno : copy;
 }
+
+AXON_C_ALIAS(axon_memory_seal_v1, axon_memory_seal);

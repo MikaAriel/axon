@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <iostream>
 #include <new>
 #include <span>
@@ -73,6 +74,62 @@ void check_failed_growth() {
     const auto retry = lazy.stats();
     require(retry.growths == 1 && retry.reserved_bytes == 1024 && !retry.in_use_blocks,
             "wrong accounting after growth retry");
+}
+
+// Compare two fully initialized frames with identical contents. The baseline
+// includes zeroing and producer dispatch. Verify all bytes outside the timer.
+void compare_copy(bool smoke) {
+    constexpr std::size_t maximum = 4u << 20;
+    if (!smoke) std::cout << "bytes,window,trial,method,batches,elapsed_ns,new_calls\n";
+    const std::size_t limit = smoke ? 65536 : maximum;
+    std::vector<std::byte> pattern(limit);
+    for (std::size_t i = 0; i < limit; ++i) pattern[i] = std::byte((i * 17 + i / 127) & 255);
+    for (std::size_t window : {1u, 8u}) {
+        Pool pool{{limit, window, window}};
+        std::array<Frame, burst> frames;
+        std::uint32_t seq{};
+        for (std::size_t n : {1024u, 65536u, 1048576u, 4194304u}) {
+            if (n > limit) break;
+            auto body = std::span<const std::byte>(pattern).first(n - sizeof(seq));
+            const auto batches = smoke ? 1 : std::max<std::size_t>(1, (8u << 20) / n / window);
+            for (int trial = smoke ? 0 : -4; trial < (smoke ? 1 : 30); ++trial) {
+                for (int step = 0; step < 2; ++step) {
+                    const bool direct = (trial + step) % 2 == 0;
+                    auto elapsed = std::chrono::nanoseconds::zero();
+                    const auto initial = new_calls;
+                    for (std::size_t k = 0; k < batches; ++k) {
+                        const auto start = std::chrono::steady_clock::now();
+                        for (std::size_t i = 0; i < window; ++i) {
+                            ++seq;
+                            auto header = std::as_bytes(std::span(&seq, 1));
+                            if (direct) frames[i] = pool.copy_body(header, body).value();
+                            else frames[i] = pool.try_frame(n, [&](auto dest) {
+                                std::memcpy(dest.data(), &seq, sizeof(seq));
+                                std::memcpy(dest.data() + sizeof(seq), body.data(), body.size());
+                            }).value();
+                        }
+                        elapsed += std::chrono::duration_cast<std::chrono::nanoseconds>(
+                            std::chrono::steady_clock::now() - start);
+                        for (std::size_t i = 0; i < window; ++i) {
+                            const auto bytes = frames[i].bytes();
+                            const std::uint32_t expected = seq - window + 1 + i;
+                            require(bytes.size() == n && !std::memcmp(bytes.data(), &expected, sizeof(seq)) &&
+                                    !std::memcmp(bytes.data() + sizeof(seq), body.data(), body.size()),
+                                    "whole frame contents");
+                            frames[i] = {};
+                        }
+                    }
+                    const auto calls = new_calls - initial;
+                    require(!direct || !calls, "new on fixed copy path");
+                    if (!smoke && trial >= 0)
+                        std::cout << n << ',' << window << ',' << trial << ',' << (direct ? "copy" : "fill")
+                                  << ',' << batches << ',' << elapsed.count() << ',' << calls << '\n';
+                }
+            }
+        }
+        auto s = pool.stats();
+        require(!s.in_use_blocks && !s.growths && !s.misses, "copy pool accounting");
+    }
 }
 
 Frame make_frame(const Pool* pool, std::size_t n, const Producer& fill) {
@@ -147,6 +204,7 @@ int main(int argc, char** argv) {
         ::operator delete[](probe, alignment);
         require(new_calls == initial + 1, "aligned allocation control failed");
         check_failed_growth();
+        compare_copy(true);
         const auto before = new_calls;
         {
             auto object = pool.try_make<std::uint64_t>(123).value();
@@ -162,8 +220,12 @@ int main(int argc, char** argv) {
         }
         return 0;
     }
+    if (arg == "--copy") {
+        compare_copy(false);
+        return 0;
+    }
     if (arg != "1" && arg != "2" && arg != "3") {
-        std::cerr << "usage: pool_bench --check | 1 | 2 | 3\n";
+        std::cerr << "usage: pool_bench --check | --copy | 1 | 2 | 3\n";
         return 2;
     }
     const unsigned launch = arg.front() - '0';

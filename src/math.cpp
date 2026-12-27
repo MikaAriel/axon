@@ -1,3 +1,4 @@
+#include "c_alias.hpp"
 #include <axon/math/kernel.hpp>
 
 #include <cstddef>
@@ -43,9 +44,9 @@ bool overlaps(const void* a, u64 a_bytes, const void* b, u64 b_bytes) noexcept {
 
 // C ABI callers guarantee live allocations. Validate the layout before any
 // store, including the padding between the first and last strided elements.
-int32_t validate(const axon_i64_view_v1* input, const i64* seed, u64 seed_count,
+int32_t validate(const axon_i64_view* input, const i64* seed, u64 seed_count,
                  i64* output, u64 output_count) noexcept {
-    if (!aligned(input, alignof(axon_i64_view_v1))) return AXON_BAD_ABI;
+    if (!aligned(input, alignof(axon_i64_view))) return AXON_BAD_ABI;
     if (!fits(input, sizeof(*input))) return AXON_OVERFLOW;
     const auto& v = *input;
     if (v.struct_size != sizeof(v) || v.abi_version != 1) return AXON_BAD_ABI;
@@ -77,7 +78,7 @@ int32_t validate(const axon_i64_view_v1* input, const i64* seed, u64 seed_count,
 // and previous row. The two read-only sources may overlap. Only columns are
 // independent, and neither the row starts nor the tail need SIMD alignment.
 [[gnu::always_inline]] inline void fill_contiguous(
-    const axon_i64_view_v1& v, const i64* seed, i64* __restrict__ output) noexcept {
+    const axon_i64_view& v, const i64* seed, i64* __restrict__ output) noexcept {
     const u64 cols = v.cols;
     const u64 pitch = v.row_stride_bytes / width;
     for (u64 col = 0; col < cols; ++col) {
@@ -101,7 +102,7 @@ int32_t validate(const axon_i64_view_v1* input, const i64* seed, u64 seed_count,
 // Inline the same C++ loops into an AVX2-only function. The dispatcher and
 // the ordinary kernel retain the build's baseline instruction set.
 [[gnu::target("avx2")]] void fill_contiguous_avx2(
-    const axon_i64_view_v1& v, const i64* seed, i64* output) noexcept {
+    const axon_i64_view& v, const i64* seed, i64* output) noexcept {
     fill_contiguous(v, seed, output);
 }
 #endif
@@ -142,7 +143,7 @@ template<bool first>
 
 // Keep this variant out of the ordinary dispatcher, including on AArch64.
 [[gnu::noinline]] void fill_contiguous_neon(
-    const axon_i64_view_v1& v, const i64* seed, i64* __restrict__ output) noexcept {
+    const axon_i64_view& v, const i64* seed, i64* __restrict__ output) noexcept {
     // Validation bounds the accessed spans by PTRDIFF_MAX, including on ARMv7.
     const std::size_t rows = v.rows, cols = v.cols;
     const std::size_t pitch = v.row_stride_bytes / width;
@@ -242,7 +243,7 @@ inline i64 carry(i64 value, i64 prior) noexcept {
 }
 
 template<bool masked>
-void fill_strided(const axon_i64_view_v1& v, const i64* seed, i64* output) noexcept {
+void fill_strided(const axon_i64_view& v, const i64* seed, i64* output) noexcept {
     const u64 step = masked ? mask_step : v.col_stride_bytes / width;
     for (u64 col = 0; col < v.cols; ++col) {
         const i64 value = v.data[col * step];
@@ -259,7 +260,7 @@ void fill_strided(const axon_i64_view_v1& v, const i64* seed, i64* output) noexc
     }
 }
 
-int32_t run(Kernel kernel, const axon_i64_view_v1* input, const i64* seed, u64 seed_count,
+int32_t run(Kernel kernel, const axon_i64_view* input, const i64* seed, u64 seed_count,
             i64* output, u64 output_count) noexcept {
     const auto status = validate(input, seed, seed_count, output, output_count);
     if (status != AXON_OK) return status;
@@ -292,19 +293,19 @@ const char* path(Kernel kernel, u64 stride) noexcept {
     return has_kernel(kernel) ? path_name(select_path(kernel, stride)) : "invalid";
 }
 
-int32_t validate(const axon_i64_view_v1* input, const i64* seed, u64 seed_count,
+int32_t validate(const axon_i64_view* input, const i64* seed, u64 seed_count,
                  i64* output, u64 output_count) noexcept {
     return ::validate(input, seed, seed_count, output, output_count);
 }
 
-int32_t fill_forward(Kernel kernel, const axon_i64_view_v1* input, const i64* seed,
+int32_t fill_forward(Kernel kernel, const axon_i64_view* input, const i64* seed,
                      u64 seed_count, i64* output, u64 output_count) noexcept {
     if (!has_kernel(kernel)) return AXON_INTERNAL;
     return run(kernel, input, seed, seed_count, output, output_count);
 }
 }  // namespace axon::math
 
-extern "C" const char* axon_math_build_id_v1() noexcept {
+extern "C" const char* axon_math_build_id() noexcept {
 #ifdef AXON_MATH_BUILD_ID
     return AXON_MATH_BUILD_ID;
 #else
@@ -312,7 +313,7 @@ extern "C" const char* axon_math_build_id_v1() noexcept {
 #endif
 }
 
-extern "C" uint32_t axon_math_kernels_v1(uint32_t available) noexcept {
+extern "C" uint32_t axon_math_kernels(uint32_t available) noexcept {
     if (available > 1) return 0;
     uint32_t bits = AXON_MATH_KERNEL_BASELINE | AXON_MATH_KERNEL_MASK;
     if (has_kernel(Kernel::avx2, available)) bits |= AXON_MATH_KERNEL_AVX2;
@@ -320,12 +321,17 @@ extern "C" uint32_t axon_math_kernels_v1(uint32_t available) noexcept {
     return bits;
 }
 
-extern "C" const char* axon_math_path_v1(u64 stride) noexcept {
+extern "C" const char* axon_math_path(u64 stride) noexcept {
     return path_name(select_path(default_kernel(), stride));
 }
 
-extern "C" int32_t axon_math_fill_forward_positive_i64_v1(
-    const axon_i64_view_v1* input, const i64* seed, u64 seed_count,
+extern "C" int32_t axon_math_fill_forward_positive_i64(
+    const axon_i64_view* input, const i64* seed, u64 seed_count,
     i64* output, u64 output_count) noexcept {
     return run(default_kernel(), input, seed, seed_count, output, output_count);
 }
+
+AXON_C_ALIAS(axon_math_kernels_v1, axon_math_kernels);
+AXON_C_ALIAS(axon_math_fill_forward_positive_i64_v1, axon_math_fill_forward_positive_i64);
+AXON_C_ALIAS(axon_math_build_id_v1, axon_math_build_id);
+AXON_C_ALIAS(axon_math_path_v1, axon_math_path);

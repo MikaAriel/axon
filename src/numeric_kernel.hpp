@@ -12,16 +12,16 @@ struct NumericKernel {
     const char* name{"invalid"};
     const char* permutation{"none"};
     bool fused{};
-    void (*run)(const axon_numeric_options_v1&, const void* table, const void* a,
+    void (*run)(const axon_numeric_options&, const void* table, const void* a,
                 const void* b, void* out) noexcept{};
 };
 
-extern "C" bool axon_bind_matmul_kernel_v1(const axon_numeric_options_v1&, NumericKernel&,
+extern "C" bool axon_bind_matmul_kernel_v1(const axon_numeric_options&, NumericKernel&,
                                            std::size_t size) noexcept;
-extern "C" bool axon_bind_fft_kernel_v1(const axon_numeric_options_v1&, NumericKernel&,
+extern "C" bool axon_bind_fft_kernel_v1(const axon_numeric_options&, NumericKernel&,
                                         std::size_t size) noexcept;
 
-inline NumericKernel bind_numeric_kernel(const axon_numeric_options_v1& shape) noexcept {
+inline NumericKernel bind_numeric_kernel(const axon_numeric_options& shape) noexcept {
     NumericKernel result;
     const auto bind = shape.op == AXON_NUMERIC_MATMUL ?
         axon_bind_matmul_kernel_v1 : axon_bind_fft_kernel_v1;

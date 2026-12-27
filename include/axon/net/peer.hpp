@@ -9,6 +9,7 @@
 #include <memory>
 #include <optional>
 #include <thread>
+#include <vector>
 
 namespace axon::bulk {
 
@@ -25,6 +26,12 @@ public:
     // Reports invalid requests, pool exhaustion (busy) and pool allocation failures
     // (internal). Producer exceptions and errors outside the pool propagate.
     [[nodiscard]] std::expected<Frame, status> try_prepare(std::size_t bytes, const Producer&) const;
+    // Synchronous full copy. Uses the pool's direct copy on pooled routes and
+    // retains the negotiated mapping, sealing and budget rules otherwise.
+    [[nodiscard]] std::expected<Frame, status> copy_body(Bytes prefix, Bytes body) const;
+    [[nodiscard]] std::expected<Frame, status> copy_body(Bytes body) const {
+        return copy_body({}, body);
+    }
     // Throws invalid_argument for invalid requests and bad_alloc for pool failures.
     [[nodiscard]] Frame prepare(std::size_t bytes, const Producer&) const;
     [[nodiscard]] std::optional<memory::PoolStats> frame_pool_stats() const;
@@ -32,6 +39,8 @@ public:
     // Success consumes the handle. A rejected submission leaves it intact.
     [[nodiscard]] result<void> send(context, Frame&&);
     [[nodiscard]] result<Pending> ask(context, Frame&&);
+    // Requests with the same key are dispatched serially on the same channel.
+    [[nodiscard]] result<Pending> ask_ordered(context, std::uint64_t key, Frame&&);
     [[nodiscard]] result<Pending> ask_tracked(context, Frame&&, task::detail::InFlight);
     [[nodiscard]] std::size_t failed_sends() const noexcept;
     [[nodiscard]] TransferStats diagnostics() const noexcept;
@@ -40,7 +49,7 @@ public:
 private:
     struct State;
     std::shared_ptr<State> state_;
-    std::jthread worker_;
+    std::vector<std::jthread> workers_;
 };
 
 }  // namespace axon::bulk

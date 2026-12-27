@@ -39,7 +39,7 @@ struct WorkspaceLayout {
     std::size_t a_offset{}, b_offset{}, out_offset{};
 
     template<class T>
-    static bool invalid(const axon_numeric_options_v1& s) {
+    static bool invalid(const axon_numeric_options& s) {
         if (s.op == AXON_NUMERIC_MATMUL)
             return s.inplace || validation::product_shape<T>(s.m, s.n, s.k, s.lda, s.ldb) != AXON_OK;
         return validation::length_status<T>(s.n) || s.op < AXON_NUMERIC_FFT || s.op > AXON_NUMERIC_IRFFT ||

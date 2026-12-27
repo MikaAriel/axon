@@ -71,7 +71,8 @@ void keys(const YAML::Node& fields, std::set<std::string> allowed) {
 Config parse(const YAML::Node& fields) {
     keys(fields, {"transport", "target", "max_bytes", "inline_bytes", "timeout_ms",
                   "bulk", "discovery", "peer_cpu", "frame_pool", "local_frame_pool",
-                  "queue_slots", "request_slots", "trace_transfers"});
+                  "queue_slots", "request_slots", "trace_transfers", "rpc_channels", "max_inflight_bytes",
+                  "rdma_pool"});
     Config c;
     auto kind = scalar(fields["transport"]);
     if (kind == "grpc") c.transport = Transport::grpc;
@@ -80,6 +81,9 @@ Config parse(const YAML::Node& fields) {
     if (fields["target"]) c.target = scalar(fields["target"]);
     if (fields["peer_cpu"]) c.peer_cpu = decimal<int>(scalar(fields["peer_cpu"]), 0);
     if (fields["queue_slots"]) c.queue_slots = decimal<std::size_t>(scalar(fields["queue_slots"]));
+    if (fields["rpc_channels"]) c.rpc_channels = decimal<std::size_t>(scalar(fields["rpc_channels"]));
+    if (fields["max_inflight_bytes"])
+        c.max_inflight_bytes = decimal<std::size_t>(scalar(fields["max_inflight_bytes"]));
     if (fields["request_slots"]) c.request_slots = decimal<std::size_t>(scalar(fields["request_slots"]), 0);
     if (fields["trace_transfers"]) {
         auto text = scalar(fields["trace_transfers"]);
@@ -91,16 +95,20 @@ Config parse(const YAML::Node& fields) {
         require(text == "true" || text == "false", "expected boolean local_frame_pool");
         c.local_frame_pool = text == "true";
     }
-    if (const auto pool = fields["frame_pool"]) {
-        require(pool.IsSequence() && pool.size(), "frame_pool needs a nonempty sequence");
-        c.frame_pool.reserve(pool.size());
+    auto read_pool = [&](const char* name, auto& classes) {
+        const auto pool = fields[name];
+        if (!pool) return;
+        require(pool.IsSequence() && pool.size(), "pool needs a nonempty sequence");
+        classes.reserve(pool.size());
         for (const auto& item : pool) {
             keys(item, {"bytes", "initial", "limit"});
-            c.frame_pool.push_back({decimal<std::size_t>(scalar(item["bytes"])),
+            classes.push_back({decimal<std::size_t>(scalar(item["bytes"])),
                                     decimal<std::size_t>(scalar(item["initial"]), 0),
                                     decimal<std::size_t>(scalar(item["limit"]))});
         }
-    }
+    };
+    read_pool("frame_pool", c.frame_pool);
+    read_pool("rdma_pool", c.rdma_pool);
     if (const auto d = fields["discovery"]) {
         keys(d, {"type", "service", "name", "interface"});
         require(scalar(d["type"]) == "mdns", "expected mdns discovery");

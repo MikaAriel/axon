@@ -45,8 +45,8 @@
 | [リアルタイム処理](docs/rt-slots.ko.md) | `PeriodicTimer`, `SlotWorker` | 周期実行、固定スロットを使ったタスクの投入と結果の回収、CPU の固定、メモリのロック |
 | [ローカル通信](docs/local-pipeline.ko.md) | `LocalPeer`, `SlotHub` | プロセス内のワーカーとメッセージキュー、プロセス間で共有するメモリスロット |
 | [ネットワーク](include/axon/net.hpp) | `Peer`, `Server` | Unix ドメインソケット、共有メモリ、相互 TLS 認証による gRPC 通信、mDNS によるサービス探索、オプションの RDMA 転送 |
-| [データベース](include/axon/db.hpp) | `db::Pool`, `db::Transaction` | PostgreSQL の接続プールとトランザクション管理 |
-| [C インターフェース](include/axon/runtime.h) | `axon_runtime_v1`, `axon_buffer_pool_v2` | ランタイム、[メモリ](include/axon/memory.h)、[数値計算](include/axon/numeric.h)、[配列](include/axon/array.h)の C API |
+| [データベース](docs/database.ko.md) | `db::Pool`, `db::Statement`, `db::Worker` | 接続プール、トランザクション、プリペアドステートメント、バッチ書き込み、カーソル、固定スロットワーカー |
+| [C インターフェース](include/axon/runtime.h) | `axon_runtime`, `axon_buffer_pool` | ランタイム、[メモリ](include/axon/memory.h)、[数値計算](include/axon/numeric.h)、[配列](include/axon/array.h)の C API |
 
 ### バッファとオブジェクトの事前確保
 
@@ -54,13 +54,14 @@
 
 ### スレッドごとのプールとリクエスト用の記憶領域
 
-`Pool::local` ではプールを作成したスレッドだけがブロックを取得でき、他のスレッドから返却されたブロックをまとめて回収します。[`Peer` の設定](bulk.example.yaml)では、`frame_pool` でフレームの格納領域、`queue_slots` でキューの容量、`request_slots` で応答待ちのリクエスト用スロット数を指定します。
+`Pool::local` ではプールを作成したスレッドだけがブロックを取得でき、他のスレッドから返却されたブロックをまとめて回収します。同じプールのフレームは `pool.release_frames(frames, 32)` で一括返却できます。[`Peer` の設定](bulk.example.yaml)では、`frame_pool` でフレームの格納領域、`queue_slots` でキューの容量、`request_slots` で応答待ちのリクエスト用スロット数を指定します。
 
 ### 転送経路
 
 - mDNS の既定のサービスタイプは `_axon-bulk._tcp.local.` です。既存の環境と接続する場合は、両端の `discovery.service` に同じサービスタイプを指定します。
+- `Runtime::network_config()` は独立したリクエストの数とリソースの上限に応じてチャネル数を決めます。`Peer::ask_ordered()` は同じキーのリクエストを同じチャネルに送り、送信順序を保ちます。
 - mDNS でサービスの接続先やプロトコルの互換性に変更があった場合、既存の候補を取り下げて再探索します。送信済みのリクエストは元の接続で処理します。
-- RDMA のペイロードは平文で送信されるため、信頼できる隔離ネットワークで使用してください。
+- `rdma_pool` は受信サーバーで指定した数のブロックを予約します。RDMA のペイロードは平文で送信されるため、信頼できる隔離ネットワークで使用してください。
 
 ## ビルド
 
@@ -87,7 +88,9 @@ target_link_libraries(my_service PRIVATE axon::axon)
 | `AXON_WITH_LOCAL`, `AXON_WITH_SHM_SLOTS` | `OFF` | ローカルワーカーと共有スロットを個別に有効化 |
 | `AXON_WITH_BULK` | `ON` | gRPC、Protobuf、yaml-cpp を使った通信と [YAML によるランタイム設定](runtime.example.yaml) |
 | `AXON_WITH_RDMA` | `OFF` | Bulk で rdma-core の rsockets を使用 |
-| `AXON_WITH_POSTGRESQL` | `OFF` | PostgreSQL 接続プール |
+| `AXON_WITH_DB` | `OFF` | 独自ドライバー向けの共通 DB モジュール |
+| `AXON_WITH_POSTGRESQL`, `AXON_WITH_SQLITE` | `OFF` | PostgreSQL と SQLite のドライバーを個別に有効化 |
+| `AXON_WITH_MYSQL`, `AXON_WITH_DUCKDB`, `AXON_WITH_ODBC`, `AXON_WITH_ADBC` | `OFF` | MySQL・MariaDB、DuckDB、ODBC、Arrow ADBC との連携 |
 
 ## プロファイル
 
@@ -95,6 +98,7 @@ target_link_libraries(my_service PRIVATE axon::axon)
 |---|---|---|
 | 実行プロファイル | ランタイムが実装を選ぶ基準を指定 | `RuntimeOptions.profile` または [`runtime.profile`](runtime.example.yaml) |
 | キャリブレーションキャッシュ | 同じ機器・処理条件で CPU の調整値を再利用 | `<cache-dir>/axon-<キーのチェックサム>.profile` |
+| [DB キャリブレーションキャッシュ](docs/database.ko.md) | SQLite・PostgreSQL のバッチサイズとパイプライン設定を選択 | `<cache-dir>/axon-db-<key>.profile` |
 | 機器別 RT プロファイル | Linux PREEMPT_RT でワーカー数ごとの周期処理の特性を記録 | `benchmarks/rt-scaling/<target>/<UTC 時刻>.json` |
 
 ### 実行環境に応じた自動設定

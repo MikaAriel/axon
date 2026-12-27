@@ -1,4 +1,5 @@
 #include <axon/array.hpp>
+#include "array_selection.hpp"
 #include "cuda_engine.hpp"
 #include "numeric_validation.hpp"
 
@@ -64,9 +65,17 @@ struct Allocation {
 
 namespace detail {
 struct Comparison {
-    int device = -1;
+    int device = -1, ordinal = -1;
     unsigned rounds{};
-    std::uint64_t cpu_ns{}, gpu_ns{}, cpu_setup_ns{}, gpu_setup_ns{};
+    std::uint64_t revision{}, calls{};
+    DeviceTiming cpu, gpu;
+    std::shared_ptr<DeviceFeedback> feedback;
+    DeviceFeedback::Clock::time_point last_attempt{};
+    bool due() const noexcept {
+        if (!feedback) return false;
+        const auto now = DeviceFeedback::Clock::now();
+        return now - last_attempt >= std::chrono::seconds(1) && feedback->due(now);
+    }
 };
 struct ArrayState {
     Runtime runtime;
@@ -74,7 +83,7 @@ struct ArrayState {
     Budget host, pinned, device;
     bool strict;
     std::shared_ptr<RuntimeResources> resources;
-    std::mutex tuning;
+    std::mutex tuning, comparing;
     std::map<std::string, Comparison> choices;
     std::shared_ptr<CudaEngine> engine;
     int ordinal = -1;
@@ -356,6 +365,9 @@ struct ArrayOperation {
     Comparison choice;
     struct Slot {
         Allocation dev[3], stage[3], workspace;
+        // Aliasing weak pointers identify an AXON constant and its row slice.
+        // Mutable or foreign arrays must be uploaded on every invocation.
+        std::weak_ptr<void> uploaded[2];
         std::unique_ptr<CudaKernel> kernel;
     };
     std::shared_ptr<ArrayState> state;
@@ -369,6 +381,7 @@ struct ArrayOperation {
     std::atomic<std::uint64_t> free{};
     std::size_t workspace{};
     Traffic traffic;
+    std::atomic<std::uint64_t> reused_h2d{};
 
     void check(const Array& a, const Array& b, const Array& out) const {
         const Array* all[]{&a,&b,&out};
@@ -457,6 +470,7 @@ struct ArrayOperation {
 
     void run_gpu(Slot& slot, const Array& a, const Array& b, Array& out) {
         const Desc args[]{a.desc_,b.desc_,out.desc_};
+        const Array* inputs[]{&a,&b};
         void* data[3]{};
         auto& gpu = *state->engine;
         auto& t = state->traffic;
@@ -468,6 +482,12 @@ struct ArrayOperation {
                 if (!d.data || d.device >= 0) continue;
                 data[i]=slot.dev[i].data.get();
                 if (i == 2) continue;
+                if (inputs[i]->immutable() && slot.uploaded[i].lock().get() == d.data) {
+                    reused_h2d += d.rows*d.columns*element(d);
+                    continue;
+                }
+                // Invalidate before the first write, including failed transfers.
+                slot.uploaded[i].reset();
                 auto* p = slot.stage[i].data.get();
                 if (p) move_rows(p,d.columns,d.data,d.stride,d,nullptr,Transfer::h2d,bulk,t,&traffic);
                 move_rows(data[i],d.columns,p ? p : d.data,p ? d.columns : d.stride,d,&gpu,
@@ -484,6 +504,10 @@ struct ArrayOperation {
                 move_rows(p ? p : z.data,z.columns,data[2],z.columns,z,&gpu,Transfer::d2h,bulk,t,&traffic);
             gpu.synchronize(bulk);
             if (p) move_rows(z.data,z.columns,p,z.columns,z,nullptr,Transfer::d2h,bulk,t,&traffic);
+            for (unsigned i=0;i<2;++i) {
+                if (args[i].device < 0 && inputs[i]->immutable())
+                    slot.uploaded[i] = std::shared_ptr<void>(inputs[i]->storage_,args[i].data);
+            }
         } catch (...) {
             out.storage_->valid=false;
             gpu.synchronize(bulk);
@@ -560,7 +584,13 @@ void ArrayPlan::validate(const Array& a,const Array& b,const Array& out) const {
     op_->check(a,b,out);
 }
 int ArrayPlan::try_execute(const Array& a,const Array& b,Array& out) const try {
-    return op_->run(a,b,out);
+    auto* feedback = op_->choice.feedback.get();
+    if (!feedback) return op_->run(a,b,out);
+    using namespace std::chrono;
+    const auto start=steady_clock::now();
+    const auto rc=op_->run(a,b,out);
+    if (!rc) feedback->observe(duration_cast<nanoseconds>(steady_clock::now()-start).count());
+    return rc;
 } catch (const NumericError& e) {
     if (e.status == AXON_NUMERIC_BUSY) return e.status;
     throw;
@@ -581,8 +611,13 @@ std::string ArrayPlan::diagnostics() const {
     s << ",\"selection\":\"" << (p.choice.rounds ? "calibrated" :
         p.state->config.device != -2 ? "explicit" : p.device < 0 ? "host" : "resident")
       << "\",\"calibration_rounds\":" << p.choice.rounds
-      << ",\"cpu_ns\":" << p.choice.cpu_ns << ",\"gpu_ns\":" << p.choice.gpu_ns
-      << ",\"cpu_setup_ns\":" << p.choice.cpu_setup_ns << ",\"gpu_setup_ns\":" << p.choice.gpu_setup_ns;
+      << ",\"calibration_revision\":" << p.choice.revision
+      << ",\"calibration_due\":" << (p.choice.due() ? "true" : "false")
+      << ",\"expected_calls\":" << p.choice.calls
+      << ",\"cpu_ns\":" << p.choice.cpu.steady_ns << ",\"gpu_ns\":" << p.choice.gpu.steady_ns
+      << ",\"cpu_first_ns\":" << p.choice.cpu.first_ns << ",\"gpu_first_ns\":" << p.choice.gpu.first_ns
+      << ",\"cpu_setup_ns\":" << p.choice.cpu.setup_ns << ",\"gpu_setup_ns\":" << p.choice.gpu.setup_ns
+      << ",\"reused_h2d_bytes\":" << p.reused_h2d;
     if (p.cpu) s << ",\"numeric\":" << p.cpu->diagnostics();
     s << "}";
     return s.str();

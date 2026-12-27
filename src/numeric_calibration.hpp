@@ -31,16 +31,16 @@ struct NumericCalibration {
 
 // Shape must be normalized and validated by the caller. Includes the AXON
 // twiddle table, regenerated in-place input, and independent reference.
-std::size_t numeric_calibration_bytes(const axon_numeric_options_v1&, NumericAlignment = {}) noexcept;
+std::size_t numeric_calibration_bytes(const axon_numeric_options&, NumericAlignment = {}) noexcept;
 bool fits_numeric_budget(const RuntimeOptions&, const RuntimePlan&,
-                         const axon_numeric_options_v1&, NumericAlignment = {}) noexcept;
+                         const axon_numeric_options&, NumericAlignment = {}) noexcept;
 // A hint can avoid loading modules on a miss. Never use it to execute or
 // trust cached timings before rechecking the actual module fingerprints.
 unsigned cached_providers(const RuntimeOptions&, const RuntimePlan&,
-    const axon_numeric_options_v1&, const NumericCandidate&, NumericAlignment = {});
+    const axon_numeric_options&, const NumericCandidate&, NumericAlignment = {});
 void remember_providers(const RuntimeOptions&, const RuntimePlan&,
-    const axon_numeric_options_v1&, const std::array<NumericCandidate, 4>&, NumericAlignment = {});
+    const axon_numeric_options&, const std::array<NumericCandidate, 4>&, NumericAlignment = {});
 NumericCalibration calibrate_numeric(const RuntimeOptions&, const RuntimePlan&,
-    const axon_numeric_options_v1&, const std::array<NumericCandidate, 4>&, NumericAlignment = {});
+    const axon_numeric_options&, const std::array<NumericCandidate, 4>&, NumericAlignment = {});
 
 }  // namespace axon::detail

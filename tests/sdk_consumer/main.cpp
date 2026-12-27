@@ -28,6 +28,13 @@ bool roundtrip(const axon::bulk::Config& cfg) {
 #endif
 
 int main() {
+#ifdef AXON_HAS_DB
+    if (!axon::db::available(axon::db::Driver::custom)) return 20;
+#ifdef AXON_WITH_SQLITE
+    axon::db::Pool sql({.driver=axon::db::Driver::sqlite, .database=":memory:"});
+    if (sql.acquire().query("SELECT 42").get<int>(0,0)!=42) return 21;
+#endif
+#endif
     axon::task::PeriodicTimer timer(axon::clock::now(), std::chrono::milliseconds(1));
     const auto release = timer.wait();
     if (!release || timer.next_release() != release->deadline) return 10;

@@ -23,8 +23,11 @@
 #include "task/pipeline.hpp"
 #endif
 
-#ifdef AXON_WITH_POSTGRESQL
+#if defined(AXON_HAS_DB) || defined(AXON_WITH_POSTGRESQL)
 #include "db.hpp"
+#include "db/array.hpp"
+#include "db/profile.hpp"
+#include "db/worker.hpp"
 #endif
 
 #ifdef AXON_HAS_BULK

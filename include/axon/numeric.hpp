@@ -15,15 +15,12 @@ struct RuntimeOptions;
 struct RuntimePlan;
 namespace detail { struct NumericFiles; }
 
-using NumericOptions = axon_numeric_options_v1;
+using NumericOptions = axon_numeric_options;
 [[nodiscard]] constexpr NumericOptions numeric_options(std::uint32_t op,
         std::uint32_t precision, std::uint64_t n) noexcept {
-    NumericOptions o{};
-    o.struct_size = sizeof(o);
-    o.abi_version = 1;
+    NumericOptions o = AXON_NUMERIC_OPTIONS_INIT;
     o.op = op;
     o.precision = precision;
-    o.vendor_threads = o.slots = 1;
     o.n = n;
     return o;
 }
@@ -55,6 +52,7 @@ class NumericPlan {
     std::shared_ptr<const Impl> impl_;
     friend class Runtime;
     [[nodiscard]] bool belongs_to(const RuntimePlan&) const noexcept;
+    [[nodiscard]] std::string batch_fingerprint(detail::NumericFiles&) const;
     NumericPlan(const RuntimeOptions&, const RuntimePlan&, NumericOptions, detail::NumericFiles*,
                 NumericAlignment = {});
 public:

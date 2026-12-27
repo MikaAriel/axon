@@ -4,6 +4,8 @@
 #include <atomic>
 #include <fstream>
 #include <iostream>
+#include <optional>
+#include <semaphore>
 #include <stdexcept>
 #include <thread>
 
@@ -104,7 +106,7 @@ int main(int argc, char** argv) try {
     tls.ca += other;
     Credentials wrong{tls.ca, other, read(argv[7])};
     std::atomic<unsigned> restart_calls{};
-    axon::discovery::Announcer stable(*browser.discovery, fixed.target);
+    std::optional<axon::discovery::Announcer> stable(std::in_place, *browser.discovery, fixed.target);
     Peer retry(browser, {}, tls);
     {
         Server wrong_identity(fixed, responder(restart_calls, 4), wrong);
@@ -119,9 +121,37 @@ int main(int argc, char** argv) try {
     }
     offline(retry); // No DNS goodbye. The periodic Hello must retire the old session.
     {
-        Server restarted(fixed, responder(restart_calls, 6), tls);
+        std::binary_semaphore entered{0}, resume{0};
+        std::atomic<unsigned> calls_on_withdrawal{};
+        Server restarted(fixed, [&, reply = responder(restart_calls, 6)](axon::context ctx, Bytes bytes) {
+            if (bytes.size() == 4) return reply(ctx, bytes);
+            if (++calls_on_withdrawal == 1) {
+                entered.release();
+                check(resume.try_acquire_for(4s), "withdrawal did not complete in time");
+            }
+            return std::uint64_t{7};
+        }, tls);
         check(retry.wait_ready({axon::clock::now() + 12s}), "same-address restart not detected");
         roundtrip(retry, 4, 6);
+
+        // Hold the sole dispatch worker in a real call. Withdraw DNS while
+        // the server remains healthy, so a stale dispatch would succeed.
+        auto submit = [&] {
+            return retry.ask({axon::clock::now() + 5s}, Frame(std::vector<std::byte>(1)));
+        };
+        auto active = submit();
+        check(active && entered.try_acquire_for(2s), "first request did not reach the server");
+        auto queued = submit();
+        check(queued.has_value(), "second request was not queued");
+        stable.reset();
+        offline(retry);
+        resume.release();
+        auto completed = active->get();
+        check(completed && completed->reply == 7, "lost the in-flight reply on withdrawal");
+        auto revoked = queued->get();
+        check(!revoked && revoked.error().reason == axon::status::unavailable &&
+              revoked.error().sent == axon::delivery::not_sent && calls_on_withdrawal == 1,
+              "queued request reached the revoked service or had the wrong delivery status");
     }
     check(restart_calls == 6, "unexpected number of handler invocations");
     std::cout << "PASS loopback mDNS registration, withdrawal, port change, mTLS, static precedence\n";

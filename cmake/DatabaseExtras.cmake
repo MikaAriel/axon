@@ -1,0 +1,75 @@
+# Additional drivers are compiled only when explicitly requested. Keep the
+# dependency lookup relocatable for consumers of a static axon::db archive.
+foreach(driver MYSQL DUCKDB ODBC ADBC)
+    if(AXON_WITH_${driver})
+        string(TOLOWER "${driver}" source)
+        target_sources(axon_db PRIVATE src/db/drivers/${source}.cpp)
+        target_compile_definitions(axon_db PUBLIC AXON_WITH_${driver}=1)
+    endif()
+endforeach()
+
+if(AXON_WITH_MYSQL)
+    find_path(AXON_MARIADB_INCLUDE_DIR mysql.h PATH_SUFFIXES mariadb REQUIRED)
+    target_include_directories(axon_db PRIVATE "${AXON_MARIADB_INCLUDE_DIR}")
+    # MariaDB Connector/C supports both MySQL and MariaDB servers.
+    set(mariadb_dependency [=[
+if(NOT TARGET axon::mariadb_client)
+    find_library(AXON_MARIADB_LIBRARY NAMES mariadb REQUIRED)
+    add_library(axon::mariadb_client UNKNOWN IMPORTED)
+    set_target_properties(axon::mariadb_client PROPERTIES IMPORTED_LOCATION "${AXON_MARIADB_LIBRARY}")
+endif()
+]=])
+    cmake_language(EVAL CODE "${mariadb_dependency}")
+    string(APPEND db_dependencies "${mariadb_dependency}")
+    target_link_libraries(axon_db PRIVATE axon::mariadb_client)
+endif()
+
+if(AXON_WITH_DUCKDB)
+    find_path(AXON_DUCKDB_INCLUDE_DIR duckdb.h REQUIRED)
+    target_include_directories(axon_db PRIVATE "${AXON_DUCKDB_INCLUDE_DIR}")
+    set(duckdb_dependency [=[
+if(NOT TARGET axon::duckdb_client)
+    find_library(AXON_DUCKDB_LIBRARY NAMES duckdb REQUIRED)
+    add_library(axon::duckdb_client UNKNOWN IMPORTED)
+    set_target_properties(axon::duckdb_client PROPERTIES IMPORTED_LOCATION "${AXON_DUCKDB_LIBRARY}")
+endif()
+]=])
+    cmake_language(EVAL CODE "${duckdb_dependency}")
+    string(APPEND db_dependencies "${duckdb_dependency}")
+    target_link_libraries(axon_db PRIVATE axon::duckdb_client)
+endif()
+
+if(AXON_WITH_ODBC)
+    find_package(ODBC REQUIRED)
+    # Debian's unixODBC splits sql.h and unixodbc.h between two directories.
+    find_path(AXON_ODBC_ARCH_INCLUDE_DIR unixodbc.h HINTS "${ODBC_INCLUDE_DIR}"
+              PATH_SUFFIXES "${CMAKE_LIBRARY_ARCHITECTURE}")
+    if(AXON_ODBC_ARCH_INCLUDE_DIR)
+        target_include_directories(axon_db PRIVATE "${AXON_ODBC_ARCH_INCLUDE_DIR}")
+    endif()
+    target_link_libraries(axon_db PRIVATE ODBC::ODBC)
+    string(APPEND db_dependencies "find_dependency(ODBC)\n")
+endif()
+
+if(AXON_WITH_ADBC)
+    find_path(AXON_ADBC_INCLUDE_DIR arrow-adbc/adbc.h REQUIRED)
+    target_include_directories(axon_db PRIVATE "${AXON_ADBC_INCLUDE_DIR}")
+    target_link_libraries(axon_db PRIVATE ${CMAKE_DL_LIBS})
+endif()
+
+if(BUILD_TESTING AND CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR AND
+   (AXON_WITH_MYSQL OR AXON_WITH_DUCKDB OR AXON_WITH_ODBC OR AXON_WITH_ADBC))
+    add_executable(axon_db_extra_test tests/db_extra_test.cpp)
+    target_link_libraries(axon_db_extra_test PRIVATE axon::db)
+    foreach(engine mysql mariadb duckdb odbc adbc)
+        string(TOUPPER "${engine}" flag)
+        if(flag STREQUAL "MARIADB")
+            set(flag MYSQL)
+        endif()
+        if(AXON_WITH_${flag})
+            add_test(NAME db_${engine} COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/db_extra.sh"
+                     "$<TARGET_FILE:axon_db_extra_test>" "${engine}")
+            set_tests_properties(db_${engine} PROPERTIES TIMEOUT 90 SKIP_RETURN_CODE 77 LABELS storage)
+        endif()
+    endforeach()
+endif()

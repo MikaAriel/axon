@@ -1,59 +1,74 @@
 #pragma once
 
-#include <chrono>
-#include <cstddef>
-#include <cstdint>
-#include <memory>
-#include <optional>
-#include <stdexcept>
-#include <string>
-#include <string_view>
-#include <utility>
-#include <vector>
+#include "db/driver.hpp"
 
 namespace axon::db {
 
 namespace detail {
 struct State;
 struct Lease;
-}
+struct StatementData;
+struct CursorData;
+} // namespace detail
 
-using Params = std::vector<std::optional<std::string>>;
+using Bindings = std::vector<std::pair<std::string, Value>>;
 
-// Expose SQLSTATE without disclosing the connection string, SQL or parameters.
-struct Error : std::runtime_error {
-    explicit Error(const char* message, std::string code = {})
-        : std::runtime_error(message), sqlstate(std::move(code)) {}
-    std::string sqlstate;
+[[nodiscard]] bool available(Driver driver) noexcept;
+
+struct ReadCount {
+    std::size_t rows{};
+    bool more{};
+    std::size_t required_columns{};
 };
-struct PoolTimeout : Error {
-    PoolTimeout() : Error("PostgreSQL pool wait timed out") {}
-};
 
-class Result {
+// A live cursor excludes other operations on this checkout. next() returns
+// false only at a clean end of stream. Late server errors are exceptions.
+class Cursor {
+    std::shared_ptr<detail::CursorData> data_;
+    explicit Cursor(std::shared_ptr<detail::CursorData>);
+    friend class Connection;
+    friend class Transaction;
+
 public:
-    int rows() const noexcept;
-    int columns() const noexcept;
-    std::optional<std::string> get(int row, int column) const;
-    std::uint64_t affected() const;
+    Cursor(Cursor&&) noexcept = default;
+    Cursor& operator=(Cursor&&) noexcept = default;
+    bool next(Row& row);
+    // Row-major, fixed-width output. Nulls require a validity byte per cell.
+    // On error discard this call's output. The cursor never drops a pending row.
+    ReadCount query_into(std::span<double> output, std::size_t columns,
+                         std::span<std::uint8_t> validity = {});
+    void close() noexcept;
+};
 
-private:
-    friend struct detail::Lease;
-    struct Data;
-    explicit Result(std::shared_ptr<Data> data) : data_(std::move(data)) {}
-    std::shared_ptr<Data> data_;
+class Statement {
+    std::unique_ptr<detail::StatementData> data_;
+    explicit Statement(std::shared_ptr<detail::Lease>, bool, std::string_view);
+    friend class Connection;
+    friend class Transaction;
+
+public:
+    Statement(Statement&&) noexcept;
+    Statement& operator=(Statement&&) noexcept;
+    ~Statement();
+    Statement& bind(std::string_view name, Value value);
+    Result execute();
+    Result execute(const Bindings&);
+    // Rows use placeholder order, including repeated names.
+    std::uint64_t execute_batch(std::span<const Row> rows);
 };
 
 class Transaction;
-
-// A checkout is exclusive. Neither a connection nor its transaction may be
-// used concurrently. A transaction retains the checkout until it finishes.
 class Connection {
 public:
     Connection(Connection&&) noexcept = default;
     Connection& operator=(Connection&&) noexcept = default;
+    // Compatibility path for native positional parameters, including PostgreSQL $1.
     Result query(std::string_view statement, const Params& params = {});
+    Result execute(std::string_view sql, const Bindings& values = {});
+    Statement prepare(std::string_view sql);
+    Cursor cursor(std::string_view sql, const Bindings& values = {});
     Transaction transaction();
+    Capabilities capabilities() const;
 
 private:
     friend class Pool;
@@ -67,6 +82,9 @@ public:
     Transaction& operator=(const Transaction&) = delete;
     ~Transaction();
     Result query(std::string_view statement, const Params& params = {});
+    Result execute(std::string_view sql, const Bindings& values = {});
+    Statement prepare(std::string_view sql);
+    Cursor cursor(std::string_view sql, const Bindings& values = {});
     void commit();
     void rollback();
 
@@ -81,16 +99,18 @@ struct PoolStats {
     std::uint64_t acquisitions{}, timeouts{};
 };
 
-// Thread-safe, lazily connected and bounded. The timeout covers waiting
-// for a free slot. Use libpq connect_timeout and server query timeouts too.
+// Thread-safe. Each checkout is exclusive. The timeout only covers waiting
+// for a slot. Opening and resetting a physical connection can block.
 class Pool {
 public:
     Pool(std::string dsn, std::size_t capacity);
+    explicit Pool(PoolOptions options);
     Connection acquire(std::chrono::milliseconds wait = std::chrono::seconds(5)) const;
     PoolStats stats() const;
+    Driver driver() const noexcept;
 
 private:
     std::shared_ptr<detail::State> state_;
 };
 
-}  // namespace axon::db
+} // namespace axon::db

@@ -363,7 +363,7 @@ const RuntimePlan& Runtime::plan() const {
     return *plan_;
 }
 
-std::int32_t Runtime::fill_forward(const axon_i64_view_v1* input, const std::int64_t* seed,
+std::int32_t Runtime::fill_forward(const axon_i64_view* input, const std::int64_t* seed,
     std::uint64_t seed_count, std::int64_t* output, std::uint64_t output_count) const {
     const auto& p = plan();
     const auto code = math::validate(input, seed, seed_count, output, output_count);
@@ -400,6 +400,29 @@ bulk::Config Runtime::thread_config(std::string target) const {
     apply(c);
     return c;
 }
+
+#ifdef AXON_HAS_BULK
+bulk::Config Runtime::network_config(bulk::Config c, std::size_t independent_requests) const {
+    const auto& p = plan();
+    if (!independent_requests || c.transport != bulk::Transport::grpc || !c.rdma_pool.empty())
+        throw std::invalid_argument("network_config requires a gRPC Peer and a positive request count");
+    if (options_.managed_budget) {
+        if (c.managed_budget && c.managed_budget != options_.managed_budget)
+            throw std::invalid_argument("conflicting managed budgets");
+        c.managed_budget = options_.managed_budget;
+    }
+    if (!c.rpc_channels && options_.optimization == Optimization::automatic) {
+        const std::size_t ceiling = p.realtime || c.peer_cpu ? 1 :
+            p.profile == Profile::throughput ? bulk::detail::max_channels :
+            p.profile == Profile::balanced ? 2 : 1;
+        c.rpc_channels = std::min({independent_requests, ceiling, p.cpu_limit,
+            c.queue_slots.value_or(bulk::detail::max_pending),
+            c.request_slots ? c.request_slots : bulk::detail::max_pending});
+    }
+    bulk::validate(c);
+    return c;
+}
+#endif
 
 void Runtime::apply(bulk::Config& config) const {
     const auto& p = plan();

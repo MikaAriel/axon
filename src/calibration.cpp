@@ -30,7 +30,7 @@ Samples measure_math(math::Kernel candidate, std::size_t columns) {
         const auto previous = i < columns ? 0 : expected[i - columns];
         expected[i] = input[i] > 0 ? input[i] : previous;
     }
-    const axon_i64_view_v1 view{sizeof(view), 1, input.data(), count * sizeof(Value),
+    const axon_i64_view view{sizeof(view), 1, input.data(), count * sizeof(Value),
                                 8, columns, columns * sizeof(Value), sizeof(Value)};
     const auto operations = std::min<std::size_t>(128, 32768 / count);
     return detail::compare(operations, [&](bool tuned, unsigned) {

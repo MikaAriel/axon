@@ -36,6 +36,12 @@ struct PoolStats {
     std::size_t cached_blocks{}, cache_hits{}, cache_reclaims{};
 };
 
+// Per-call sender counters. PoolStats::return_batches instead counts drains
+// at the receiving pool, which can coalesce several publications.
+struct FrameReturnStats {
+    std::size_t final_releases{}, publishes{}, cas_retries{}, peak_batch_bytes{};
+};
+
 namespace detail { struct PoolState; struct Bin; }
 
 // One mutable owner. All borrowed spans expire on freeze or release.
@@ -119,9 +125,23 @@ public:
         std::size_t size, std::span<std::optional<Buffer>> slots) const;
     [[nodiscard]] std::expected<void, status> release_batch(
         std::span<std::optional<Buffer>> slots) const;
+    // Consume this pool's frames, including copies. Invalid input leaves
+    // every frame intact. Only final references recycle their blocks.
+    // A remote thread publishes at most 32 inputs at a time, including
+    // the last partial batch before returning. No deferred thread cache.
+    static constexpr std::size_t max_frame_batch = 32;
+    [[nodiscard]] std::expected<FrameReturnStats, status> release_frames(
+        std::span<bulk::Frame> frames, std::size_t batch_size = max_frame_batch) const;
     // Producer runs without the pool lock. Exceptions propagate after returning the block.
     [[nodiscard]] std::expected<bulk::Frame, status> try_frame(
         std::size_t size, const bulk::Producer& fill) const;
+    // Copy the complete payload once. No mutable, uninitialized storage escapes.
+    // Keep both input ranges readable until return. Their sum must be nonzero.
+    [[nodiscard]] std::expected<bulk::Frame, status> copy_body(
+        bulk::Bytes prefix, bulk::Bytes body) const;
+    [[nodiscard]] std::expected<bulk::Frame, status> copy_body(bulk::Bytes body) const {
+        return copy_body({}, body);
+    }
     template<class T, class... Args>
     [[nodiscard]] std::expected<Object<T>, status> try_make(Args&&... args) const {
         static_assert(alignof(T) <= block_alignment && std::is_nothrow_destructible_v<T>);

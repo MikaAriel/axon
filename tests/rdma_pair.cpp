@@ -116,6 +116,7 @@ int main(int argc, char** argv) try {
     config.timeout_ms = 20000;
     config.inline_bytes = 4096;
     config.max_bytes = 1048576;
+    if (role == "server") config.rdma_pool = {{config.max_bytes, 1, 1}};
     validate(config);
     const std::string dir(argv[5]);
     Credentials tls{pem(dir + "/ca.pem"), pem(dir + "/cert.pem"), pem(dir + "/key.pem")};

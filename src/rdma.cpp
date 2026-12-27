@@ -1,6 +1,7 @@
 #include "net/rdma.hpp"
 
 #include <arpa/inet.h>
+#include <cstring>
 #include <stdexcept>
 #include <utility>
 
@@ -10,9 +11,7 @@
 #include <sys/timerfd.h>
 #include <unistd.h>
 #include <algorithm>
-#include <array>
 #include <cerrno>
-#include <cstring>
 #include <system_error>
 #include <thread>
 #include <type_traits>
@@ -24,6 +23,7 @@ using Clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
 constexpr std::size_t max_bytes = 32 * 1024 * 1024;
 constexpr std::size_t ticket_size = 32;
+static_assert(RdmaHeader{}.size() == 8 + ticket_size);
 
 sockaddr_in endpoint(const std::string& ipv4, std::uint16_t port) {
     sockaddr_in addr{};
@@ -65,19 +65,17 @@ struct PollTimer {
 
     explicit PollTimer(Clock::time_point deadline) {
         if (fd < 0) fail("RDMA timer");
+        try { reset(deadline); }
+        catch (...) { ::close(fd); throw; }
+    }
+    void reset(Clock::time_point deadline) {
         const auto remaining = deadline - Clock::now();
-        if (remaining <= Clock::duration::zero()) {
-            ::close(fd);
+        if (remaining <= Clock::duration::zero())
             throw std::runtime_error("RDMA deadline expired");
-        }
         const auto secs = std::chrono::duration_cast<std::chrono::seconds>(remaining);
         const auto ns = std::chrono::ceil<std::chrono::nanoseconds>(remaining - secs);
         const itimerspec timeout{{}, {secs.count(), ns.count()}};
-        if (timerfd_settime(fd, 0, &timeout, nullptr) < 0) {
-            const int error = errno;
-            ::close(fd);
-            throw std::system_error(error, std::generic_category(), "RDMA deadline");
-        }
+        if (timerfd_settime(fd, 0, &timeout, nullptr) < 0) fail("RDMA deadline");
     }
     PollTimer(const PollTimer&) = delete;
     PollTimer& operator=(const PollTimer&) = delete;
@@ -134,24 +132,61 @@ struct Transfer {
 };
 
 // One frame per connection. AXR1 | big-endian length | binary ticket | data.
-using Header = std::array<std::byte, 8 + ticket_size>;
-
-void receive_frame(const Transfer& stream, const RdmaHandler& handler) {
-    Header header;
+void receive_frame(Transfer&& stream, const RdmaHandler& handler) {
+    RdmaHeader header;
     stream.read(header);
-    std::uint32_t length;
-    std::memcpy(&length, header.data() + 4, sizeof(length));
-    length = ntohl(length);
-    if (std::memcmp(header.data(), "AXR1", 4) || !length || length > max_bytes) return;
-    const std::string_view ticket(reinterpret_cast<const char*>(header.data() + 8), ticket_size);
-    std::vector<std::byte> payload(length);
-    stream.read(payload);
-    stream.check();
-    const std::byte ack{static_cast<unsigned char>(handler(ticket, std::move(payload)))};
+    const bool accepted = stage_rdma_frame(header, handler, [&](auto out, auto until) {
+        if (until < stream.deadline) {
+            stream.deadline = until;
+            stream.timer.reset(until);
+        }
+        stream.read(out);
+        stream.check();
+    });
+    const std::byte ack{static_cast<unsigned char>(accepted)};
     stream.write({&ack, 1});
 }
 #endif
 }  // namespace
+
+bool stage_rdma_frame(const RdmaHeader& header, const RdmaHandler& handler, const RdmaReader& read) {
+    std::uint32_t length;
+    std::memcpy(&length, header.data() + 4, sizeof(length));
+    length = ntohl(length);
+    if (std::memcmp(header.data(), "AXR1", 4) || !length || length > max_bytes) return false;
+    const std::string_view ticket(reinterpret_cast<const char*>(header.data() + 8), ticket_size);
+    return handler(ticket, length, read);
+}
+
+std::expected<RdmaPayload, status> RdmaPayload::reserve(
+    std::size_t size, const std::optional<memory::Pool>& pool,
+    const std::shared_ptr<memory::MemoryBudget>& budget) {
+    if (!size || size > max_bytes) return std::unexpected(status::invalid);
+    RdmaPayload payload;
+    if (pool) {
+        auto buffer = pool->try_acquire(size);
+        if (!buffer) return std::unexpected(buffer.error());
+        payload.pooled_.emplace(std::move(*buffer));
+    } else if (budget) {
+        try { payload.reservation_ = budget->reserve(size); }
+        catch (const std::bad_alloc&) { return std::unexpected(status::busy); }
+    }
+    payload.size_ = size;
+    return payload;
+}
+
+bool RdmaPayload::receive(std::size_t length, RdmaDeadline deadline, const RdmaReader& read) {
+    if (ready_ || !length || length != size_ || Clock::now() >= deadline) return false;
+    if (!pooled_) fallback_.resize(size_);
+    read(pooled_ ? pooled_->bytes() : std::span(fallback_), deadline);
+    ready_ = Clock::now() < deadline;
+    return ready_;
+}
+
+Bytes RdmaPayload::bytes() noexcept {
+    if (!ready_) return {};
+    return pooled_ ? Bytes(pooled_->bytes()) : Bytes(fallback_);
+}
 
 #ifdef AXON_WITH_RDMA
 bool rdma_available() noexcept {
@@ -241,7 +276,7 @@ void send_rdma(const std::string& ipv4, std::uint16_t port, std::string_view tok
         if (rgetsockopt(socket.fd, SOL_SOCKET, SO_ERROR, &error, &size) < 0) fail("rgetsockopt");
         if (error) throw std::system_error(error, std::generic_category(), "RDMA connect");
     }
-    Header header;
+    RdmaHeader header;
     const auto length = htonl(static_cast<std::uint32_t>(payload.size()));
     std::memcpy(header.data(), "AXR1", 4);
     std::memcpy(header.data() + 4, &length, sizeof(length));

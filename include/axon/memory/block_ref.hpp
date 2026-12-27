@@ -4,13 +4,16 @@
 #include <span>
 #include <utility>
 
+namespace axon::memory { class Pool; }
 namespace axon::memory::detail {
 struct Block;
 
 // The counter lives in the slot. Copying a published frame needs neither
 // a new control block nor a lookup in the pool.
 class BlockRef {
+    friend class axon::memory::Pool;
     Block* block_ = nullptr;
+    Block* detach_last() noexcept;
     void retain() noexcept;
     void release() noexcept;
 public:

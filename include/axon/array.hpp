@@ -14,7 +14,7 @@ struct ArrayOptions {
     unsigned latency_sms = 0;
     std::size_t pinned_bytes = SIZE_MAX, device_bytes = SIZE_MAX, chunk_bytes = 0;
 };
-using ArrayDescriptor = axon_array_desc_v1;
+using ArrayDescriptor = axon_array_desc;
 
 // Move-only read lease. Also holds device-only input generations during a graph.
 class ArrayRead {
@@ -72,6 +72,8 @@ public:
 
 class ArrayContext {
     std::shared_ptr<detail::ArrayState> state_;
+    void compare_devices(NumericOptions, const Array&, const Array&, const Array&,
+                         bool bulk, int ordinal, unsigned rounds, bool refresh) const;
 public:
     explicit ArrayContext(const Runtime&, ArrayOptions = {});
     [[nodiscard]] int preferred_device() const noexcept;
@@ -83,7 +85,9 @@ public:
     void to_host(const Array& from, Array& to) const;
     [[nodiscard]] ArrayPlan prepare(NumericOptions, const Array& a, const Array& b,
                                     const Array& out, bool bulk = false) const;
-    // Compare complete calls on private synthetic inputs. Selection is local to this context.
+    // Opt in to CPU/CUDA comparison for this host layout, including constant
+    // snapshots. Only prepare() may refresh stale measurements. Existing plans
+    // never switch devices. Explicit devices, resident data and RT are excluded.
     void tune(NumericOptions, const Array& a, const Array& b, const Array& out,
               bool bulk = false, int ordinal = 0, unsigned rounds = 7) const;
     [[nodiscard]] ArrayPlan prepare_gemv(const Array&, const Array&, const Array&) const;

@@ -6,6 +6,8 @@
 
 namespace axon::math {
 
+using I64View = axon_i64_view;
+
 // baseline uses the build's ordinary C++ implementation. The compiler may
 // vectorize it using instructions already required by the target.
 enum class Kernel { baseline, avx2, neon, mask };
@@ -22,7 +24,7 @@ enum class Kernel { baseline, avx2, neon, mask };
 // Preflight one invocation without writing output. Callers still own the
 // storage and must check for overlaps across independent requests.
 [[nodiscard]] std::int32_t validate(
-    const axon_i64_view_v1* input, const std::int64_t* seed,
+    const I64View* input, const std::int64_t* seed,
     std::uint64_t seed_count, std::int64_t* output, std::uint64_t output_count) noexcept;
 
 // Same view, seed, output and validation contract as the C ABI. An unavailable
@@ -30,7 +32,7 @@ enum class Kernel { baseline, avx2, neon, mask };
 // mask specializes a 40-byte column stride and uses the baseline elsewhere.
 // All other noncontiguous layouts use the shared strided implementation.
 [[nodiscard]] std::int32_t fill_forward(
-    Kernel kernel, const axon_i64_view_v1* input, const std::int64_t* seed,
+    Kernel kernel, const I64View* input, const std::int64_t* seed,
     std::uint64_t seed_count, std::int64_t* output, std::uint64_t output_count) noexcept;
 
 }  // namespace axon::math

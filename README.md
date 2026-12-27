@@ -45,8 +45,8 @@
 | [실시간 작업](docs/rt-slots.ko.md) | `PeriodicTimer`, `SlotWorker` | 주기 실행, 고정 슬롯으로 작업 제출과 완료 회수, CPU 고정과 메모리 잠금 |
 | [로컬 통신](docs/local-pipeline.ko.md) | `LocalPeer`, `SlotHub` | 프로세스 내부 작업자와 메시지 큐, 프로세스 간 공유 메모리 슬롯 |
 | [네트워크](include/axon/net.hpp) | `Peer`, `Server` | Unix 도메인 소켓, 공유 메모리, gRPC와 상호 TLS, mDNS 서비스 탐색, 선택적 RDMA 전송 |
-| [데이터베이스](include/axon/db.hpp) | `db::Pool`, `db::Transaction` | PostgreSQL 연결 풀과 트랜잭션 관리 |
-| [C 인터페이스](include/axon/runtime.h) | `axon_runtime_v1`, `axon_buffer_pool_v2` | 런타임과 [메모리](include/axon/memory.h), [수치 연산](include/axon/numeric.h), [배열](include/axon/array.h)용 C API |
+| [데이터베이스](docs/database.ko.md) | `db::Pool`, `db::Statement`, `db::Worker` | 연결 풀, 트랜잭션, 준비문, 배치 쓰기, 커서와 고정 슬롯 작업자 |
+| [C 인터페이스](include/axon/runtime.h) | `axon_runtime`, `axon_buffer_pool` | 런타임과 [메모리](include/axon/memory.h), [수치 연산](include/axon/numeric.h), [배열](include/axon/array.h)용 C API |
 
 ### 버퍼와 객체를 미리 확보하기
 
@@ -54,13 +54,14 @@
 
 ### 스레드별 풀과 요청 저장소
 
-`Pool::local`은 생성 스레드에서 블록을 대여하고 다른 스레드에서 반환한 블록을 모아 회수합니다. [`Peer` 설정](bulk.example.yaml)에서 `frame_pool`은 프레임 저장소, `queue_slots`는 대기열 크기, `request_slots`는 응답을 기다리는 요청의 저장소를 정합니다.
+`Pool::local`은 생성 스레드에서 블록을 대여하고 다른 스레드에서 반환한 블록을 모아 회수합니다. 같은 풀의 프레임 여러 개는 `pool.release_frames(frames, 32)`로 일괄 반환합니다. [`Peer` 설정](bulk.example.yaml)에서 `frame_pool`은 프레임 저장소, `queue_slots`는 대기열 크기, `request_slots`는 응답을 기다리는 요청의 저장소를 정합니다.
 
 ### 전송 경로
 
 - mDNS 서비스 유형의 기본값은 `_axon-bulk._tcp.local.`입니다. 기존 배포와 연동하려면 양쪽의 `discovery.service`에 같은 서비스 유형을 지정합니다.
+- `Runtime::network_config()`는 독립 요청 수와 자원 한도에 맞춰 채널 수를 정합니다. `Peer::ask_ordered()`는 같은 키의 요청을 같은 채널로 보내 순서를 유지합니다.
 - mDNS에서 서비스 대상이나 프로토콜 호환성이 바뀌면 기존 후보를 철회하고 다시 탐색합니다. 이미 전송한 요청은 원래 연결에서 처리합니다.
-- RDMA 본문은 평문으로 전송하므로 신뢰할 수 있는 격리망에서 사용합니다.
+- `rdma_pool`은 수신 서버에 고정 개수의 블록을 예약합니다. RDMA 본문은 평문으로 전송하므로 신뢰할 수 있는 격리망에서 사용합니다.
 
 ## 빌드
 
@@ -87,7 +88,9 @@ target_link_libraries(my_service PRIVATE axon::axon)
 | `AXON_WITH_LOCAL`, `AXON_WITH_SHM_SLOTS` | `OFF` | 로컬 작업자와 공유 슬롯을 각각 활성화 |
 | `AXON_WITH_BULK` | `ON` | gRPC, Protobuf, yaml-cpp 기반 통신과 [런타임 YAML](runtime.example.yaml) |
 | `AXON_WITH_RDMA` | `OFF` | Bulk에서 rdma-core의 rsockets 사용 |
-| `AXON_WITH_POSTGRESQL` | `OFF` | PostgreSQL 연결 풀 |
+| `AXON_WITH_DB` | `OFF` | 사용자 정의 드라이버용 공통 DB 모듈 |
+| `AXON_WITH_POSTGRESQL`, `AXON_WITH_SQLITE` | `OFF` | PostgreSQL과 SQLite 드라이버를 각각 활성화 |
+| `AXON_WITH_MYSQL`, `AXON_WITH_DUCKDB`, `AXON_WITH_ODBC`, `AXON_WITH_ADBC` | `OFF` | MySQL·MariaDB, DuckDB, ODBC, Arrow ADBC 연동 |
 
 ## 프로파일
 
@@ -95,6 +98,7 @@ target_link_libraries(my_service PRIVATE axon::axon)
 |---|---|---|
 | 실행 프로파일 | 런타임의 구현 선택 기준 지정 | `RuntimeOptions.profile` 또는 [`runtime.profile`](runtime.example.yaml) |
 | 보정 캐시 | 같은 장비와 작업 조건에서 CPU 보정값 재사용 | `<cache-dir>/axon-<키 체크섬>.profile` |
+| [DB 보정 캐시](docs/database.ko.md) | SQLite·PostgreSQL의 배치 크기와 파이프라인 선택 | `<cache-dir>/axon-db-<key>.profile` |
 | 장비별 RT 프로파일 | Linux PREEMPT_RT에서 작업자 수에 따른 주기 실행 특성 기록 | `benchmarks/rt-scaling/<target>/<UTC 시각>.json` |
 
 ### 실행 환경에 맞춰 자동 설정하기

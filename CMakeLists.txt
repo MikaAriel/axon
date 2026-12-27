@@ -124,7 +124,7 @@ foreach(config DEBUG RELEASE RELWITHDEBINFO MINSIZEREL)
     string(APPEND runtime_build "|${CMAKE_CXX_FLAGS_${config}}")
 endforeach()
 set(math_build "${runtime_build}|${CMAKE_CXX_COMPILER_TARGET}|${CMAKE_SYSTEM_NAME}")
-foreach(input ${math_sources} src/numeric_kernel.hpp src/matmul_simd.inc src/fft_avx.inc
+foreach(input ${math_sources} src/c_alias.hpp include/axon/abi/math.h include/axon/abi/numeric.h src/numeric_kernel.hpp src/matmul_simd.inc src/fft_avx.inc
               src/fft_stages.inc src/fft_neon.inc include/axon/numeric.h
               cmake/CPU.cmake src/numeric_validation.hpp include/axon/math.h include/axon/math.hpp
               include/axon/math/kernel.hpp include/axon/math/numeric.hpp)
@@ -139,8 +139,8 @@ if(TARGET axon_runtime_c)
 endif()
 string(APPEND runtime_build "|${math_id}|${AXON_WITH_TBB}|${TBB_VERSION}|${AXON_WITH_LOCAL}|${AXON_ONEMKL_THREADED}")
 string(APPEND runtime_build "|${AXON_WITH_CUDA}")
-foreach(input CMakeLists.txt src/array.cpp src/array_graph.cpp src/array_calibration.inc src/cuda_engine.hpp include/axon/array.h include/axon/array.hpp
-              cmake/CudaEngine.cmake src/cuda_engine.cpp src/isolation.cpp
+foreach(input CMakeLists.txt include/axon/abi/runtime.h include/axon/abi/array.h src/array.cpp src/array_graph.cpp src/array_calibration.inc src/cuda_engine.hpp include/axon/array.h include/axon/array.hpp
+              cmake/CudaEngine.cmake src/cuda_engine.cpp src/array_selection.hpp src/isolation.cpp
               include/axon/task/isolation.hpp include/axon/task/slot_worker.hpp
               src/placement.hpp src/resources.cpp include/axon/resources.hpp include/axon/task/realtime.hpp include/axon/task/in_flight.hpp
               cmake/Local.cmake src/local.cpp include/axon/net/local.hpp src/net/constraints.hpp src/net/work_queue.hpp src/net/spsc_inbox.hpp
@@ -176,23 +176,7 @@ if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
     target_compile_options(axon_profile PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
-if(AXON_WITH_POSTGRESQL)
-    find_package(PostgreSQL REQUIRED)
-    add_library(axon_db STATIC src/db.cpp)
-    add_library(axon::db ALIAS axon_db)
-    set_target_properties(axon_db PROPERTIES POSITION_INDEPENDENT_CODE ON)
-    target_link_libraries(axon_db PUBLIC axon_core Threads::Threads PRIVATE PostgreSQL::PostgreSQL)
-    target_compile_options(axon_db PRIVATE -Wall -Wextra -Wpedantic)
-    target_compile_definitions(axon_db PUBLIC AXON_WITH_POSTGRESQL=1)
-    target_link_libraries(axon_all INTERFACE axon_db)
-    if(BUILD_TESTING AND CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
-        add_executable(axon_db_test tests/db_test.cpp)
-        target_link_libraries(axon_db_test PRIVATE axon::db)
-        target_compile_options(axon_db_test PRIVATE -Wall -Wextra -Wpedantic)
-        add_test(NAME db COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/db.sh $<TARGET_FILE:axon_db_test>)
-        set_tests_properties(db PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
-    endif()
-endif()
+include(cmake/Database.cmake)
 
 if(BUILD_TESTING AND CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
     set(runtime_tests array slot_worker periodic resources graph budget managed_runtime hardware kernel calibration numeric_calibration numeric_runtime runtime runtime_allocations batch counters local_pool completion)
@@ -235,6 +219,20 @@ if(BUILD_TESTING AND CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
         target_compile_definitions(axon_batch_test PRIVATE EXPECT_TBB=1)
     endif()
     if(TARGET axon_runtime_c)
+        if(CMAKE_CROSSCOMPILING)
+            set_source_files_properties(tests/c_api_test.c PROPERTIES LANGUAGE CXX)
+        else()
+            include(CheckLanguage)
+            check_language(C)
+            if(CMAKE_C_COMPILER)
+                enable_language(C)
+            else()
+                set_source_files_properties(tests/c_api_test.c PROPERTIES LANGUAGE CXX)
+            endif()
+        endif()
+        add_executable(axon_c_api_test tests/c_api_test.c)
+        target_link_libraries(axon_c_api_test PRIVATE axon_runtime_c axon_math axon_memory_c ${CMAKE_DL_LIBS})
+        add_test(NAME c_api COMMAND axon_c_api_test)
         add_executable(axon_runtime_c_test tests/runtime_c_test.cpp)
         target_link_libraries(axon_runtime_c_test PRIVATE axon_runtime_c axon_math)
         add_test(NAME runtime_c COMMAND axon_runtime_c_test)

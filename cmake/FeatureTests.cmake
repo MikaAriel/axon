@@ -3,6 +3,18 @@ if(NOT BUILD_TESTING OR NOT CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
     return()
 endif()
 
+function(axon_feature_cases suite)
+    add_executable(axon_${suite}_features tests/${suite}_features.cpp)
+    target_link_libraries(axon_${suite}_features PRIVATE axon_runtime)
+    target_compile_options(axon_${suite}_features PRIVATE -Wall -Wextra -Wpedantic)
+    foreach(case IN LISTS ARGN)
+        add_test(NAME ${case} COMMAND axon_${suite}_features ${case})
+        set_tests_properties(${case} PROPERTIES TIMEOUT 20)
+    endforeach()
+endfunction()
+
+axon_feature_cases(runtime pool_lock_rollback pool_remote_reuse slot_close_drain slot_budget_recovery)
+axon_feature_cases(numeric array_lease array_matmul array_spectrum array_graph)
 add_executable(axon_first_result_test tests/first_result_test.cpp)
 target_link_libraries(axon_first_result_test PRIVATE axon_task)
 add_test(NAME first_result COMMAND axon_first_result_test)
@@ -42,6 +54,17 @@ if(Python3_Interpreter_FOUND)
             ${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/rt-scaling --check)
     endif()
 endif()
+if(TARGET axon_bulk)
+    add_test(NAME network_policy COMMAND axon_runtime_features network_policy)
+    add_executable(axon_bulk_network_bench tests/bulk_network_bench.cpp)
+    target_link_libraries(axon_bulk_network_bench PRIVATE axon_bulk)
+    target_compile_options(axon_bulk_network_bench PRIVATE -Wall -Wextra -Wpedantic)
+    add_test(NAME bulk_network COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/run.sh
+        $<TARGET_FILE:axon_bulk_network_bench> ${CMAKE_CURRENT_SOURCE_DIR}/bulk.example.yaml)
+    add_test(NAME parallel_peer COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/run.sh
+        $<TARGET_FILE:axon_bulk_network_bench> ${CMAKE_CURRENT_SOURCE_DIR}/bulk.example.yaml parallel)
+    set_tests_properties(bulk_network parallel_peer PROPERTIES TIMEOUT 60)
+endif()
 
 function(axon_label label)
     foreach(case IN LISTS ARGN)
@@ -51,9 +74,32 @@ function(axon_label label)
     endforeach()
 endfunction()
 
-axon_label(task channel completion thread_affinity slot_worker
+axon_label(memory memory memory_io pool pool_allocations budget local_pool pool_lock_rollback pool_remote_reuse)
+axon_label(task channel completion thread_affinity slot_worker slot_close_drain slot_budget_recovery
     realtime periodic periodic_inline periodic_slot periodic_invalid_guard periodic_expired_origin first_result
     periodic_recovery periodic_backup_only periodic_recovery_budget local_peer pipeline numeric_worker)
+axon_label(runtime runtime runtime_config managed_runtime runtime_allocations resources batch network_policy)
 axon_label(profile profile rt_network rt_vm rt_scaling rt_scaling_profiles
     profile_numeric profile_required profile_invalid_shape profile_mixed
     profile_example hardware counters counters_cli calibration numeric_calibration)
+axon_label(math math matmul fft numeric numeric_runtime numeric_loader kernel)
+axon_label(array array graph array_lease array_matmul array_spectrum array_graph)
+axon_label(transport config protocol request_pool request_allocations integration bulk_network parallel_peer
+    rdma rdma_hardware rdma_e2e mdns_live mdns_interop)
+axon_label(ipc shm shm_slots slot_hub)
+axon_label(storage db)
+axon_label(sdk c_api sdk_consumer sdk_installed public_api runtime_c)
+axon_label(cuda cuda_engine cuda_green)
+
+# Only build the optional instruments. Never start a benchmark or network listener at build time.
+add_custom_target(axon_benchmarks)
+add_dependencies(axon_benchmarks axon_profile axon_rt_profile axon_counters)
+foreach(name pool local_pool memory slot_worker batch array numeric numeric_provider realtime periodic periodic_recovery
+        pool_peer bulk_network cuda_mixed)
+    if(TARGET axon_${name}_bench)
+        add_dependencies(axon_benchmarks axon_${name}_bench)
+    endif()
+endforeach()
+if(TARGET axon_request_timing)
+    add_dependencies(axon_benchmarks axon_request_timing integration)
+endif()

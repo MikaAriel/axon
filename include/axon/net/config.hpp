@@ -50,6 +50,14 @@ struct Config {
     std::optional<task::RealtimeOptions> realtime{};
     // Keep a runtime-assigned CPU reserved while the endpoint is alive.
     std::shared_ptr<void> cpu_lease{};
+    // gRPC Peer only. Omission preserves one ordered connection. Opting into
+    // multiple channels permits independent requests to complete out of order.
+    std::optional<std::size_t> rpc_channels{};
+    // Total accepted payload, including active calls, across all channels.
+    // Parallel peers default to 64 MiB. Serial peers retain the old queue limit.
+    std::optional<std::size_t> max_inflight_bytes{};
+    // Server only. Fixed receive storage for the trusted rsockets side channel.
+    std::vector<memory::SizeClass> rdma_pool{};
 };
 
 // Validation throws std::invalid_argument for invalid settings. LocalPeer

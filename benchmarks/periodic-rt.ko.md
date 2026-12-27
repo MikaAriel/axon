@@ -1,6 +1,6 @@
 # 1ms 주기 실행과 공유 호스트의 지연
 
-2026-12-26 UTC · [실측 JSON](periodic-rt-20261226.json) · [사용법](../docs/rt-slots.ko.md) · [당시 벤치마크 소스](https://github.com/MikaAriel/axon/blob/fae0694836f8082d4e4c35d53d2e98314fb043af/tests/periodic_bench.cpp)
+2026-12-26 UTC · [실측 JSON](periodic-rt-20261226.json) · [사용법](../docs/rt-slots.ko.md) · [당시 벤치마크 소스](https://github.com/MikaAriel/axon/blob/fae0694836f8082d4e4c35d53d2e98314fb043af/tests/periodic_bench.cpp) · [이전 시험](transport-rt.ko.md#1ms-주기와-통신-간섭)
 
 [후속 시험](periodic-recovery.ko.md)에서는 예비 실행, 호스트 NUMA 배치와 순환 슬롯을 비교했다. 후속 시험의 기한은 결과 주소를 게시한 직후 기준이다.
 

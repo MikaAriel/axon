@@ -32,7 +32,7 @@ std::string identity(const RuntimeOptions& o, const RuntimePlan& p, bool numeric
     out.imbue(std::locale::classic());
     struct utsname os{};
     uname(&os);
-    out << "AXON/6 " << AXON_RUNTIME_BUILD << ' ' << axon_math_build_id_v1() << ' ' << os.release << ' '
+    out << "AXON/6 " << AXON_RUNTIME_BUILD << ' ' << axon_math_build_id() << ' ' << os.release << ' '
         << h.arch << ' ' << h.model.size() << ' ' << h.model << ' '
         << h.hypervisor << h.avx2 << h.fma << h.bmi1 << h.bmi2 << h.avx512f << h.neon << h.sve << h.sve2 << ' '
         << h.line_bytes << ' ' << h.l1d_bytes << ' ' << h.l2_bytes << ' ' << h.l3_bytes << ' '

@@ -56,6 +56,8 @@ int main(int argc, char** argv) {
     const std::string grpc = root + "{transport: grpc, target: '192.0.2.10:1234', ";
     check(temp.load(root + "{transport: thread, target: worker, peer_cpu: 0}").peer_cpu == 0);
     check(temp.load(grpc + "peer_cpu: 13}").peer_cpu == 13);
+    auto parallel = temp.load(grpc + "rpc_channels: 4, max_inflight_bytes: 12345}");
+    check(parallel.rpc_channels == 4 && parallel.max_inflight_bytes == 12345 && !remote.rpc_channels);
     check(!worker.trace_transfers && temp.load(grpc + "trace_transfers: true}").trace_transfers);
     const auto pooled = temp.load(grpc + "frame_pool: [{bytes: 1024, initial: 2, limit: 4}, "
                                          "{bytes: 4096, initial: 0, limit: 1}]}");
@@ -68,6 +70,9 @@ int main(int argc, char** argv) {
     auto rdma = temp.load(grpc +
         "bulk: {mode: require_rdma, rdma_ipv4: 192.0.2.10, rdma_port: 65535}}");
     check(rdma.rdma_port == 65535 && rdma.mode == bulk_mode::require_rdma);
+    const auto fabric = grpc + "bulk: {mode: require_rdma, rdma_ipv4: 192.0.2.10, rdma_port: 9000}, ";
+    auto staged = temp.load(fabric + "max_bytes: 64, rdma_pool: [{bytes: 64, initial: 2, limit: 2}]}");
+    check(staged.rdma_pool.size() == 1 && staged.rdma_pool.front().limit == 2);
     auto shm = temp.load(root + "{transport: grpc_uds, target: /tmp/test/sock, "
                                 "max_bytes: 42, bulk: {mode: require_shm}}");
     check(shm.max_bytes == 42 && shm.inline_bytes == 42 && shm.mode == bulk_mode::require_shm);
@@ -102,6 +107,15 @@ int main(int argc, char** argv) {
     reject(valid + "  peer: {transport: thread, target: second}");
     reject(valid + "  other: {transport: unsupported, target: x}");
     reject(root + "{transport: thread}");
+    reject(root + "{transport: thread, target: worker, rpc_channels: 2}");
+    reject(grpc + "rpc_channels: 0}");
+    reject(grpc + "rpc_channels: 9}");
+    reject(grpc + "rpc_channels: 4, queue_slots: 3}");
+    reject(grpc + "max_inflight_bytes: 0}");
+    reject(grpc + "max_inflight_bytes: 67108865}");
+    reject(grpc + "max_bytes: 64, rdma_pool: [{bytes: 64, initial: 2, limit: 2}]}");
+    reject(fabric + "max_bytes: 64, rdma_pool: [{bytes: 64, initial: 1, limit: 2}]}");
+    reject(fabric + "max_bytes: 65, rdma_pool: [{bytes: 64, initial: 2, limit: 2}]}");
     reject(root + "{transport: thread, target: 'http://other'}");
     reject(root + "{transport: grpc_uds, target: local.sock}");
     reject(root + "{transport: grpc_uds, target: /tmp/../local.sock}");

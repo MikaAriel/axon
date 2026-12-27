@@ -1,4 +1,5 @@
 #include "../src/cuda_engine.hpp"
+#include <axon/array.hpp>
 
 #include <cuda.h>
 
@@ -146,6 +147,54 @@ template<class T> void transform(CudaEngine& e, bool real, bool inplace) {
     context();
 }
 
+void device_selection() {
+    RuntimeOptions options;
+    options.numeric_only=true;
+    options.expected_calls=100;
+    Runtime rt(options);
+    rt.initialize();
+    auto ctx=rt.arrays();
+    std::array<float,8> weights{1,0,0,1,2,0,0,2};
+    std::array<float,2> x{1,3},y{-1,-1};
+    auto matrix=ctx.borrow({weights.data(),sizeof(weights),4,2,2,32,0,-1,0});
+    auto frozen=ctx.constant(matrix);
+    auto first=frozen.rows(0,2), second=frozen.rows(2,2);
+    auto input=ctx.borrow({x.data(),sizeof(x),2,1,1,32,0,-1,0});
+    auto output=ctx.borrow({y.data(),sizeof(y),2,1,1,32,0,-1,1});
+    auto o=numeric_options(AXON_NUMERIC_MATMUL,32,1);
+    o.m=o.k=2;
+    ctx.tune(o,first,input,output,false,0,3);
+    auto measured=ctx.prepare_gemv(first,input,output);
+    expect(measured.diagnostics().find("\"calibration_revision\":1")!=std::string::npos);
+    expect(output.generation()==0 && y[0]==-1 && y[1]==-1);
+    ctx.tune(o,first,input,output,false,0,3);
+    auto updated=ctx.prepare_gemv(first,input,output);
+    expect(updated.diagnostics().find("\"calibration_revision\":2")!=std::string::npos);
+    expect(measured.diagnostics().find("\"calibration_revision\":1")!=std::string::npos);
+    measured.execute(first,input,output);
+    expect(x==y);
+    expect(ctx.prepare_gemv(matrix.rows(0,2),input,output).device()==-1);
+
+    // One resident operand fixes placement. Verify actual upload totals,
+    // including a new slice and a mutable replacement between two snapshots.
+    auto resident=ctx.empty({nullptr,0,2,1,1,32,0,0,1});
+    ctx.copy(input,resident);
+    auto gpu=ctx.prepare_gemv(first,resident,output);
+    expect(gpu.device()==0 && gpu.diagnostics().find("\"selection\":\"resident\"")!=std::string::npos);
+    gpu.execute(first,resident,output);
+    gpu.execute(first,resident,output);
+    expect(x==y);
+    gpu.execute(second,resident,output);
+    expect(y[0]==2 && y[1]==6);
+    gpu.execute(matrix.rows(0,2),resident,output);
+    expect(x==y);
+    gpu.execute(second,resident,output);
+    expect(y[0]==2 && y[1]==6);
+    auto stats=gpu.diagnostics();
+    expect(stats.find("\"h2d_bytes\":64,")!=std::string::npos);
+    expect(stats.find("\"reused_h2d_bytes\":16")!=std::string::npos);
+}
+
 int run(bool green) {
     const auto init = cuInit(0);
     if (init == CUDA_ERROR_NO_DEVICE) return 77;
@@ -195,6 +244,7 @@ int run(bool green) {
     });
     worker.join();
     expect(engine.expired());
+    if (!green) device_selection();
     context();
     return 0;
 }

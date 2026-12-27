@@ -4,11 +4,17 @@
 
 같은 바이너리로 여러 기기를 지원하려면 기본값인 `AXON_CPU_TARGET=PORTABLE`을 유지한다. `NATIVE`는 빌드한 머신의 명령어를 다른 함수에도 허용한다. ARM 교차 빌드에서는 툴체인이 지정한 ABI와 FPU를 사용한다.
 
-[직접 호출 API](../include/axon/math.h)는 호출 시 커널을 고른다. [준비형 API](../include/axon/numeric.h)는 계획 생성 시 모양과 커널을 확정하고, 매 호출마다 버퍼 길이와 정렬, 겹침을 검사한다. 계획의 `axon_numeric_diagnostics_v1`에서 `provider`, `kernel`, `fused`, `permutation`을 함께 확인한다. 자동 보정에 따라 기본 구현이나 외부 제공자가 선택될 수 있다. 외부 라이브러리 내부의 명령어는 확인하지 않으므로 `fused`는 `null`이다.
+[직접 호출 API](../include/axon/math.h)는 호출 시 커널을 고른다. [준비형 API](../include/axon/numeric.h)는 계획 생성 시 모양과 커널을 확정하고, 매 호출마다 버퍼 길이와 정렬, 겹침을 검사한다. `AXON_NUMERIC_OPTIONS_INIT`으로 옵션을 초기화하고 `axon_numeric_create`로 계획을 만든다. 정렬 정보를 지정할 때는 `AXON_NUMERIC_LAYOUT_INIT`과 `axon_numeric_create_with_layout`을 사용한다. `axon_numeric_diagnostics`에서 `provider`, `kernel`, `fused`, `permutation`을 함께 확인한다. 자동 보정에 따라 기본 구현이나 외부 제공자가 선택될 수 있다. 외부 라이브러리 내부의 명령어는 확인하지 않으므로 `fused`는 `null`이다.
+
+## 반복하는 배치의 병렬도 선택
+
+같은 크기의 연산을 묶어 반복한다면 초기화할 때 `rt.prepare_numeric_batch(plan, jobs.size(), std::chrono::microseconds{5000})`로 배치 계획을 만들 수 있다. 마지막 인수는 호출 사이의 예상 유휴 시간이다. 예시의 5ms 대기는 보정할 때만 적용한다. 연속 호출이면 생략한다. 자동 모드에서는 사용 가능한 병렬도와 직렬 실행을 비교하고, 캐시를 켜면 작업 수와 유휴 시간도 캐시 키에 포함한다.
+
+실행할 때는 같은 런타임에서 `rt.run_numeric_batch(batch, jobs)`를 호출한다. 작업 수는 준비할 때와 같아야 한다. 입력은 공유할 수 있고 각 출력은 모든 입력 및 다른 출력과 겹치지 않아야 한다. 제자리 변환은 지원하지 않는다.
 
 ## GEMV와 GEMM
 
-행 우선 A[M,K]와 B[K,N]의 행 간격은 원소 수로 지정한다. `axon_math_matmul_path_f32_v2`와 `f64_v2`에는 실제 `lda`, `ldb`를 넣는다. v1 조회는 패딩이 없는 입력을 가정한다.
+행 우선 A[M,K]와 B[K,N]의 행 간격은 원소 수로 지정한다. `axon_math_matmul_path_f32`와 `axon_math_matmul_path_f64`에는 실제 `lda`, `ldb`를 넣는다. 패딩이 없는 입력은 `axon_math_matmul_packed_path_f32`와 `axon_math_matmul_packed_path_f64`로 조회할 수 있다.
 
 | AXON 자체 경로 | FP32 최소 K | FP64 최소 K | 조건 |
 |---|---:|---:|---|

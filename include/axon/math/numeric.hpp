@@ -35,8 +35,8 @@ template<Real T>
                                   NumericKernel kernel = NumericKernel::automatic) noexcept {
     if (a.cols != b.rows) return AXON_BAD_LAYOUT;
     constexpr auto multiply = [] {
-        if constexpr (std::same_as<T, float>) return axon_math_matmul_f32_v1;
-        else return axon_math_matmul_f64_v1;
+        if constexpr (std::same_as<T, float>) return axon_math_matmul_f32;
+        else return axon_math_matmul_f64;
     }();
     return multiply(a.rows, b.cols, a.cols, a.data.data(), a.data.size(), a.stride,
                     b.data.data(), b.data.size(), b.stride, out.data(), out.size(),
@@ -53,8 +53,8 @@ template<Real T>
 template<Real T>
 [[nodiscard]] const char* matmul_path(std::size_t m, std::size_t n, std::size_t k,
                                      NumericKernel kernel = NumericKernel::automatic) noexcept {
-    constexpr auto query = std::same_as<T, float> ? axon_math_matmul_path_f32_v1 :
-                                                  axon_math_matmul_path_f64_v1;
+    constexpr auto query = std::same_as<T, float> ? axon_math_matmul_packed_path_f32 :
+                                                  axon_math_matmul_packed_path_f64;
     return query(m, n, k, static_cast<std::uint32_t>(kernel));
 }
 
@@ -62,8 +62,8 @@ template<Real T>
 [[nodiscard]] const char* matmul_path(MatrixView<T> a, MatrixView<T> b,
                                      NumericKernel kernel = NumericKernel::automatic) noexcept {
     if (a.cols != b.rows) return "invalid";
-    constexpr auto query = std::same_as<T, float> ? axon_math_matmul_path_f32_v2 :
-                                                  axon_math_matmul_path_f64_v2;
+    constexpr auto query = std::same_as<T, float> ? axon_math_matmul_path_f32 :
+                                                  axon_math_matmul_path_f64;
     return query(a.rows, b.cols, a.cols, a.stride, b.stride, static_cast<std::uint32_t>(kernel));
 }
 
@@ -73,11 +73,11 @@ template<Real T>
 class FftPlan {
     std::span<const T> table_;
     std::uint32_t kernel_;
-    static constexpr auto query = std::same_as<T, float> ? axon_math_fft_path_f32_v1 :
-                                                            axon_math_fft_path_f64_v1;
+    static constexpr auto query = std::same_as<T, float> ? axon_math_fft_path_f32 :
+                                                            axon_math_fft_path_f64;
     static constexpr auto real_transform = [] {
-        if constexpr (std::same_as<T, float>) return axon_math_rfft_f32_v1;
-        else return axon_math_rfft_f64_v1;
+        if constexpr (std::same_as<T, float>) return axon_math_rfft_f32;
+        else return axon_math_rfft_f64;
     }();
     FftPlan(std::span<const T> table, std::uint32_t kernel) noexcept : table_(table), kernel_(kernel) {}
 
@@ -86,8 +86,8 @@ class FftPlan {
         // The array representation of std::complex<T> is interleaved T pairs.
         auto* pairs = reinterpret_cast<T*>(data.data());
         constexpr auto transform = [] {
-            if constexpr (std::same_as<T, float>) return axon_math_fft_f32_v1;
-            else return axon_math_fft_f64_v1;
+            if constexpr (std::same_as<T, float>) return axon_math_fft_f32;
+            else return axon_math_fft_f64;
         }();
         return transform(size(), table_.data(), size(), pairs, 2ULL * size(), inverse, kernel_);
     }
@@ -101,8 +101,8 @@ public:
         if (std::string_view(query(table.size(), id)) == "invalid")
             return std::unexpected(AXON_INTERNAL);
         constexpr auto init = [] {
-            if constexpr (std::same_as<T, float>) return axon_math_fft_prepare_f32_v1;
-            else return axon_math_fft_prepare_f64_v1;
+            if constexpr (std::same_as<T, float>) return axon_math_fft_prepare_f32;
+            else return axon_math_fft_prepare_f64;
         }();
         const auto rc = init(table.size(), table.data(), table.size());
         if (rc != AXON_OK) return std::unexpected(rc);
@@ -119,8 +119,8 @@ public:
         return execute(data, true);
     }
     [[nodiscard]] const char* real_path() const noexcept {
-        constexpr auto real_query = std::same_as<T, float> ? axon_math_rfft_path_f32_v1 :
-                                                              axon_math_rfft_path_f64_v1;
+        constexpr auto real_query = std::same_as<T, float> ? axon_math_rfft_path_f32 :
+                                                              axon_math_rfft_path_f64;
         return real_query(size(), kernel_);
     }
     [[nodiscard]] std::size_t bins() const noexcept { return size() / 2 + 1; }

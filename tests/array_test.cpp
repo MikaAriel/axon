@@ -1,5 +1,6 @@
 #include <axon/array.hpp>
 #include <axon/task/graph.hpp>
+#include "../src/array_selection.hpp"
 #include <array>
 #include <cmath>
 #include <iostream>
@@ -9,6 +10,55 @@ using namespace axon;
 template<class F> void rejected(F fn) {
     try { fn(); } catch (const NumericError&) { return; }
     throw std::runtime_error("operation accepted invalid arguments");
+}
+void selection_policy() {
+    using namespace std::chrono_literals;
+    using detail::DeviceFeedback;
+    using detail::DeviceTiming;
+    using detail::select_device;
+    const DeviceTiming cpu{0,100,100}, gpu{100,600,50};
+    CHECK(gpu.cost(1)==700 && gpu.cost(100)==56.5L);
+    CHECK(select_device(2,cpu,gpu,1)==-1);
+    CHECK(select_device(2,cpu,gpu,100)==2);
+    CHECK(select_device(2,cpu,cpu,0)==-1);
+    CHECK(select_device(2,cpu,{0,81,81},1,-1)==-1);
+    CHECK(select_device(2,cpu,{0,80,80},1,-1)==2);
+    CHECK(select_device(2,cpu,{0,124,124},1,2)==2);
+    CHECK(select_device(2,cpu,{0,125,125},1,2)==-1);
+    const DeviceFeedback::Clock::time_point now{};
+    DeviceFeedback slow(now,100,200);
+    for (auto ns : {210,220,190,230,240}) slow.observe(ns);
+    CHECK(!slow.due(now+10s));
+    slow.observe(250);
+    CHECK(!slow.due(now+999ms) && slow.due(now+1s));
+    DeviceFeedback current(now,100,100);
+    for (int i=0;i<10;++i) current.observe(149);
+    CHECK(!current.due(now+29s) && current.due(now+30s));
+}
+
+void calibration_guards() {
+    RuntimeOptions options;
+    options.numeric_only=true;
+    const auto o=numeric_options(AXON_NUMERIC_RFFT,32,8);
+    auto blocked=[&](const ArrayContext& c) {
+        auto signal=c.empty({nullptr,0,8,1,1,32,0,-1,1});
+        auto out=c.empty({nullptr,0,5,1,1,32,1,-1,1});
+        try {
+            c.tune(o,signal,{},out);
+            throw std::logic_error("prohibited calibration succeeded");
+        } catch (const NumericError& e) { CHECK(e.status==AXON_BAD_LAYOUT); }
+        CHECK(out.generation()==0);
+        CHECK(c.prepare(o,signal,{},out).device()==ArrayOptions::cpu);
+        CHECK(c.diagnostics().find("\"cuda\":null")!=std::string::npos);
+    };
+    Runtime runtime(options);
+    runtime.initialize();
+    blocked(runtime.arrays({.device=ArrayOptions::cpu}));
+    blocked(runtime.arrays({.copy_never=true}));
+    options.cache_only=true;
+    Runtime cached(options);
+    cached.initialize();
+    blocked(cached.arrays());
 }
 template<class T> void exercise(ArrayContext& ctx) {
     constexpr auto bits = 8 * sizeof(T);
@@ -90,6 +140,8 @@ template<class T> void exercise(ArrayContext& ctx) {
     } catch (const std::invalid_argument&) {}
 }
 int main() try {
+    selection_policy();
+    calibration_guards();
     auto budget=std::make_shared<memory::MemoryBudget>(1024*1024);
     RuntimeOptions options;
     options.numeric_only=true;

@@ -13,6 +13,7 @@
 #include <chrono>
 #include <optional>
 #include <variant>
+#include <vector>
 
 namespace axon::bulk::detail {
 using net::route;
@@ -113,18 +114,31 @@ struct WorkQueue {
     const bool realtime;
     memory::Reservation reservation;
     Inbox inbox;
+    // Extra consumers have disjoint FIFO slots, but use the same reservation,
+    // request pool and frame pool. The local SPSC path never uses these.
+    std::vector<std::unique_ptr<Channel>> extra;
+    const std::size_t payload_limit;
+    std::atomic<std::size_t> accepted_bytes{};
     std::optional<memory::Pool> pool;
     std::optional<memory::Pool> requests;
     std::atomic<std::size_t> failures{0};
     TransferTrace trace;
     RealtimeTrace rt;
 
+    static std::size_t lane_slots(const Config& cfg, std::size_t lane) {
+        const auto slots = cfg.queue_slots.value_or(max_pending);
+        const auto lanes = cfg.rpc_channels.value_or(1);
+        return slots / lanes + (lane < slots % lanes);
+    }
     explicit WorkQueue(const Config& cfg)
         : tracing(cfg.trace_transfers), realtime(cfg.realtime.has_value()),
           reservation(cfg.managed_budget
               ? cfg.managed_budget->reserve(bytes(cfg.queue_slots.value_or(max_pending)))
               : memory::Reservation{}),
-          inbox(make_inbox(cfg.queue_slots.value_or(max_pending), cfg.realtime)) {
+          inbox(make_inbox(lane_slots(cfg, 0), cfg.realtime)),
+          payload_limit(cfg.max_inflight_bytes.value_or(cfg.rpc_channels.value_or(1) > 1 ? pending_bytes : 0)) {
+        for (std::size_t i = 1; i < cfg.rpc_channels.value_or(1); ++i)
+            extra.push_back(std::make_unique<Channel>(lane_slots(cfg, i), pending_bytes));
         if (!cfg.frame_pool.empty())
             pool.emplace(memory::detail::reserve_pool("frame pool", cfg.frame_pool,
                                                        cfg.local_frame_pool, cfg.managed_budget));
@@ -144,6 +158,7 @@ struct WorkQueue {
     }
     void close() {
         std::visit([](auto& q) { q.close(); }, inbox);
+        for (auto& q : extra) q->close();
     }
     // Build non-pooled future state before taking the endpoint lock. A
     // shared future keeps its allocator and charge even after peer shutdown.
@@ -161,7 +176,13 @@ struct WorkQueue {
     // Called under the negotiated endpoint lock. On failure preserve the caller's handle.
     result<void> post(context ctx, Frame&& frame, route selected, Pending* pending,
                       std::shared_ptr<const Link> link, std::optional<Completion> completion,
-                      task::detail::InFlight in_flight) {
+                      task::detail::InFlight in_flight, std::size_t lane = 0, bool independent = false) {
+        const auto size = frame.bytes().size();
+        // Only gRPC uses this charge. Its producers are serialized by Peer.
+        if (payload_limit) {
+            if (size > payload_limit) return reject(status::invalid);
+            if (size > payload_limit - accepted_bytes.load()) return reject(status::busy);
+        }
         if (pending) {
             if (requests) {
                 auto acquired = acquire_completion(*requests);
@@ -179,14 +200,23 @@ struct WorkQueue {
                 return reject(*why);
             }
         }
-        const auto size = frame.bytes().size();
         Work work{ctx, std::move(frame), selected, std::move(completion), std::move(link),
                   tracing || realtime ? clock::now() : clock::time_point{}, std::move(in_flight)};
         // Publish the count first so an immediately completing worker cannot
         // appear to finish more work than was submitted.
         if (realtime) ++rt.submitted;
-        auto sent = std::visit([&](auto& q) { return q.try_send(std::move(work), size); }, inbox);
+        if (payload_limit) accepted_bytes += size;
+        auto send = [&](auto& q) { return q.try_send(std::move(work), size); };
+        auto try_lane = [&](std::size_t i) { return i ? send(*extra[i - 1]) : std::visit(send, inbox); };
+        auto sent = try_lane(lane);
+        // A full keyed lane should not block independent traffic. try_send
+        // leaves Work intact on rejection. Never resubmit a published call.
+        if (independent) {
+            for (std::size_t i = 1; !sent && sent.error() == status::busy && i <= extra.size(); ++i)
+                sent = try_lane((lane + i) % (extra.size() + 1));
+        }
         if (!sent) {
+            if (payload_limit) accepted_bytes -= size;
             if (realtime) {
                 --rt.submitted;
                 if (sent.error() == status::busy) ++rt.queue_full;
@@ -199,10 +229,11 @@ struct WorkQueue {
     }
 
     template<class Invoke, class OnFailure>
-    void run(Invoke dispatch, OnFailure failure_hook) {
+    void run(Invoke dispatch, OnFailure failure_hook, std::size_t lane = 0) {
+        auto* ring = std::get_if<Ring>(&inbox);
+        auto* channel = lane ? extra[lane - 1].get() : std::get_if<Channel>(&inbox);
         for (;;) {
-            auto* ring = std::get_if<Ring>(&inbox);
-            auto next = ring ? ring->receive() : std::get<Channel>(inbox).receive(
+            auto next = ring ? ring->receive() : channel->receive(
                 {clock::now() + std::chrono::hours(1)});
             if (!next) {
                 if (next.error() == status::closed) return;
@@ -227,7 +258,9 @@ struct WorkQueue {
                 }
             }
             // A waiter may immediately need the same block for its next request.
+            const auto released = payload_limit ? next->frame.bytes().size() : 0;
             next->frame = {};
+            if (released) accepted_bytes -= released;
             if (!result) failure_hook(*next, result.error());
             next->in_flight.release();
             if (next->completion) next->completion->set_value(std::move(result));

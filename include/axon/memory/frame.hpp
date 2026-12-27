@@ -11,7 +11,7 @@
 #include <vector>
 
 namespace axon { class Runtime; }
-namespace axon::memory { class Buffer; class MemoryBudget; }
+namespace axon::memory { class Buffer; class MemoryBudget; class Pool; }
 
 namespace axon::bulk {
 
@@ -42,6 +42,7 @@ private:
     friend class LocalPeer;
     friend class axon::Runtime;
     friend class memory::Buffer;
+    friend class memory::Pool;
 };
 
 }  // namespace axon::bulk

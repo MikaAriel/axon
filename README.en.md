@@ -45,8 +45,8 @@
 | [Real-time tasks](docs/rt-slots.ko.md) | `PeriodicTimer`, `SlotWorker` | Schedule periodic work, submit jobs and collect results through fixed slots, pin threads to CPUs, and lock memory |
 | [Local communication](docs/local-pipeline.ko.md) | `LocalPeer`, `SlotHub` | In-process workers and message queues, shared memory slots between processes |
 | [Networking](include/axon/net.hpp) | `Peer`, `Server` | Unix domain sockets, shared memory, gRPC with mutual TLS, mDNS service discovery and optional RDMA |
-| [Database](include/axon/db.hpp) | `db::Pool`, `db::Transaction` | PostgreSQL connection pooling and transaction management |
-| [C interface](include/axon/runtime.h) | `axon_runtime_v1`, `axon_buffer_pool_v2` | C APIs for the runtime, [memory](include/axon/memory.h), [numerical operations](include/axon/numeric.h) and [arrays](include/axon/array.h) |
+| [Database](docs/database.ko.md) | `db::Pool`, `db::Statement`, `db::Worker` | Connection pooling, transactions, prepared statements, batch writes, cursors and fixed-slot workers |
+| [C interface](include/axon/runtime.h) | `axon_runtime`, `axon_buffer_pool` | C APIs for the runtime, [memory](include/axon/memory.h), [numerical operations](include/axon/numeric.h) and [arrays](include/axon/array.h) |
 
 ### Preallocate buffers and objects
 
@@ -54,15 +54,16 @@ Each [`memory::Pool`](include/axon/memory/pool.hpp) size class takes `{block siz
 
 ### Thread-local pools and request storage
 
-With `Pool::local`, only the creating thread can acquire blocks. It collects blocks returned by other threads in batches.
+With `Pool::local`, only the creating thread can acquire blocks. It collects blocks returned by other threads in batches. Use `pool.release_frames(frames, 32)` to return multiple frames to the same pool.
 
 In the [`Peer` configuration](bulk.example.yaml), `frame_pool` defines frame storage, `queue_slots` sets the queue capacity and `request_slots` reserves storage for requests awaiting a response.
 
 ### Transport
 
 - The default mDNS service type is `_axon-bulk._tcp.local.`. To connect to an existing deployment, set `discovery.service` to the same service type on both ends.
+- `Runtime::network_config()` sets the channel count based on the number of independent requests and the available resources. `Peer::ask_ordered()` routes requests with the same key through one channel to preserve their order.
 - If the service target or protocol compatibility changes, AXON withdraws the mDNS candidate and repeats discovery. Requests already sent stay on the original connection.
-- RDMA payloads travel in plaintext, so use this transport only on a trusted, isolated network.
+- `rdma_pool` reserves a fixed number of receive blocks on the server. RDMA payloads travel in plaintext, so use this transport only on a trusted, isolated network.
 
 ## Build
 
@@ -89,7 +90,9 @@ target_link_libraries(my_service PRIVATE axon::axon)
 | `AXON_WITH_LOCAL`, `AXON_WITH_SHM_SLOTS` | `OFF` | Enable local workers and shared memory slots independently |
 | `AXON_WITH_BULK` | `ON` | Enable gRPC and Protobuf transport and load [runtime settings](runtime.example.yaml) with yaml-cpp |
 | `AXON_WITH_RDMA` | `OFF` | Use rdma-core rsockets with Bulk |
-| `AXON_WITH_POSTGRESQL` | `OFF` | Enable the PostgreSQL connection pool |
+| `AXON_WITH_DB` | `OFF` | Common database API for custom drivers |
+| `AXON_WITH_POSTGRESQL`, `AXON_WITH_SQLITE` | `OFF` | Enable the PostgreSQL and SQLite drivers independently |
+| `AXON_WITH_MYSQL`, `AXON_WITH_DUCKDB`, `AXON_WITH_ODBC`, `AXON_WITH_ADBC` | `OFF` | Enable MySQL/MariaDB, DuckDB, ODBC or Arrow ADBC |
 
 ## Profiles
 
@@ -97,6 +100,7 @@ target_link_libraries(my_service PRIVATE axon::axon)
 |---|---|---|
 | Runtime profile | Set the criteria for choosing an implementation | `RuntimeOptions.profile` or [`runtime.profile`](runtime.example.yaml) |
 | Calibration cache | Reuse CPU calibration data for the same device and workload | `<cache-dir>/axon-<key-checksum>.profile` |
+| [Database calibration cache](docs/database.ko.md) | Choose batch sizes and pipeline settings for SQLite and PostgreSQL | `<cache-dir>/axon-db-<key>.profile` |
 | Device RT profile | Record how periodic tasks behave as the worker count changes on Linux PREEMPT_RT | `benchmarks/rt-scaling/<target>/<UTC-timestamp>.json` |
 
 ### Select a runtime profile

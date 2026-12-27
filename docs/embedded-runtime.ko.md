@@ -63,6 +63,8 @@ auto usage = budget->stats();
 * `reserved_bytes`는 확보한 저장소이고 `PoolStats::in_use_bytes`는 대여 중인 블록 크기의 합계다. `peak_bytes`, `failures`, `last_shortfall_bytes`는 예산 단위로 조회한다. 프로세스 RSS에는 추가로 일반 힙, 할당기 관리 정보, 라이브러리 내부 할당, 임시 문자열, 스택과 호출자 배열이 들어간다. 기본 보정은 동시 데이터의 예상 최고치를 예약한다. 운영체제 전체 메모리 상한은 별도로 관리한다.
 * `Pool::local`의 대여는 소유 스레드에서 한다. 원격 마지막 반환은 즉시 게시하고 소유자가 모아 회수한다. 다른 스레드에서도 정확한 통계를 조회할 수 있게 잠금을 유지한다. 배치 대여는 빈 `std::optional<Buffer>` 배열을 `try_acquire_batch`에 전달한다. 모든 슬롯이 성공할 때만 대여하고 `release_batch`는 같은 풀의 가변 버퍼들만 받아들인다. 공유 풀의 선택형 `WorkerCache`는 기존 블록을 보관한다. 다른 작업자가 부족하면 유휴 블록을 회수한다.
 
+전송할 본문이 이미 준비돼 있으면 `pool.copy_body(body)` 또는 `peer.copy_body(prefix, body)`로 프레임을 만든다. 두 입력은 호출이 끝날 때까지 읽을 수 있어야 한다. 풀에 본문 전체를 복사하는 경로는 미리 0으로 채우는 단계를 생략한다. 일부 바이트만 직접 쓸 때는 기존 `pool.try_frame(size, fill)`을 사용한다. 쓰지 않은 영역은 0으로 유지된다.
+
 ## 보정과 배치
 
 `--tune-kernels`는 자체 정적 선택과 기본 커널을 먼저 비교한다. 외부 제공자가 허용되면 이어서 OpenBLAS와 oneMKL을 비교한다. 수치 후보는 계산과 전체 호출 모두에서 20쌍 중 12승, 중앙값 5% 단축, p95 유지 및 프로필 조건을 만족해야 한다. 강제 선택은 그대로 실행한다. [행렬·FFT의 후보와 제한](numeric-kernels.ko.md)을 참고한다.
@@ -83,4 +85,6 @@ stage/bin/axon_profile --profile embedded --thread --tune-affinity --mixed-fft 4
 
 ## C 인터페이스
 
-C에서는 [runtime.h](../include/axon/runtime.h)의 v2 구조체 안에 기존 v1 옵션을 넣는다. v2 리스는 모든 뷰 사용을 끝낸 뒤 한 번만 반환한다. 기존 v1 구조체와 실행 함수의 크기와 버전 검사를 유지한다.
+[runtime.h](../include/axon/runtime.h)에서 `axon_runtime_options options = AXON_RUNTIME_OPTIONS_INIT;`로 옵션을 초기화한다. 기본 설정은 `options.base`, 메모리 예산은 `options.managed`와 `options.managed_budget_bytes`로 지정한다. `axon_runtime_create`로 생성한 핸들은 `axon_runtime_destroy`로 해제한다.
+
+`axon_buffer_acquire`로 받은 버퍼는 모든 뷰의 사용을 끝낸 뒤 `axon_buffer_release`로 한 번만 반환한다. 기존 프로그램을 위한 [버전별 ABI](../include/axon/abi/runtime.h)의 구조체 크기 검사와 함수 심볼도 유지한다.

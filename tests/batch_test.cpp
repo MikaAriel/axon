@@ -160,11 +160,105 @@ void parallel() {
     force.memory_budget = 1024;
     try { Runtime(force).initialize(); check(false); } catch (const std::invalid_argument&) {}
 }
+
+void numeric_batches() {
+    Dir dir;
+    RuntimeOptions options{.profile = Profile::throughput, .cache_directory = dir.path,
+                           .max_threads = 4, .shapes = {{2, 3, 24, 8, 0, 1}}};
+    options.managed_budget = std::make_shared<memory::MemoryBudget>(1 << 20);
+    Runtime rt(options);
+    const auto& runtime = rt.initialize();
+    auto shape = numeric_options(AXON_NUMERIC_MATMUL, 32, 1);
+    shape.m = shape.k = 2;
+    shape.lda = 3;
+    shape.axon_only = 1;
+    auto op = rt.prepare_numeric(shape);
+    for (auto count : {std::size_t{}, SIZE_MAX}) {
+        try { (void)rt.prepare_numeric_batch(op, count); check(false); }
+        catch (const std::invalid_argument&) {}
+    }
+    try { (void)rt.prepare_numeric_batch(op, 4, -1us); check(false); }
+    catch (const std::invalid_argument&) {}
+    std::array<NumericJob, 4> jobs;
+    std::array<float, 8> out{};
+    const float a[]{1,2,99,3,4}, b[]{2,3};
+    for (std::size_t i = 0; i < jobs.size(); ++i)
+        jobs[i] = {a, 5, b, 2, out.data() + 2*i, 2};
+    const auto reserved = rt.budget_stats()->reserved_bytes;
+    const auto plan = rt.prepare_numeric_batch(op, jobs.size(), 10us);
+    check(plan.count() == jobs.size() && plan.idle() == 10us &&
+          plan.threads() >= 1 && plan.threads() <= runtime.thread_limit);
+    check(rt.budget_stats()->reserved_bytes == reserved);
+    check(rt.run_numeric_batch(plan, std::span(jobs).first(3)).status == AXON_BAD_LAYOUT);
+    jobs[2].b = out.data();
+    check(rt.run_numeric_batch(plan, jobs).status == AXON_ALIAS && out.front() == 0);
+    jobs[2].b = b;
+    jobs[3].output = out.data() + 1;
+    check(rt.run_numeric_batch(plan, jobs).status == AXON_ALIAS && out.front() == 0);
+    jobs[3].output = out.data() + 6;
+    for (int pass = 0; pass < 2; ++pass) {
+        const auto result = rt.run_numeric_batch(plan, jobs);
+        check(result.status == AXON_OK && result.threads == plan.threads());
+        check(out == std::array<float, 8>{8,18,8,18,8,18,8,18});
+        std::ranges::reverse(jobs);
+        out.fill(0);
+    }
+    // Inputs in gaps between sorted outputs touch both interval boundaries.
+    std::array<float, 16> gaps{};
+    auto interleaved = jobs;
+    for (std::size_t i = 0; i < jobs.size(); ++i) {
+        gaps[4*i + 2] = 2;
+        gaps[4*i + 3] = 3;
+        interleaved[i].output = gaps.data() + 4*i;
+        interleaved[i].b = gaps.data() + 4*i + 2;
+    }
+    interleaved[0].b = gaps.data() + 3;
+    check(rt.run_numeric_batch(plan, interleaved).status == AXON_ALIAS && !gaps[0]);
+    interleaved[0].b = gaps.data() + 2;
+    check(rt.run_numeric_batch(plan, interleaved).status == AXON_OK);
+    for (std::size_t i = 0; i < jobs.size(); ++i)
+        check(gaps[4*i] == 8 && gaps[4*i+1] == 18 && gaps[4*i+2] == 2 && gaps[4*i+3] == 3);
+    RuntimeOptions saved = options;
+    saved.cache_only = true;
+    Runtime cached(saved);
+    cached.initialize();
+    check(cached.run_numeric_batch(plan, jobs).status == AXON_BAD_LAYOUT);
+    auto same = cached.prepare_numeric(shape);
+    const auto reused = cached.prepare_numeric_batch(same, jobs.size(), 10us);
+    check(reused.samples() == plan.samples() && reused.threads() == plan.threads());
+    const auto miss = cached.prepare_numeric_batch(same, jobs.size(), 0us);
+    check(miss.cache() != CacheStatus::hit && miss.threads() == 1 && !miss.samples()[0].pairs);
+    check(cached.prepare_numeric_batch(same, 3, 10us).cache() != CacheStatus::hit);
+    if (runtime.thread_limit > 1) {
+        check(plan.cache() == CacheStatus::written && reused.cache() == CacheStatus::hit);
+        check(plan.samples()[0].pairs == 20);
+        if (runtime.thread_limit == 4) check(plan.samples()[1].pairs == 20);
+    } else check(plan.threads() == 1 && !plan.samples()[0].pairs);
+    for (const auto op_id : {AXON_NUMERIC_FFT, AXON_NUMERIC_IFFT, AXON_NUMERIC_RFFT, AXON_NUMERIC_IRFFT}) {
+        auto f = numeric_options(op_id, 64, 32);
+        f.provider = AXON_NUMERIC_AXON;
+        auto fft = rt.prepare_numeric(f);
+        auto batch = rt.prepare_numeric_batch(fft, 2);
+        check(batch.threads() <= 2 && bool(batch.samples()[0].pairs) == (runtime.thread_limit > 1));
+    }
+    options.calibration_budget_bytes = 1;
+    Runtime small(options);
+    small.initialize();
+    auto small_batch = small.prepare_numeric_batch(small.prepare_numeric(shape), 7);
+    check(small_batch.threads() == 1 && !small_batch.samples()[0].pairs);
+    options.calibration_budget_bytes = 1 << 20;
+    options.prepare_budget_us = 100;
+    Runtime timed(options);
+    timed.initialize();
+    auto slow = timed.prepare_numeric_batch(timed.prepare_numeric(shape), 8, 5ms);
+    check(slow.threads() == 1 && !slow.samples()[0].pairs);
+}
 } // namespace
 
 int main() {
     aliases();
     shapes();
     parallel();
+    numeric_batches();
     std::cout << "PASS batch preflight, cache, backend selection, idle fallback and lifespan\n";
 }

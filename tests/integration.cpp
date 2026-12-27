@@ -134,6 +134,9 @@ void exercise(const Config& worker, Config local, Config remote, const Credentia
         auto blocked = pooled.try_prepare(boundary, fill);
         check(!blocked && blocked.error() == status::busy);
         auto data = reference().first(boundary);
+        check(pooled.copy_body({}) == std::unexpected(status::invalid));
+        check(pooled.copy_body(data.first(32)) == std::unexpected(status::busy));
+        check(pooled.copy_body(data) == std::unexpected(status::busy));
         auto staging = pooled.ask(ctx(), Frame({data.begin(), data.end()})).value().get();
         check(!staging && staging.error().reason == status::busy &&
               staging.error().sent == axon::delivery::not_sent);
@@ -146,6 +149,10 @@ void exercise(const Config& worker, Config local, Config remote, const Credentia
               stats.inline_uds == 1 && stats.copy_bytes == boundary + 32 &&
               stats.dispatched == 4 && stats.failed == 1 &&
               stats.shm_prepare_ns >= stats.shm_mapping_ns + stats.shm_seal_ns);
+        auto direct = pooled.copy_body(data.first(4), data.subspan(4)).value();
+        check(::close(direct.duplicate_fd()) == 0);
+        roundtrip(pooled, std::move(direct), route::shared);
+        roundtrip(pooled, pooled.copy_body(data.first(32)).value(), route::inline_uds);
     }
     {
         auto cfg = local;
@@ -159,6 +166,8 @@ void exercise(const Config& worker, Config local, Config remote, const Credentia
               denied.error().sent == axon::delivery::not_sent);
     }
     for (auto* peer : {&b, &c, &d}) {
+        roundtrip(*peer, peer->copy_body(reference().first(32)).value(), peer == &b ? route::view :
+                  peer == &d ? route::inline_rpc : route::inline_uds);
         for (auto n : {std::size_t(32), boundary - 1, boundary, 8 * MiB, 32 * MiB}) {
             auto path = peer == &b ? route::view : peer == &d ? route::inline_rpc :
                         n < boundary ? route::inline_uds : route::shared;

@@ -123,8 +123,8 @@ struct Operation {
             data = static_cast<T*>(owned->data());
         }
         int status;
-        if constexpr (std::is_same_v<T, float>) status = axon_math_fft_prepare_f32_v1(o.n, data, o.n);
-        else status = axon_math_fft_prepare_f64_v1(o.n, data, o.n);
+        if constexpr (std::is_same_v<T, float>) status = axon_math_fft_prepare_f32(o.n, data, o.n);
+        else status = axon_math_fft_prepare_f64(o.n, data, o.n);
         check(status, "FFT table preparation failed");
         table = data;
     }
@@ -261,7 +261,7 @@ struct Preparation {
                 << R"(,"path":)" << quote(mod ? mod->path : "")
                 << R"(,"library":)" << quote(mod ? mod->library : "")
                 << R"(,"binary_bytes":)" << (mod ? mod->binary_bytes : 0)
-                << R"(,"version":)" << quote(i == 1 ? axon_math_build_id_v1() : mod ? mod->version : "")
+                << R"(,"version":)" << quote(i == 1 ? axon_math_build_id() : mod ? mod->version : "")
                 << R"(,"compute":)";
             samples(out, results.compute[i]);
             out << R"(,"dispatch":)";
@@ -509,6 +509,10 @@ template NumericPlan Runtime::prepare_matmul<double>(math::MatrixView<double>, m
 
 bool NumericPlan::belongs_to(const RuntimePlan& plan) const noexcept {
     return impl_ && impl_->operation->cpu_slots == plan.cpu_slots;
+}
+std::string NumericPlan::batch_fingerprint(detail::NumericFiles& files) const {
+    const auto& op = *impl_->operation;
+    return op.module.api ? op.module.fingerprint(files) : std::string(op.bound.name);
 }
 std::uint32_t NumericPlan::provider() const noexcept { return impl_->provider; }
 const NumericOptions& NumericPlan::options() const noexcept { return impl_->operation->o; }

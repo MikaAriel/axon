@@ -45,8 +45,8 @@
 | [实时任务](docs/rt-slots.ko.md) | `PeriodicTimer`, `SlotWorker` | 周期性执行任务，通过固定槽位提交任务并收取结果，绑定 CPU，锁定内存 |
 | [本地通信](docs/local-pipeline.ko.md) | `LocalPeer`, `SlotHub` | 进程内工作线程与消息队列，进程间共享内存槽位 |
 | [网络](include/axon/net.hpp) | `Peer`, `Server` | Unix 域套接字、共享内存、gRPC 与双向 TLS 认证、mDNS 服务发现、可选的 RDMA 传输 |
-| [数据库](include/axon/db.hpp) | `db::Pool`, `db::Transaction` | PostgreSQL 连接池与事务管理 |
-| [C 接口](include/axon/runtime.h) | `axon_runtime_v1`, `axon_buffer_pool_v2` | 运行时、[内存](include/axon/memory.h)、[数值计算](include/axon/numeric.h)和[数组](include/axon/array.h)的 C API |
+| [数据库](docs/database.ko.md) | `db::Pool`, `db::Statement`, `db::Worker` | 连接池、事务、预处理语句、批量写入、游标和固定槽位工作线程 |
+| [C 接口](include/axon/runtime.h) | `axon_runtime`, `axon_buffer_pool` | 运行时、[内存](include/axon/memory.h)、[数值计算](include/axon/numeric.h)和[数组](include/axon/array.h)的 C API |
 
 ### 预分配缓冲区和对象存储空间
 
@@ -54,13 +54,14 @@
 
 ### 线程本地内存池与请求存储
 
-`Pool::local` 只允许创建内存池的线程申请内存块，并批量回收其他线程归还的块。在 [`Peer` 配置](bulk.example.yaml)中，`frame_pool` 指定帧存储池，`queue_slots` 设置队列容量，`request_slots` 设置等待响应的请求可用的槽位数。
+`Pool::local` 只允许创建内存池的线程申请内存块，并批量回收其他线程归还的块。用 `pool.release_frames(frames, 32)` 可以批量归还来自同一内存池的帧。在 [`Peer` 配置](bulk.example.yaml)中，`frame_pool` 指定帧存储池，`queue_slots` 设置队列容量，`request_slots` 设置等待响应的请求可用的槽位数。
 
 ### 传输路径
 
 - mDNS 默认服务类型为 `_axon-bulk._tcp.local.`。如需连接现有部署，请在两端的 `discovery.service` 中指定相同的服务类型。
+- `Runtime::network_config()` 根据独立请求数和资源限制确定通道数。`Peer::ask_ordered()` 将键相同的请求分配到同一通道，按顺序发送。
 - 当 mDNS 服务的目标地址或协议兼容性发生变化时，AXON 会移除原有候选项并重新发现服务。已发送的请求仍由原连接处理。
-- RDMA 以明文传输有效载荷，请仅在可信的隔离网络中使用。
+- `rdma_pool` 在接收端服务器上预留固定数量的内存块。RDMA 以明文传输有效载荷，请仅在可信的隔离网络中使用。
 
 ## 构建
 
@@ -87,7 +88,9 @@ target_link_libraries(my_service PRIVATE axon::axon)
 | `AXON_WITH_LOCAL`, `AXON_WITH_SHM_SLOTS` | `OFF` | 分别启用本地工作线程和共享内存槽位 |
 | `AXON_WITH_BULK` | `ON` | 基于 gRPC、Protobuf 和 yaml-cpp 的通信模块及 [YAML 运行时配置](runtime.example.yaml) |
 | `AXON_WITH_RDMA` | `OFF` | 在 Bulk 中使用 rdma-core 的 rsockets 接口 |
-| `AXON_WITH_POSTGRESQL` | `OFF` | PostgreSQL 连接池 |
+| `AXON_WITH_DB` | `OFF` | 用于自定义驱动的通用数据库模块 |
+| `AXON_WITH_POSTGRESQL`, `AXON_WITH_SQLITE` | `OFF` | 分别启用 PostgreSQL 和 SQLite 驱动 |
+| `AXON_WITH_MYSQL`, `AXON_WITH_DUCKDB`, `AXON_WITH_ODBC`, `AXON_WITH_ADBC` | `OFF` | 支持 MySQL、MariaDB、DuckDB、ODBC 和 Arrow ADBC |
 
 ## 运行配置与性能档案
 
@@ -95,6 +98,7 @@ target_link_libraries(my_service PRIVATE axon::axon)
 |---|---|---|
 | 运行策略 | 指定运行时选择实现的标准 | `RuntimeOptions.profile` 或 [`runtime.profile`](runtime.example.yaml) |
 | 校准缓存 | 在相同的设备和工作负载下复用 CPU 校准数据 | `<cache-dir>/axon-<缓存键校验和>.profile` |
+| [数据库校准缓存](docs/database.ko.md) | 选择 SQLite 和 PostgreSQL 的批量大小和流水线设置 | `<cache-dir>/axon-db-<key>.profile` |
 | 设备 RT 性能档案 | 记录 Linux PREEMPT_RT 下不同工作进程数对应的周期任务执行情况 | `benchmarks/rt-scaling/<target>/<UTC 时间戳>.json` |
 
 ### 根据运行环境自动配置

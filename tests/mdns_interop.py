@@ -1,6 +1,7 @@
 """Exercise AXON loopback IPv4 mDNS with Python zeroconf."""
 
 from contextlib import ExitStack, contextmanager
+import argparse
 import secrets
 import select
 import socket
@@ -26,7 +27,7 @@ def loopback():
 @contextmanager
 def probe(*args):
     proc = subprocess.Popen(
-        [sys.argv[1], *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0
+        [probe_path, *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0
     )
     try:
         yield proc
@@ -133,12 +134,45 @@ def run(port, wrong_port):
                 expect(proc, "DOWN")
                 update(host, "127.0.0.4", wrong_port, protocol="axon.bulk.v1", revision="2")
                 expect(proc, f"UP 127.0.0.4:{wrong_port}")
+                # Return to byte-for-byte identical TXT data while both records
+                # may still be cached. A new revision must not be required.
+                update(host, "127.0.0.4", wrong_port, protocol="example.other.v1")
+                expect(proc, "DOWN")
+                update(host, "127.0.0.4", wrong_port, protocol="axon.bulk.v1")
+                expect(proc, f"UP 127.0.0.4:{wrong_port}")
+                update(host, "127.0.0.4", wrong_port, revision="3")
+                if select.select([proc.stdout], [], [], 1)[0]:
+                    raise AssertionError("unrelated TXT metadata interrupted a valid endpoint")
             expect(proc, "DOWN")
     print("PASS loopback C++ and Python zeroconf mDNS add/update/remove, TXT filtering")
 
 
+def reregister(port, count):
+    """Keep one watcher across rapid goodbyes and identical registrations."""
+    name = f"axon-bulk-repeat-{secrets.token_hex(5)}"
+    with probe("browse", name) as proc:
+        for cycle in range(count):
+            with python_announcement(name, port, "axon.bulk.v1") as update:
+                expect(proc, f"UP 127.0.0.1:{port}")
+                update(f"{name}.local.", "127.0.0.1", port, protocol="example.other.v1")
+                expect(proc, "DOWN")
+            print(f"PASS registration {cycle + 1}/{count}", flush=True)
+        if select.select([proc.stdout], [], [], 2)[0]:
+            raise AssertionError("unexpected callback after final withdrawal")
+
+
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("probe")
+    parser.add_argument("--reregister", type=int, help="run only the repeated registration stress test")
+    args = parser.parse_args()
+    probe_path = args.probe
     with socket.socket() as reserved, socket.socket() as wrong:
         reserved.bind(("127.0.0.1", 0))
         wrong.bind(("127.0.0.1", 0))
-        run(reserved.getsockname()[1], wrong.getsockname()[1])
+        if args.reregister is None:
+            run(reserved.getsockname()[1], wrong.getsockname()[1])
+        elif args.reregister > 0:
+            reregister(reserved.getsockname()[1], args.reregister)
+        else:
+            parser.error("--reregister requires a positive count")

@@ -1,21 +1,28 @@
 #include "runtime_detail.hpp"
 #include "hardware_detail.hpp"
+#include "numeric_workspace.hpp"
 #include "paired.hpp"
 #include "tbb_backend.hpp"
 #include "placement.hpp"
 
 #include <algorithm>
 #include <atomic>
+#include <cfenv>
 #include <chrono>
 #include <climits>
+#include <cstdlib>
 #include <dlfcn.h>
 #include <fstream>
 #include <limits>
+#include <locale>
+#include <mutex>
 #include <poll.h>
 #include <random>
 #include <sched.h>
+#include <sstream>
 #include <stdexcept>
 #include <sys/inotify.h>
+#include <thread>
 #include <unistd.h>
 #include <utility>
 
@@ -31,7 +38,7 @@ bool same(const MathShape& a, const MathShape& b) noexcept {
            a.row_stride_bytes == b.row_stride_bytes && a.seeded == b.seeded && a.batch == b.batch;
 }
 
-MathShape shape_of(const axon_i64_view_v1& v, bool seeded, unsigned batch = 1) noexcept {
+MathShape shape_of(const math::I64View& v, bool seeded, unsigned batch = 1) noexcept {
     return {v.rows, v.cols, v.row_stride_bytes, v.col_stride_bytes, seeded, batch};
 }
 
@@ -123,7 +130,7 @@ public:
     const char* open([[maybe_unused]] int cap, [[maybe_unused]] const hardware::Profile& h) {
 #ifdef AXON_TBB_MODULE
         Dl_info info{};
-        if (!dladdr(reinterpret_cast<void*>(axon_math_build_id_v1), &info) || !info.dli_fname)
+        if (!dladdr(reinterpret_cast<void*>(axon_math_build_id), &info) || !info.dli_fname)
             return nullptr;
         // Resolve only beside the loaded math library. No search on PATH.
         const auto dir = std::filesystem::path(info.dli_fname).parent_path();
@@ -210,7 +217,7 @@ public:
     }
 };
 
-Kernel select_kernel(const RuntimePlan& p, const axon_i64_view_v1& v, bool seeded) noexcept {
+Kernel select_kernel(const RuntimePlan& p, const math::I64View& v, bool seeded) noexcept {
     const auto* entry = find(p, shape_of(v, seeded));
     return entry ? entry->kernel : p.kernel;
 }
@@ -315,7 +322,7 @@ public:
         const auto& s = shape_;
         std::vector<MathJob> jobs(s.batch);
         for (std::size_t i = 0; i < s.batch; ++i) {
-            jobs[i] = {{sizeof(axon_i64_view_v1), 1, input_.data() + i * span_, span_ * width,
+            jobs[i] = {{sizeof(math::I64View), 1, input_.data() + i * span_, span_ * width,
                         s.rows, s.cols, s.row_stride_bytes, s.col_stride_bytes},
                        s.seeded ? seeds_.data() + i * s.cols : nullptr, s.seeded ? s.cols : 0,
                        output_.data() + i * count_, count_};
@@ -344,7 +351,7 @@ public:
             const auto kernel = tuned ? candidate : base;
             std::atomic<bool> failed{false};
             auto one = [&](std::size_t i) noexcept {
-                const axon_i64_view_v1 v{sizeof(v), 1, input_.data() + i * span_, span_ * width,
+                const math::I64View v{sizeof(v), 1, input_.data() + i * span_, span_ * width,
                     s.rows, s.cols, s.row_stride_bytes, s.col_stride_bytes};
                 if (math::fill_forward(kernel, &v, s.seeded ? seeds_.data() + i * s.cols : nullptr,
                     s.seeded ? s.cols : 0, output_.data() + i * count_, count_) != AXON_OK)
@@ -455,6 +462,70 @@ BatchResult Runtime::run_batch(std::span<const MathJob> jobs) const {
 
 BatchResult Runtime::run_numeric_batch(const NumericPlan& operation,
                                         std::span<const NumericJob> jobs) const {
+    const bool outer = options_.backend == Parallel::tbb ||
+        (options_.backend == Parallel::automatic && options_.profile == Profile::throughput);
+    return dispatch_numeric(operation, jobs, outer ? jobs.size() : 1);
+}
+
+BatchResult Runtime::run_numeric_batch(const NumericBatchPlan& batch,
+                                       std::span<const NumericJob> jobs) const {
+    if (jobs.size() != batch.count_) return {AXON_BAD_LAYOUT, 0};
+    return dispatch_numeric(batch.operation_, jobs, batch.threads_);
+}
+
+namespace {
+std::size_t max_partitions(const RuntimePlan& p, const NumericPlan& op, std::size_t count) {
+    if (op.options().vendor_threads > 1) return 1;
+    auto n = std::min(p.thread_limit, count);
+    if (op.options().op != AXON_NUMERIC_MATMUL && op.provider() == AXON_NUMERIC_ONEMKL)
+        n = std::min<std::size_t>(n, op.options().slots);
+    return n;
+}
+
+// After per-job validation, ordered disjoint outputs support exact range
+// searches with no scratch allocation. Separate input and output slabs need
+// only two linear passes. Unordered layouts keep the pairwise checks.
+bool numeric_alias(std::span<const NumericJob> jobs, const NumericRequirements& req,
+                   std::size_t bytes) noexcept {
+    const auto first = reinterpret_cast<std::uintptr_t>(jobs.front().output);
+    std::uintptr_t end = first;
+    bool ordered = true;
+    for (const auto& j : jobs) {
+        if (overlap(j.output, req.output_bytes, jobs.data(), jobs.size_bytes())) return true;
+        const auto addr = reinterpret_cast<std::uintptr_t>(j.output);
+        ordered &= addr >= end;
+        end = addr + req.output_bytes;
+    }
+    if (ordered) {
+        const auto aliases_output = [&](const void* ptr, std::size_t count) {
+            const auto addr = reinterpret_cast<std::uintptr_t>(ptr);
+            const auto limit = addr + count * bytes;
+            if (addr >= end || limit <= first) return false;
+            // Find the first output whose exclusive end exceeds this start.
+            const auto it = std::ranges::upper_bound(jobs, addr, {}, [&](const NumericJob& job) {
+                return reinterpret_cast<std::uintptr_t>(job.output) + req.output_bytes;
+            });
+            return it != jobs.end() && reinterpret_cast<std::uintptr_t>(it->output) < limit;
+        };
+        for (const auto& j : jobs)
+            if (aliases_output(j.a, req.a_count) || (req.b_count && aliases_output(j.b, req.b_count)))
+                return true;
+        return false;
+    }
+    for (const auto& j : jobs) {
+        for (const auto& k : jobs) {
+            if (&j == &k) continue;
+            if (overlap(j.output, req.output_bytes, k.output, req.output_bytes) ||
+                overlap(j.output, req.output_bytes, k.a, req.a_count * bytes) ||
+                (req.b_count && overlap(j.output, req.output_bytes, k.b, req.b_count * bytes))) return true;
+        }
+    }
+    return false;
+}
+} // namespace
+
+BatchResult Runtime::dispatch_numeric(const NumericPlan& operation, std::span<const NumericJob> jobs,
+                                      std::size_t partitions) const {
     const auto& p = plan();
     if (jobs.empty() || !operation.belongs_to(p)) return {AXON_BAD_LAYOUT, 0};
     const auto& spec = operation.options();
@@ -470,27 +541,12 @@ BatchResult Runtime::run_numeric_batch(const NumericPlan& operation,
                                             job.output, job.output_count);
         if (code) return {code, 0};
     }
-    const auto req = operation.requirements();
-    for (const auto& j : jobs) {
-        if (overlap(j.output, req.output_bytes, jobs.data(), jobs.size_bytes())) return {AXON_ALIAS, 0};
-        for (const auto& k : jobs) {
-            if (&j == &k) continue;
-            if (overlap(j.output, req.output_bytes, k.output, req.output_bytes) ||
-                overlap(j.output, req.output_bytes, k.a, req.a_count * bytes) ||
-                (req.b_count && overlap(j.output, req.output_bytes, k.b, req.b_count * bytes)))
-                return {AXON_ALIAS, 0};
-        }
-    }
+    if (numeric_alias(jobs, operation.requirements(), bytes)) return {AXON_ALIAS, 0};
 
     // Threaded BLAS performs its own admission. Independent single-thread
     // plans can instead use the outer arena. Never nest the two schedulers.
     const bool inner = spec.vendor_threads > 1;
-    const bool outer = options_.backend == Parallel::tbb ||
-        (options_.backend == Parallel::automatic && p.profile == Profile::throughput);
-    std::size_t n = !inner && outer && !inside_batch && executor_ ?
-        std::min(p.thread_limit, jobs.size()) : 1;
-    if (spec.op != AXON_NUMERIC_MATMUL && operation.provider() == AXON_NUMERIC_ONEMKL)
-        n = std::min<std::size_t>(n, spec.slots);
+    auto n = !inside_batch && executor_ ? max_partitions(p, operation, partitions) : 1;
     if (n > 1 && !executor_->fresh(p.hardware)) n = 1;
     if (!inner && !p.cpu_slots->try_acquire(n)) return {AXON_NUMERIC_BUSY, 0};
     struct Guard {
@@ -515,6 +571,173 @@ BatchResult Runtime::run_numeric_batch(const NumericPlan& operation,
         if (!scope.restore()) return {AXON_INTERNAL, 1};
     }
     return {status.load(std::memory_order_relaxed), workers};
+}
+
+namespace {
+using PartitionSamples = std::array<benchmark::Samples, 4>;
+
+std::string batch_key(const RuntimeOptions& options, const RuntimePlan& plan, const NumericPlan& op,
+                      std::size_t count, std::chrono::microseconds idle, const std::string& fingerprint) {
+    if (fingerprint.empty()) return {};
+    const auto& s = op.options();
+    std::ostringstream out;
+    out.imbue(std::locale::classic());
+    out << "AXON-numeric-batch/1 " << detail::cache::identity(options, plan, true)
+        << count << ' ' << idle.count() << ' ' << op.provider() << ' ' << s.op << ' ' << s.precision
+        << ' ' << s.kernel << ' ' << s.m << ' ' << s.n << ' ' << s.k << ' ' << s.lda << ' ' << s.ldb
+        << ' ' << s.slots << ' ' << bool(s.twiddles) << ' ' << std::fegetround()
+        << ' ' << detail::cache::checksum(fingerprint);
+    for (auto name : {"MKL_CBWR", "MKL_ENABLE_INSTRUCTIONS", "MKL_DYNAMIC", "OMP_DYNAMIC",
+                      "OMP_THREAD_LIMIT", "OMP_PROC_BIND", "OMP_PLACES", "OMP_WAIT_POLICY",
+                      "GOMP_SPINCOUNT"}) {
+        if (const auto* value = std::getenv(name)) out << ' ' << name << '=' << detail::cache::checksum(value);
+    }
+    return out.str() + '\n';
+}
+
+std::string encode_batch(const std::string& key, const PartitionSamples& samples) {
+    std::ostringstream out;
+    out.imbue(std::locale::classic());
+    out << key;
+    for (const auto& s : samples) detail::cache::write_sample(out, s);
+    const auto digest = detail::cache::checksum(out.view());
+    out << digest << '\n';
+    return out.str();
+}
+
+bool restore_batch(const RuntimeOptions& options, const std::string& key,
+                   unsigned cap, PartitionSamples& samples) {
+    const auto text = detail::cache::load(options, key, 640);
+    if (text.empty()) return false;
+    PartitionSamples parsed{};
+    std::istringstream in(text.substr(key.size()));
+    in.imbue(std::locale::classic());
+    for (unsigned j = 0; j < parsed.size(); ++j)
+        if (!detail::cache::parse(in, parsed[j], (2u << j) <= cap)) return false;
+    if (encode_batch(key, parsed) != text) return false;
+    samples = parsed;
+    return true;
+}
+
+// Use one slab with disjoint inputs and contiguous outputs. A single nonzero
+// term in each dot product or spectrum gives an exact, job-specific result.
+template<class T, class Run>
+PartitionSamples measure_batch(const NumericPlan& op, std::size_t count, unsigned cap,
+                               std::chrono::microseconds idle,
+                               const std::shared_ptr<memory::MemoryBudget>& budget, Run run) {
+    const auto req = op.requirements();
+    const auto& s = op.options();
+    const auto per_input = req.a_count + req.b_count;
+    detail::NumericStorage storage((per_input + req.output_count) * count * sizeof(T), budget);
+    auto* inputs = static_cast<T*>(storage.data());
+    auto* outputs = inputs + count * per_input;
+    std::vector<NumericJob, memory::BudgetAllocator<NumericJob>> jobs(count,
+        memory::BudgetAllocator<NumericJob>{budget});
+    auto value = [](std::size_t j) { return static_cast<T>(1 + j % 127); };
+    for (std::size_t j = 0; j < count; ++j) {
+        benchmark::detail::TrialWindow::check();
+        auto* a = inputs + j * per_input;
+        auto* b = req.b_count ? a + req.a_count : nullptr;
+        std::fill_n(a, per_input, T{});
+        if (s.op == AXON_NUMERIC_MATMUL) {
+            std::fill_n(a, req.a_count, value(j));
+            std::fill_n(b, s.n, T{1});
+        } else {
+            const bool inverse = s.op == AXON_NUMERIC_IFFT || s.op == AXON_NUMERIC_IRFFT;
+            a[0] = value(j) * (inverse ? s.n : 1);
+        }
+        jobs[j] = {a, req.a_count, b, req.b_count, outputs + j * req.output_count, req.output_count};
+    }
+    const bool complex = s.op != AXON_NUMERIC_MATMUL && s.op != AXON_NUMERIC_IRFFT;
+    PartitionSamples samples{};
+    for (unsigned k = 0; k < samples.size() && (2u << k) <= cap; ++k) {
+        samples[k] = benchmark::detail::compare(1, [&](bool parallel, unsigned) {
+            std::fill_n(outputs, req.output_count * count, T{-1});
+            if (idle.count()) std::this_thread::sleep_for(idle);
+            benchmark::detail::TrialWindow::check();
+            const auto threads = parallel ? (2u << k) : 1u;
+            const auto start = Clock::now();
+            const auto result = run(jobs, threads);
+            const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start);
+            if (result.status || result.threads != threads)
+                throw NumericError(result.status ? result.status : AXON_NUMERIC_UNAVAILABLE,
+                                   "numeric batch calibration unavailable");
+            for (std::size_t j = 0; j < count; ++j) {
+                for (std::size_t i = 0; i < req.output_count; ++i)
+                    if (outputs[j * req.output_count + i] != (complex && i % 2 ? T{} : value(j)))
+                        throw NumericError(AXON_INTERNAL, "incorrect numeric batch calibration output");
+            }
+            return static_cast<std::uint64_t>(ns.count());
+        });
+    }
+    return samples;
+}
+} // namespace
+
+NumericBatchPlan Runtime::prepare_numeric_batch(const NumericPlan& operation, std::size_t count,
+                                                std::chrono::microseconds idle) const {
+    const auto& p = plan();
+    if (!count || count > PTRDIFF_MAX / sizeof(NumericJob) || idle.count() < 0 ||
+        !operation.belongs_to(p) || operation.options().inplace)
+        throw std::invalid_argument("invalid numeric batch");
+    NumericBatchPlan result(operation, count, idle);
+    const auto cap = static_cast<unsigned>(max_partitions(p, operation, count));
+    if (!executor_ || cap < 2 || inside_batch || !executor_->fresh(p.hardware)) return result;
+    if (options_.backend == Parallel::tbb) {
+        result.threads_ = cap;
+        return result;
+    }
+    const auto& o = options_;
+    if (numeric_files_) result.cache_ = CacheStatus::unavailable;
+    try {
+        benchmark::detail::TrialWindow window(o.prepare_budget_us);
+        const auto key = numeric_files_ ?
+            batch_key(o, p, operation, count, idle, operation.batch_fingerprint(*numeric_files_)) : std::string{};
+        if (!key.empty() && !o.retune && restore_batch(o, key, cap, result.samples_)) {
+            result.cache_ = CacheStatus::hit;
+        } else {
+            if (o.cache_only || (o.expected_calls && o.expected_calls < 20)) return result;
+            const auto req = operation.requirements();
+            // Divide before multiplying so the byte cap also guards 32-bit builds.
+            auto bytes = std::min<std::size_t>(o.calibration_budget_bytes, PTRDIFF_MAX);
+            if (p.hardware.physical_memory && p.hardware.physical_memory < bytes)
+                bytes = p.hardware.physical_memory;
+            if (p.hardware.memory_limit && *p.hardware.memory_limit < bytes) bytes = *p.hardware.memory_limit;
+            if (bytes / count < sizeof(NumericJob)) return result;
+            auto elements = (bytes / count - sizeof(NumericJob)) / (operation.options().precision / 8);
+            for (auto n : {req.a_count, req.b_count, req.output_count}) {
+                if (n > elements) return result;
+                elements -= n;
+            }
+            if (o.prepare_budget_us && static_cast<std::uint64_t>(idle.count()) > o.prepare_budget_us / 42)
+                return result;
+            std::unique_lock<std::mutex> guard;
+            if (o.managed_budget) guard = std::unique_lock(o.managed_budget->calibration_mutex());
+            auto run = [&](std::span<const NumericJob> jobs, unsigned threads) {
+                return dispatch_numeric(operation, jobs, threads);
+            };
+            result.samples_ = operation.options().precision == 32 ?
+                measure_batch<float>(operation, count, cap, idle, o.managed_budget, run) :
+                measure_batch<double>(operation, count, cap, idle, o.managed_budget, run);
+            if (!key.empty() && detail::cache::save(o, key, encode_batch(key, result.samples_)))
+                result.cache_ = CacheStatus::written;
+        }
+    } catch (benchmark::detail::Timeout) {
+        return result;
+    } catch (const std::bad_alloc&) {
+        return result;
+    }
+    std::uint64_t best = UINT64_MAX;
+    for (unsigned j = 0; j < result.samples_.size(); ++j) {
+        const auto& sample = result.samples_[j];
+        if (!tuner::accept_parallel(sample, p.profile)) continue;
+        const auto time = p.profile == Profile::latency ? sample.candidate_p95_ns : sample.candidate_median_ns;
+        if (time < best) {
+            best = time;
+            result.threads_ = 2u << j;
+        }
+    }
+    return result;
 }
 
 namespace {

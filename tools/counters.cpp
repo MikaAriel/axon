@@ -79,7 +79,7 @@ void run_math(const Options& o) {
         const auto previous = i < o.columns ? 0 : expected[i - o.columns];
         expected[i] = input[i] > 0 ? input[i] : previous;
     }
-    const axon_i64_view_v1 view{sizeof(view), 1, input.data(), count * sizeof(Value),
+    const axon_i64_view view{sizeof(view), 1, input.data(), count * sizeof(Value),
                                 8, o.columns, o.columns * sizeof(Value), sizeof(Value)};
     auto fill = [&] {
         if (math::fill_forward(o.kernel, &view, nullptr, 0, output.data(), count) != AXON_OK)

@@ -163,6 +163,10 @@ void batches() {
     plan.cpu_slots->release(plan.cpu_limit);
     const auto result = runtime.run_numeric_batch(numeric, jobs);
     check(!result.status && result.threads == plan.thread_limit);
+    const auto batch = runtime.prepare_numeric_batch(numeric, jobs.size());
+    check(batch.threads() == plan.thread_limit && !batch.samples()[0].pairs);
+    const auto prepared = runtime.run_numeric_batch(batch, jobs);
+    check(!prepared.status && prepared.threads == plan.thread_limit);
     for (auto& y : out) check(y[0] == 8 && y[1] == 18);
     check(task::allowed_cpus() == mask);
     Runtime second(options);

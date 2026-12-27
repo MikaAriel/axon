@@ -239,12 +239,14 @@ struct PoolState {
 
     // Always publish immediately, even when returning a single slot. An
     // explicit batch is chained by its caller and only needs one atomic push.
-    void publish(Block* first, Block* last) noexcept {
+    std::size_t publish(Block* first, Block* last) noexcept {
         auto* top = pending.load(std::memory_order_relaxed);
-        do {
+        for (std::size_t retries = 0;; ++retries) {
             last->next = top;
-        } while (!pending.compare_exchange_weak(top, first, std::memory_order_release,
-                                               std::memory_order_relaxed));
+            if (pending.compare_exchange_weak(top, first, std::memory_order_release,
+                                              std::memory_order_relaxed))
+                return retries;
+        }
     }
 
     // Under mutex. Off-thread stats readers can drain the atomic list, but
@@ -309,12 +311,16 @@ void BlockRef::retain() noexcept {
     block_->references.fetch_add(1, std::memory_order_relaxed);
 }
 
+Block* BlockRef::detach_last() noexcept {
+    auto* block = std::exchange(block_, nullptr);
+    if (block->references.fetch_sub(1, std::memory_order_acq_rel) != 1) return nullptr;
+    // No observable owner remains. Reset before posting to any free list.
+    block->references.store(1, std::memory_order_relaxed);
+    return block;
+}
+
 void BlockRef::release() noexcept {
-    if (block_->references.fetch_sub(1, std::memory_order_acq_rel) == 1) {
-        // No observable owner remains. Reset before posting to any free list.
-        block_->references.store(1, std::memory_order_relaxed);
-        release_one(block_);
-    }
+    if (auto* last = detach_last()) release_one(last);
 }
 
 std::span<std::byte> BlockRef::bytes() const noexcept {
@@ -416,40 +422,67 @@ Pool Pool::local(std::span<const SizeClass> classes, std::shared_ptr<MemoryBudge
     return pool;
 }
 
-static void initialize(detail::Block* block, const std::shared_ptr<detail::PoolState>& pool,
-                       std::size_t size) noexcept {
+static void attach(detail::Block* block, const std::shared_ptr<detail::PoolState>& pool,
+                   std::size_t size) noexcept {
     if (pool->creator) block->owner = pool;
     block->size = size;
-    std::memset(block->data, 0, size);
 }
 
-std::expected<Buffer, status> Pool::try_acquire(std::size_t size) const {
-    if (!state_ || (state_->creator && state_->creator != detail::thread_token))
+// A caller must overwrite all size bytes before exposing the block to any user.
+static std::expected<detail::Block*, status> claim_block(
+    const std::shared_ptr<detail::PoolState>& pool, std::size_t size) {
+    if (!pool || (pool->creator && pool->creator != detail::thread_token))
         return std::unexpected(status::invalid);
-    auto* bin = state_->find(size);
+    auto* bin = pool->find(size);
     if (!bin) return std::unexpected(status::invalid);
     detail::Block* block;
     {
-        std::lock_guard guard(state_->mutex);
+        std::lock_guard guard(pool->mutex);
         // A shared free-list hit needs no growth or cache reclamation.
-        if (!state_->creator && !bin->caches && bin->head) {
+        if (!pool->creator && !bin->caches && bin->head) {
             block = bin->head;
             bin->head = block->next;
             --bin->available;
-            auto& stats = state_->stats;
-            if (!stats.in_use_blocks++) state_->pin = state_;
+            auto& stats = pool->stats;
+            if (!stats.in_use_blocks++) pool->pin = pool;
             ++stats.hits;
             stats.in_use_bytes += bin->spec.bytes;
             stats.peak_bytes = std::max(stats.peak_bytes, stats.in_use_bytes);
         } else {
-            if (state_->creator) state_->collect();
-            if (auto r = state_->claim(*bin, 1); !r) return std::unexpected(r.error());
-            if (!state_->creator && !state_->pin) state_->pin = state_;
-            block = state_->take(*bin, bin->caches ? state_->current_cache(*bin) : nullptr);
+            if (pool->creator) pool->collect();
+            if (auto r = pool->claim(*bin, 1); !r) return std::unexpected(r.error());
+            if (!pool->creator && !pool->pin) pool->pin = pool;
+            block = pool->take(*bin, bin->caches ? pool->current_cache(*bin) : nullptr);
         }
     }
-    initialize(block, state_, size);
-    return Buffer(block);
+    attach(block, pool, size);
+    return block;
+}
+
+std::expected<Buffer, status> Pool::try_acquire(std::size_t size) const {
+    auto block = claim_block(state_, size);
+    if (!block) return std::unexpected(block.error());
+    std::memset((*block)->data, 0, size);
+    return Buffer(*block);
+}
+
+std::expected<bulk::Frame, status> Pool::copy_body(bulk::Bytes prefix, bulk::Bytes body) const {
+    if (prefix.size() > SIZE_MAX - body.size()) return std::unexpected(status::invalid);
+    auto block = claim_block(state_, prefix.size() + body.size());
+    if (!block) return std::unexpected(block.error());
+    Buffer buffer(*block);
+    const auto out = buffer.bytes();
+    // Live leases cannot overlap a free block. Reject a stale input view into
+    // the same block before writing either range, even for a partial overlap.
+    const auto overlaps = [&](bulk::Bytes src) {
+        const auto dst = reinterpret_cast<std::uintptr_t>(out.data());
+        const auto addr = reinterpret_cast<std::uintptr_t>(src.data());
+        return !src.empty() && (addr >= dst ? addr - dst < buffer.capacity() : dst - addr < src.size());
+    };
+    if (overlaps(prefix) || overlaps(body)) return std::unexpected(status::invalid);
+    if (!prefix.empty()) std::memcpy(out.data(), prefix.data(), prefix.size());
+    if (!body.empty()) std::memcpy(out.data() + prefix.size(), body.data(), body.size());
+    return std::move(buffer).freeze();
 }
 
 std::expected<void, status> Pool::try_acquire_batch(
@@ -467,7 +500,10 @@ std::expected<void, status> Pool::try_acquire_batch(
         auto* cache = state_->current_cache(*bin);
         for (auto& slot : slots) slot.emplace(Buffer(state_->take(*bin, cache)));
     }
-    for (auto& slot : slots) initialize(slot->block_, state_, size);
+    for (auto& slot : slots) {
+        attach(slot->block_, state_, size);
+        std::memset(slot->block_->data, 0, size);
+    }
     return {};
 }
 
@@ -498,6 +534,54 @@ std::expected<void, status> Pool::release_batch(std::span<std::optional<Buffer>>
         if (!state_->stats.in_use_blocks) state_->pin.reset();
     }
     return {};
+}
+
+std::expected<FrameReturnStats, status> Pool::release_frames(
+    std::span<bulk::Frame> frames, std::size_t batch_size) const {
+    if (!state_ || frames.empty() || !batch_size || batch_size > max_frame_batch)
+        return std::unexpected(status::invalid);
+    for (const auto& frame : frames) {
+        const auto* block = frame.pooled_.block_;
+        if (!block || block->bin->pool != state_.get()) return std::unexpected(status::invalid);
+    }
+    FrameReturnStats stats;
+    const bool remote = state_->creator && state_->creator != detail::thread_token;
+    while (!frames.empty()) {
+        const auto group = frames.first(std::min(frames.size(), batch_size));
+        frames = frames.subspan(group.size());
+        if (!remote) {
+            std::lock_guard guard(state_->mutex);
+            if (state_->creator) state_->collect();
+            for (auto& frame : group) {
+                if (auto* block = frame.pooled_.detach_last()) {
+                    ++stats.final_releases;
+                    block->owner.reset();
+                    state_->recycle(block);
+                }
+            }
+            if (!state_->stats.in_use_blocks) state_->pin.reset();
+            continue;
+        }
+        detail::Block *first = nullptr, *last = nullptr;
+        std::size_t bytes = 0;
+        for (auto& frame : group) {
+            auto* block = frame.pooled_.detach_last();
+            if (!block) continue;
+            ++stats.final_releases;
+            bytes += block->bin->spec.bytes;
+            block->owner.reset();  // This Pool handle pins every detached block.
+            if (!last) last = block;
+            block->next = first;
+            first = block;
+        }
+        if (first) {
+            stats.peak_batch_bytes = std::max(stats.peak_batch_bytes, bytes);
+            ++stats.publishes;
+            stats.cas_retries += state_->publish(first, last);
+            // The owner can reissue all published blocks immediately.
+        }
+    }
+    return stats;
 }
 
 WorkerCache::WorkerCache(const Pool& pool, std::size_t size, std::size_t capacity)

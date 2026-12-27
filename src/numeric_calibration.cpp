@@ -22,7 +22,7 @@
 
 namespace axon::detail {
 namespace {
-using Shape = axon_numeric_options_v1;
+using Shape = axon_numeric_options;
 using Candidates = std::array<NumericCandidate, 4>;
 using Clock = std::chrono::steady_clock;
 constexpr unsigned base = AXON_NUMERIC_AXON;

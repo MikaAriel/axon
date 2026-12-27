@@ -1,3 +1,4 @@
+#include "c_alias.hpp"
 #include "numeric_kernel.hpp"
 #include "numeric_validation.hpp"
 #include <axon/math/kernel.hpp>
@@ -84,7 +85,7 @@ namespace neon {
 #endif
 
 template<class T, void (*multiply)(const Product<T>&) noexcept>
-void multiply_unchecked(const axon_numeric_options_v1& o, const void*, const void* a,
+void multiply_unchecked(const axon_numeric_options& o, const void*, const void* a,
                         const void* b, void* out) noexcept {
     multiply({size_t(o.m), size_t(o.n), size_t(o.k), size_t(o.lda), size_t(o.ldb),
               static_cast<const T*>(a), static_cast<const T*>(b), static_cast<T*>(out)});
@@ -129,7 +130,7 @@ NumericKernel select(uint64_t m, uint64_t n, uint64_t k, uint64_t bs, uint32_t k
 }
 
 template<class T>
-NumericKernel bind(const axon_numeric_options_v1& o) noexcept {
+NumericKernel bind(const axon_numeric_options& o) noexcept {
     if (axon::detail::validation::product_shape<T>(o.m, o.n, o.k, o.lda, o.ldb)) return {};
     return select<T>(o.m, o.n, o.k, o.ldb, o.kernel);
 }
@@ -147,7 +148,7 @@ int run(uint64_t m, uint64_t n, uint64_t k, const T* a, uint64_t ac, uint64_t as
         return status;
     const auto impl = select<T>(m, n, k, bs, kernel);
     if (!impl.run) return AXON_INTERNAL;
-    axon_numeric_options_v1 o{};
+    axon_numeric_options o{};
     o.m = m; o.n = n; o.k = k; o.lda = as; o.ldb = bs;
     impl.run(o, nullptr, a, b, out);
     return AXON_OK;
@@ -155,37 +156,44 @@ int run(uint64_t m, uint64_t n, uint64_t k, const T* a, uint64_t ac, uint64_t as
 }  // namespace
 
 extern "C" bool axon::detail::axon_bind_matmul_kernel_v1(
-    const axon_numeric_options_v1& o, NumericKernel& result, size_t size) noexcept {
+    const axon_numeric_options& o, NumericKernel& result, size_t size) noexcept {
     if (size != sizeof(result) || o.struct_size != sizeof(o) || o.abi_version != 1 ||
         o.op != AXON_NUMERIC_MATMUL || (o.precision != 32 && o.precision != 64)) return false;
     result = o.precision == 32 ? bind<float>(o) : bind<double>(o);
     return result.run != nullptr;
 }
 
-extern "C" const char* axon_math_matmul_path_f32_v2(
+extern "C" const char* axon_math_matmul_path_f32(
     uint64_t m, uint64_t n, uint64_t k, uint64_t as, uint64_t bs, uint32_t kernel) noexcept {
     return path<float>(m, n, k, as, bs, kernel);
 }
-extern "C" const char* axon_math_matmul_path_f64_v2(
+extern "C" const char* axon_math_matmul_path_f64(
     uint64_t m, uint64_t n, uint64_t k, uint64_t as, uint64_t bs, uint32_t kernel) noexcept {
     return path<double>(m, n, k, as, bs, kernel);
 }
-extern "C" const char* axon_math_matmul_path_f32_v1(
+extern "C" const char* axon_math_matmul_packed_path_f32(
     uint64_t m, uint64_t n, uint64_t k, uint32_t kernel) noexcept {
     return path<float>(m, n, k, k, n, kernel);
 }
-extern "C" const char* axon_math_matmul_path_f64_v1(
+extern "C" const char* axon_math_matmul_packed_path_f64(
     uint64_t m, uint64_t n, uint64_t k, uint32_t kernel) noexcept {
     return path<double>(m, n, k, k, n, kernel);
 }
 
-extern "C" std::int32_t axon_math_matmul_f32_v1(
+extern "C" std::int32_t axon_math_matmul_f32(
     uint64_t m, uint64_t n, uint64_t k, const float* a, uint64_t ac, uint64_t as,
     const float* b, uint64_t bc, uint64_t bs, float* out, uint64_t oc, uint32_t kernel) noexcept {
     return run(m, n, k, a, ac, as, b, bc, bs, out, oc, kernel);
 }
-extern "C" std::int32_t axon_math_matmul_f64_v1(
+extern "C" std::int32_t axon_math_matmul_f64(
     uint64_t m, uint64_t n, uint64_t k, const double* a, uint64_t ac, uint64_t as,
     const double* b, uint64_t bc, uint64_t bs, double* out, uint64_t oc, uint32_t kernel) noexcept {
     return run(m, n, k, a, ac, as, b, bc, bs, out, oc, kernel);
 }
+
+AXON_C_ALIAS(axon_math_matmul_f32_v1, axon_math_matmul_f32);
+AXON_C_ALIAS(axon_math_matmul_f64_v1, axon_math_matmul_f64);
+AXON_C_ALIAS(axon_math_matmul_path_f32_v2, axon_math_matmul_path_f32);
+AXON_C_ALIAS(axon_math_matmul_path_f64_v2, axon_math_matmul_path_f64);
+AXON_C_ALIAS(axon_math_matmul_path_f32_v1, axon_math_matmul_packed_path_f32);
+AXON_C_ALIAS(axon_math_matmul_path_f64_v1, axon_math_matmul_packed_path_f64);

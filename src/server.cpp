@@ -28,8 +28,8 @@ struct Slot {
     std::size_t size;
     clock::time_point deadline;
     detail::SharedView shared;
-    std::vector<std::byte> received;
-    Bytes bytes() const { return shared ? shared->bytes() : Bytes(received); }
+    detail::RdmaPayload received;
+    Bytes bytes() { return shared ? shared->bytes() : received.bytes(); }
 };
 }  // namespace
 
@@ -41,6 +41,7 @@ struct Server::State final : v1::Bulk::Service {
     std::map<std::string, Slot, std::less<>> slots;
     std::size_t active = 0, active_bytes = 0;
     std::unique_ptr<detail::ShmListener> shm;
+    std::optional<memory::Pool> rdma_pool;
     std::unique_ptr<detail::RdmaListener> rdma;
     std::unique_ptr<grpc::Server> server;
     std::jthread reaper;
@@ -49,8 +50,8 @@ struct Server::State final : v1::Bulk::Service {
     State(Config cfg, Handler on_frame, const Credentials& tls)
         : config(std::move(cfg)), handler(std::move(on_frame)) {
         validate(config);
-        if (config.queue_slots || config.request_slots)
-            throw std::invalid_argument("queue_slots and request_slots are only valid for Peer");
+        if (config.queue_slots || config.request_slots || config.rpc_channels || config.max_inflight_bytes)
+            throw std::invalid_argument("queue and channel settings are only valid for Peer");
         if (config.peer_cpu) throw std::invalid_argument("peer_cpu is only valid for Peer");
         if (!config.frame_pool.empty()) throw std::invalid_argument("frame_pool is only valid for Peer");
         if (config.target.empty()) throw std::invalid_argument("server requires an explicit bind target");
@@ -63,12 +64,14 @@ struct Server::State final : v1::Bulk::Service {
         if (config.transport == Transport::grpc_uds && config.mode != net::bulk_mode::inline_only) {
             shm = std::make_unique<detail::ShmListener>(config.target + ".shm",
                 detail::ShmListener::Ticketed{},
-                [this](std::string_view id, int fd) { return stage(id, fd, {}); });
+                [this](std::string_view id, int fd) { return stage_shm(id, fd); });
             caps.set_extra(v1::SHM);
         } else if (config.rdma_port && detail::rdma_available()) {
+            if (!config.rdma_pool.empty())
+                rdma_pool.emplace(config.rdma_pool, config.managed_budget);
             rdma = std::make_unique<detail::RdmaListener>(config.rdma_ipv4, config.rdma_port,
-                [this](std::string_view id, std::vector<std::byte>&& data) {
-                    return stage(id, -1, std::move(data));
+                [this](std::string_view id, std::size_t length, const detail::RdmaReader& read) {
+                    return stage_rdma(id, length, read);
                 });
             caps.set_extra(v1::RDMA);
             caps.set_rdma_port(config.rdma_port);
@@ -124,6 +127,28 @@ struct Server::State final : v1::Bulk::Service {
         return active + slots.size() < detail::max_pending && size <= detail::pending_bytes - used;
     }
 
+    // Active reads and callbacks hold a receiver slot even when their ticket
+    // is outside the map. Start and finish under lock, or unwind after unlock.
+    struct Charge {
+        State& state;
+        std::size_t size = 0;
+        void start(std::size_t bytes) {
+            size = bytes;
+            ++state.active;
+            state.active_bytes += size;
+        }
+        void finish() {
+            --state.active;
+            state.active_bytes -= size;
+            size = 0;
+        }
+        ~Charge() {
+            if (!size) return;
+            std::lock_guard guard(state.lock);
+            finish();
+        }
+    };
+
     clock::time_point deadline(Rpc* rpc) const {
         const auto limit = milliseconds(config.timeout_ms);
         const auto remaining = rpc->deadline() - system_clock::now();
@@ -146,50 +171,63 @@ struct Server::State final : v1::Bulk::Service {
             std::lock_guard guard(lock);
             if (!fits(r->size()))
                 return {Code::RESOURCE_EXHAUSTED, "staging full"};
-            const auto& budget = r->path() == v1::SHM ? config.shm_budget : config.managed_budget;
-            memory::Reservation reservation;
-            if (budget) {
-                try { reservation = budget->reserve(r->size()); }
+            Slot slot{{}, static_cast<std::size_t>(r->size()), until, {}, {}};
+            if (r->path() == v1::RDMA) {
+                auto payload = detail::RdmaPayload::reserve(slot.size, rdma_pool, config.managed_budget);
+                if (!payload) {
+                    if (payload.error() == status::busy)
+                        return {Code::RESOURCE_EXHAUSTED, "RDMA receive capacity full"};
+                    return {Code::INTERNAL, "cannot reserve RDMA payload"};
+                }
+                slot.received = std::move(*payload);
+            } else if (config.shm_budget) {
+                try { slot.reservation = config.shm_budget->reserve(slot.size); }
                 catch (const std::bad_alloc&) { return {Code::RESOURCE_EXHAUSTED, "budget full"}; }
             }
-            if (!slots.emplace(token, Slot{std::move(reservation), r->size(), until, {}, {}}).second)
+            if (rpc->IsCancelled() || until <= clock::now())
+                return {Code::DEADLINE_EXCEEDED, "expired reservation"};
+            if (!slots.emplace(token, std::move(slot)).second)
                 return {Code::INTERNAL, "duplicate token"};
             reply->set_token(std::move(token));
             return grpc::Status::OK;
         } catch (...) { return {Code::INTERNAL, "cannot reserve"}; }
     }
 
-    bool stage(std::string_view id, int shared_fd, std::vector<std::byte> received) {
+    bool stage_shm(std::string_view id, int shared_fd) {
         std::lock_guard guard(lock);
         auto it = slots.find(id);
         if (it == slots.end()) return false;
         auto& slot = it->second;
         if (slot.deadline <= clock::now() || !slot.bytes().empty()) return false;
-        if (shared_fd >= 0) {
-            // Keep the reservation pinned through size validation and mmap.
-            slot.shared = std::make_shared<detail::Mapping>(shared_fd, slot.size);
-        } else {
-            if (slot.size != received.size()) return false;
-            slot.received = std::move(received);
-        }
+        // Keep the reservation pinned through size validation and mmap.
+        slot.shared = std::make_shared<detail::Mapping>(shared_fd, slot.size);
         return true;
+    }
+
+    bool stage_rdma(std::string_view id, std::size_t length, const detail::RdmaReader& read) {
+        Charge charge{*this};
+        std::unique_lock guard(lock);
+        auto it = slots.find(id);
+        if (it == slots.end() || it->second.size != length ||
+            it->second.deadline <= clock::now() || !it->second.bytes().empty())
+            return false;
+        // Keep the ticket charged but out of reach of Deliver and the
+        // deadline reaper while the socket writes into its exclusive lease.
+        auto entry = slots.extract(it);
+        auto& slot = entry.mapped();
+        charge.start(slot.size);
+        guard.unlock();
+        if (!slot.received.receive(length, slot.deadline, read)) return false;
+        guard.lock();
+        charge.finish();
+        if (slot.deadline <= clock::now()) return false;
+        return slots.insert(std::move(entry)).inserted;
     }
 
     grpc::Status Deliver(Rpc* rpc, const v1::Envelope* request, v1::Ack* ack) override {
         if (request->generation() != caps.generation())
             return {Code::FAILED_PRECONDITION, "stale connection"};
-        // Extracting a ticket changes ownership, but its budget stays charged
-        // until the application returns, including exception and deadline paths.
-        struct Charge {
-            State& state;
-            std::size_t size = 0;
-            ~Charge() {
-                if (!size) return;
-                std::lock_guard guard(state.lock);
-                --state.active;
-                state.active_bytes -= size;
-            }
-        } charge{*this};
+        Charge charge{*this};
         Bytes bytes;
         Slot owner{};
         std::unique_lock guard(lock);
@@ -213,9 +251,7 @@ struct Server::State final : v1::Bulk::Service {
             bytes = owner.bytes();
             ack->set_path(caps.extra());
         }
-        ++active;
-        active_bytes += bytes.size();
-        charge.size = bytes.size();
+        charge.start(bytes.size());
         guard.unlock();
         auto until = deadline(rpc);
         if (owner.size) until = std::min(until, owner.deadline);

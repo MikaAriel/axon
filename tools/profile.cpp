@@ -149,20 +149,20 @@ void inspect(const hardware::Profile& h) {
     }
     // Resolve the shared-library symbol, avoiding a possible caller-side PLT address.
     Dl_info info{};
-    const auto symbol = dlsym(RTLD_DEFAULT, "axon_math_fill_forward_positive_i64_v1");
+    const auto symbol = dlsym(RTLD_DEFAULT, "axon_math_fill_forward_positive_i64");
     const auto file = symbol && dladdr(symbol, &info) && info.dli_fname ? info.dli_fname : "unknown";
-    std::cout << "math_library=" << file << "\nbuild_id=" << axon_math_build_id_v1()
-              << " math_abi=1 compiled=" << kernels(axon_math_kernels_v1(0))
-              << " available=" << kernels(axon_math_kernels_v1(1))
-              << " c_path_8=" << axon_math_path_v1(8)
-              << " c_path_40=" << axon_math_path_v1(40) << '\n';
-    std::cout << "matmul_64x64x64_f32=" << axon_math_matmul_path_f32_v1(64, 64, 64, AXON_MATH_KERNEL_AUTO)
-              << " matmul_64x64x64_f64=" << axon_math_matmul_path_f64_v1(64, 64, 64, AXON_MATH_KERNEL_AUTO)
-              << " gemv_256x256_f32=" << axon_math_matmul_path_f32_v2(256, 1, 256, 256, 1, 0)
-              << " fft_1024_f32=" << axon_math_fft_path_f32_v1(1024, AXON_MATH_KERNEL_AUTO)
-              << " fft_1024_f64=" << axon_math_fft_path_f64_v1(1024, AXON_MATH_KERNEL_AUTO)
-              << " rfft_1024_f32=" << axon_math_rfft_path_f32_v1(1024, AXON_MATH_KERNEL_AUTO)
-              << " rfft_1024_f64=" << axon_math_rfft_path_f64_v1(1024, AXON_MATH_KERNEL_AUTO) << '\n';
+    std::cout << "math_library=" << file << "\nbuild_id=" << axon_math_build_id()
+              << " math_abi=1 compiled=" << kernels(axon_math_kernels(0))
+              << " available=" << kernels(axon_math_kernels(1))
+              << " c_path_8=" << axon_math_path(8)
+              << " c_path_40=" << axon_math_path(40) << '\n';
+    std::cout << "matmul_64x64x64_f32=" << axon_math_matmul_packed_path_f32(64, 64, 64, AXON_MATH_KERNEL_AUTO)
+              << " matmul_64x64x64_f64=" << axon_math_matmul_packed_path_f64(64, 64, 64, AXON_MATH_KERNEL_AUTO)
+              << " gemv_256x256_f32=" << axon_math_matmul_path_f32(256, 1, 256, 256, 1, 0)
+              << " fft_1024_f32=" << axon_math_fft_path_f32(1024, AXON_MATH_KERNEL_AUTO)
+              << " fft_1024_f64=" << axon_math_fft_path_f64(1024, AXON_MATH_KERNEL_AUTO)
+              << " rfft_1024_f32=" << axon_math_rfft_path_f32(1024, AXON_MATH_KERNEL_AUTO)
+              << " rfft_1024_f64=" << axon_math_rfft_path_f64(1024, AXON_MATH_KERNEL_AUTO) << '\n';
 }
 }  // namespace
 

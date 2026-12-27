@@ -1,3 +1,4 @@
+#include "c_alias.hpp"
 #include "numeric_validation.hpp"
 #include "numeric_kernel.hpp"
 #include <cstring>
@@ -320,7 +321,7 @@ void split(const T* in, T* out, const T* table, size_t n) noexcept {
 }
 
 template<class T, Path path, bool bmi = false>
-void run_fft(const axon_numeric_options_v1& o, const void* roots, const void* a,
+void run_fft(const axon_numeric_options& o, const void* roots, const void* a,
              const void*, void* out) noexcept {
     const auto* input = static_cast<const T*>(a);
     auto* output = static_cast<T*>(out);
@@ -387,7 +388,7 @@ int execute(u64 n, const T* table, u64 count, T* data, u64 data_count,
     if (int status = buffer_status(table, count, n)) return status;
     if (int status = buffer_status(data, data_count, 2 * n)) return status;
     if (overlaps(table, count, data, data_count)) return AXON_ALIAS;
-    axon_numeric_options_v1 o{};
+    axon_numeric_options o{};
     o.n = n; o.op = inverse ? AXON_NUMERIC_IFFT : AXON_NUMERIC_FFT;
     impl.run(o, table, data, nullptr, data);
     return AXON_OK;
@@ -406,7 +407,7 @@ int real_transform(u64 n, const T* table, u64 count, const T* input, u64 input_c
     if (int status = buffer_status(output, output_count, inverse ? n : bins)) return status;
     if (overlaps(table, count, input, input_count) || overlaps(table, count, output, output_count) ||
         overlaps(input, input_count, output, output_count)) return AXON_ALIAS;
-    axon_numeric_options_v1 o{};
+    axon_numeric_options o{};
     o.n = n; o.op = inverse ? AXON_NUMERIC_IRFFT : AXON_NUMERIC_RFFT;
     impl.run(o, table, input, nullptr, output);
     return AXON_OK;
@@ -414,7 +415,7 @@ int real_transform(u64 n, const T* table, u64 count, const T* input, u64 input_c
 } // namespace
 
 extern "C" bool axon::detail::axon_bind_fft_kernel_v1(
-    const axon_numeric_options_v1& o, NumericKernel& result, size_t size) noexcept {
+    const axon_numeric_options& o, NumericKernel& result, size_t size) noexcept {
     if (size != sizeof(result) || o.struct_size != sizeof(o) || o.abi_version != 1 ||
         o.op < AXON_NUMERIC_FFT || o.op > AXON_NUMERIC_IRFFT || o.inplace > 1 ||
         (o.precision != 32 && o.precision != 64)) return false;
@@ -427,38 +428,49 @@ extern "C" bool axon::detail::axon_bind_fft_kernel_v1(
 }
 
 extern "C" {
-int32_t axon_math_fft_prepare_f32_v1(u64 n, float* twiddles, u64 count) noexcept {
+int32_t axon_math_fft_prepare_f32(u64 n, float* twiddles, u64 count) noexcept {
     return prepare(n, twiddles, count);
 }
-int32_t axon_math_fft_prepare_f64_v1(u64 n, double* twiddles, u64 count) noexcept {
+int32_t axon_math_fft_prepare_f64(u64 n, double* twiddles, u64 count) noexcept {
     return prepare(n, twiddles, count);
 }
-int32_t axon_math_fft_f32_v1(u64 n, const float* twiddles, u64 count, float* data,
+int32_t axon_math_fft_f32(u64 n, const float* twiddles, u64 count, float* data,
                              u64 data_count, u32 inverse, u32 kernel) noexcept {
     return execute(n, twiddles, count, data, data_count, inverse, kernel);
 }
-int32_t axon_math_fft_f64_v1(u64 n, const double* twiddles, u64 count, double* data,
+int32_t axon_math_fft_f64(u64 n, const double* twiddles, u64 count, double* data,
                              u64 data_count, u32 inverse, u32 kernel) noexcept {
     return execute(n, twiddles, count, data, data_count, inverse, kernel);
 }
-const char* axon_math_fft_path_f32_v1(u64 n, u32 kernel) noexcept {
+const char* axon_math_fft_path_f32(u64 n, u32 kernel) noexcept {
     return path_name<float>(n, kernel);
 }
-const char* axon_math_fft_path_f64_v1(u64 n, u32 kernel) noexcept {
+const char* axon_math_fft_path_f64(u64 n, u32 kernel) noexcept {
     return path_name<double>(n, kernel);
 }
-int32_t axon_math_rfft_f32_v1(u64 n, const float* twiddles, u64 count, const float* input,
+int32_t axon_math_rfft_f32(u64 n, const float* twiddles, u64 count, const float* input,
                               u64 input_count, float* output, u64 output_count, u32 inverse, u32 kernel) noexcept {
     return real_transform(n, twiddles, count, input, input_count, output, output_count, inverse, kernel);
 }
-int32_t axon_math_rfft_f64_v1(u64 n, const double* twiddles, u64 count, const double* input,
+int32_t axon_math_rfft_f64(u64 n, const double* twiddles, u64 count, const double* input,
                               u64 input_count, double* output, u64 output_count, u32 inverse, u32 kernel) noexcept {
     return real_transform(n, twiddles, count, input, input_count, output, output_count, inverse, kernel);
 }
-const char* axon_math_rfft_path_f32_v1(u64 n, u32 kernel) noexcept {
+const char* axon_math_rfft_path_f32(u64 n, u32 kernel) noexcept {
     return path_name<float>(n, kernel, true);
 }
-const char* axon_math_rfft_path_f64_v1(u64 n, u32 kernel) noexcept {
+const char* axon_math_rfft_path_f64(u64 n, u32 kernel) noexcept {
     return path_name<double>(n, kernel, true);
 }
 } // extern "C"
+
+AXON_C_ALIAS(axon_math_fft_prepare_f32_v1, axon_math_fft_prepare_f32);
+AXON_C_ALIAS(axon_math_fft_prepare_f64_v1, axon_math_fft_prepare_f64);
+AXON_C_ALIAS(axon_math_fft_f32_v1, axon_math_fft_f32);
+AXON_C_ALIAS(axon_math_fft_f64_v1, axon_math_fft_f64);
+AXON_C_ALIAS(axon_math_rfft_f32_v1, axon_math_rfft_f32);
+AXON_C_ALIAS(axon_math_rfft_f64_v1, axon_math_rfft_f64);
+AXON_C_ALIAS(axon_math_fft_path_f32_v1, axon_math_fft_path_f32);
+AXON_C_ALIAS(axon_math_fft_path_f64_v1, axon_math_fft_path_f64);
+AXON_C_ALIAS(axon_math_rfft_path_f32_v1, axon_math_rfft_path_f32);
+AXON_C_ALIAS(axon_math_rfft_path_f64_v1, axon_math_rfft_path_f64);

@@ -60,6 +60,9 @@ struct Loop {
         index = static_cast<int>(::if_nametoindex(service.interface.c_str()));
         if (!index) throw std::invalid_argument("unknown mDNS interface");
         if (!poll) throw std::runtime_error("cannot allocate mDNS poll");
+        open_server();
+    }
+    void open_server() {
         AvahiServerConfig config;
         avahi_server_config_init(&config);
         config.use_ipv6 = config.publish_hinfo = config.publish_addresses = 0;
@@ -164,20 +167,46 @@ struct Watcher::State : Loop {
     AvahiSServiceBrowser* browser = nullptr;
     Record srv{AVAHI_DNS_TYPE_SRV}, txt{AVAHI_DNS_TYPE_TXT}, address{AVAHI_DNS_TYPE_A};
     bool dirty = false;
+    std::optional<steady_clock::time_point> requery_at;
     std::jthread worker;
 
-    State(Service spec, Changed callback) : Loop(std::move(spec)), changed(std::move(callback)) {
-        if (!changed) throw std::invalid_argument("mDNS callback required");
+    void browse_service() {
         browser = avahi_s_service_browser_new(server.get(), index, AVAHI_PROTO_INET,
             type.c_str(), domain, AVAHI_LOOKUP_USE_MULTICAST, browse, this);
         if (!browser) throw std::runtime_error("cannot start mDNS browser");
+    }
+    void clear_records() {
+        srv.clear();
+        txt.clear();
+        address.clear();
+        dirty = false;
+        requery_at.reset();
+    }
+    // Avahi emits NEW for an insertion but silently refreshes an existing
+    // entry. With both X and Y still cached, X -> Y -> X can therefore leave
+    // a watcher stuck on Y. A new browser alone would replay the same cache.
+    // Requery in a fresh server generation, outside the Avahi callback.
+    void requery() {
+        clear_records();
+        avahi_s_service_browser_free(browser);
+        browser = nullptr;
+        server.reset();
+        open_server();
+        browse_service();
+    }
+    State(Service spec, Changed callback) : Loop(std::move(spec)), changed(std::move(callback)) {
+        if (!changed) throw std::invalid_argument("mDNS callback required");
+        browse_service();
         worker = std::jthread([this](std::stop_token stop) {
             while (!stop.stop_requested() && step()) {
                 // Apply the SRV, TXT and A changes from a packet together.
                 if (dirty) refresh();
+                if (requery_at && steady_clock::now() >= *requery_at) {
+                    try { requery(); } catch (...) { break; }
+                }
             }
             if (!stop.stop_requested()) report({});
-            avahi_s_service_browser_free(browser);
+            if (browser) avahi_s_service_browser_free(browser);
         });
     }
 
@@ -195,9 +224,7 @@ struct Watcher::State : Loop {
             if (!s.srv.query) s.srv.start(s, s.instance.c_str());
             if (!s.txt.query) s.txt.start(s, s.instance.c_str());
         } else if (event == AVAHI_BROWSER_REMOVE || event == AVAHI_BROWSER_FAILURE) {
-            s.srv.clear();
-            s.txt.clear();
-            s.address.clear();
+            s.clear_records();
             s.report({});
         }
     }
@@ -213,9 +240,22 @@ struct Watcher::State : Loop {
         if (event == AVAHI_BROWSER_FAILURE) {
             value.reset();
         } else if (index == s.index && rr && event == AVAHI_BROWSER_NEW) {
+            // Only changes to the service identity matter. A host may have
+            // several A records, and optional TXT metadata can change freely.
+            const bool moved = record == &s.srv && value &&
+                (value->data.srv.port != rr->data.srv.port ||
+                 !avahi_domain_equal(value->data.srv.name, rr->data.srv.name));
+            const bool protocol_changed = record == &s.txt && value &&
+                compatible(value->data.txt.string_list, s.service.name) !=
+                compatible(rr->data.txt.string_list, s.service.name);
+            if (moved || protocol_changed) {
+                // Revoke immediately. Coalesce conflicts within the mDNS
+                // cache-flush grace period without blocking the poll loop.
+                s.report({});
+                if (!s.requery_at) s.requery_at = steady_clock::now() + seconds(1);
+            }
             if (record == &s.srv &&
                 (!value || !avahi_domain_equal(value->data.srv.name, rr->data.srv.name))) {
-                s.report({});
                 s.address.start(s, rr->data.srv.name);
             }
             value.reset(avahi_record_ref(rr));
@@ -230,7 +270,7 @@ struct Watcher::State : Loop {
         dirty = false;
         try {
             char ip[INET_ADDRSTRLEN];
-            if (!srv.value || !srv.value->data.srv.port || !address.value || !txt.value ||
+            if (requery_at || !srv.value || !srv.value->data.srv.port || !address.value || !txt.value ||
                 !compatible(txt.value->data.txt.string_list, service.name))
                 return report({});
             auto raw = address.value->data.a.address.address;

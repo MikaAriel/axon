@@ -22,7 +22,7 @@ bool save_samples(const RuntimeOptions&, const RuntimePlan&);
 std::shared_ptr<Executor> prepare_shapes(const RuntimeOptions&, RuntimePlan&);
 void configure_shapes(const RuntimeOptions&, RuntimePlan&);
 void tune_shapes(const RuntimeOptions&, RuntimePlan&, Executor*, bool cached);
-math::Kernel select_kernel(const RuntimePlan&, const axon_i64_view_v1&, bool seeded) noexcept;
+math::Kernel select_kernel(const RuntimePlan&, const axon_i64_view&, bool seeded) noexcept;
 
 #ifdef AXON_RUNTIME_PEER
 enum class PeerTrial { frames, requests, affinity };

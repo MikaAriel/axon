@@ -17,6 +17,10 @@ openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 
     -subj /CN=axon-test -addext 'subjectAltName=IP:127.0.0.1' \
     -keyout "$dir/key" -out "$dir/cert" 2>"$dir/openssl.log"
 port=$(python3 -c "import socket; s=socket.socket(); s.bind(('127.0.0.1',0)); print(s.getsockname()[1])")
+if [[ ${3:-} == parallel ]]; then
+    "$bin" parallel "$yaml" "$dir" "$port"
+    exit 0
+fi
 "$bin" serve "$yaml" "$dir" "$port" &
 server=$!
 for i in {1..250}; do
@@ -25,7 +29,9 @@ for i in {1..250}; do
     sleep 0.02
 done
 test -e "$dir/ready"
-"$bin" "${3:-test}" "$yaml" "$dir" "$port"
+extra=()
+if [[ -n ${4:-} ]]; then extra=(127.0.0.1 "${@:4}"); fi
+"$bin" "${3:-test}" "$yaml" "$dir" "$port" "${extra[@]}"
 touch "$dir/stop"
 wait "$server"
 server=
