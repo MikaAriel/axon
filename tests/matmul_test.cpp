@@ -1,8 +1,10 @@
 #include <axon/math.h>
 #include "../src/numeric_kernel.hpp"
+#include "../src/numeric_panels.hpp"
 
 #include <algorithm>
 #include <array>
+#include <cfenv>
 #include <cmath>
 #include <cstdint>
 #include <iostream>
@@ -10,6 +12,8 @@
 #include <stdexcept>
 #include <string_view>
 #include <vector>
+#include <sys/mman.h>
+#include <unistd.h>
 
 namespace {
 using std::size_t;
@@ -30,13 +34,19 @@ constexpr std::array<uint32_t, 7> kernels{
 template<class T>
 std::string_view expected_path(uint32_t kernel, size_t m, size_t n, size_t k, size_t as, size_t bs) {
     if (kernel == AXON_MATH_KERNEL_BASELINE) return "baseline";
+#ifdef AXON_ARMV6_TILES
+    if (!kernel && m == n && k == n && as == n && bs == n) {
+        if (n == 16 || n == 32) return "scalar_2x4";
+        if (n == 64) return "scalar_2x4_kn32";
+    }
+#endif
     const auto supported = axon_math_kernels_v1(1);
     const bool avx = supported & AXON_MATH_KERNEL_AVX2;
     const bool neon = (supported & AXON_MATH_KERNEL_NEON) && (sizeof(T) == 4 || sizeof(void*) == 8);
-    const bool packed = sizeof(T) == 4 && n == 1 && as == k && bs == 1 && m >= 8;
+    const bool packed = n == 1 && as == k && bs == 1 && m >= 8;
     if ((!kernel || kernel == AXON_MATH_KERNEL_AVX2) && avx) {
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
-        if (packed && (k == 2 || k == 3 || k == 4 || k == 8))
+        if (packed && (k == 2 || k == 3 || k == 4 || (sizeof(T) == 4 && k == 8)))
             return __builtin_cpu_supports("fma") ? "gemv_short_avx2_fma" : "gemv_short_avx2";
 #endif
         const bool gemv = n == 1 && bs == 1 && k >= 64 / sizeof(T);
@@ -51,6 +61,7 @@ std::string_view expected_path(uint32_t kernel, size_t m, size_t n, size_t k, si
         if (n == 1 && bs == 1 && k >= 32 / sizeof(T)) return "gemv_neon";
         return n < 16 / sizeof(T) ? "baseline" : "neon";
     }
+    if (!kernel && packed && k >= 2 && k <= 4) return "gemv_short_scalar";
     return kernel ? "invalid" : "baseline";
 }
 
@@ -111,7 +122,7 @@ void compare(auto multiply, auto path, size_t m, size_t n, size_t k, size_t padd
         check(a == original_a && b == original_b, "changed input");
         if (selected.starts_with("gemv_short_")) {
 #ifdef __aarch64__
-            check(descriptor.fused, "AArch64 short GEMV missing FMA diagnostic");
+            check(descriptor.fused == (selected == "gemv_short_neon"), "AArch64 short GEMV FMA diagnostic");
 #else
             check(descriptor.fused == selected.ends_with("_fma"), "short GEMV FMA diagnostic");
 #endif
@@ -137,6 +148,208 @@ void compare(auto multiply, auto path, size_t m, size_t n, size_t k, size_t padd
                 std::fill_n(actual.data() + 1, m * n, std::numeric_limits<T>::quiet_NaN());
                 candidate.run(shape, nullptr, a.data() + 1, b.data() + 1, actual.data() + 1);
                 check(actual == result && a == original_a && b == original_b, candidate.name);
+            }
+        }
+    }
+}
+
+// Put the final scalar immediately before an inaccessible page. Ordinary
+// vector guards cannot detect an extra read whose result is then masked.
+template<class T>
+class Guarded {
+    size_t size;
+    char* base;
+public:
+    T* data;
+    explicit Guarded(size_t count) {
+        const size_t page = size_t(sysconf(_SC_PAGESIZE));
+        size = ((count * sizeof(T) + page - 1) / page + 1) * page;
+        base = static_cast<char*>(mmap(nullptr, size, PROT_READ | PROT_WRITE,
+                                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+        check(base != MAP_FAILED, "guard allocation");
+        auto* end = base + size - page;
+        if (mprotect(end, page, PROT_NONE) != 0) {
+            munmap(base, size);
+            throw std::runtime_error("guard protection");
+        }
+        data = reinterpret_cast<T*>(end - count * sizeof(T));
+    }
+    Guarded(const Guarded&) = delete;
+    Guarded& operator=(const Guarded&) = delete;
+    ~Guarded() { munmap(base, size); }
+};
+
+template<class T>
+void check_boundaries(auto multiply) {
+    constexpr size_t m = 9, k = 65;
+    for (size_t width : {2, 3, 4, 8}) {
+        Guarded<T> a(m * width), b(width), out(m);
+        std::fill_n(a.data, m * width, T(2));
+        std::fill_n(b.data, width, T(3));
+        check(multiply(m, 1, width, a.data, m * width, width, b.data, width, 1,
+                       out.data, m, 0) == AXON_OK, "guarded GEMV");
+        for (size_t i = 0; i < m; ++i)
+            check(out.data[i] == T(6 * width), "guarded GEMV result");
+    }
+    // Exercise every tail width, the final single row, and a K-block reload.
+    const bool avx = axon_math_kernels_v1(1) & AXON_MATH_KERNEL_AVX2;
+    const size_t lanes = (avx ? 32 : 16) / sizeof(T);
+    std::fenv_t environment;
+    check(std::fegetenv(&environment) == 0, "read floating-point environment");
+    for (size_t tail = 1; tail < lanes; ++tail) {
+        const auto n = 2 * lanes + tail;
+        Guarded<T> a(m * k), b(k * n), out(m * n);
+        auto run = [&] {
+            check(multiply(m, n, k, a.data, m * k, k, b.data, k * n, n,
+                           out.data, m * n, 0) == AXON_OK, "guarded GEMM");
+        };
+        std::fill_n(a.data, m * k, T(1));
+        std::fill_n(b.data, k * n, T(1));
+        for (size_t i = 0; i < m; ++i) a.data[i * k] = std::numeric_limits<T>::infinity();
+        std::feclearexcept(FE_ALL_EXCEPT);
+        run();
+        check(!std::fetestexcept(FE_INVALID), "inactive tail raised invalid operation");
+        for (size_t i = 0; i < m * n; ++i)
+            check(out.data[i] == std::numeric_limits<T>::infinity(), "lost infinity");
+        b.data[n - 1] = T(0);
+        run();
+        check(std::isnan(out.data[m * n - 1]), "active tail lost NaN");
+
+        // Separate multiplication rounds (1+eps)*(1-eps) to 1. A fused
+        // operation would instead leave a small, nonzero residue.
+        constexpr T eps = std::numeric_limits<T>::epsilon();
+        std::fill_n(a.data, m * k, T(-0.0));
+        std::fill_n(b.data, k * n, T(1));
+        for (size_t i = 0; i < m; ++i) {
+            a.data[i * k] = -1;
+            a.data[i * k + k - 1] = 1 + eps;
+        }
+        std::fill_n(b.data + (k - 1) * n, n, 1 - eps);
+        run();
+        for (size_t i = 0; i < m; ++i)
+            for (size_t j = n - tail; j < n; ++j)
+                check(out.data[i * n + j] == T(0) && !std::signbit(out.data[i * n + j]),
+                      "GEMM tail changed reduction order, contraction or signed zero");
+    }
+    check(std::fesetenv(&environment) == 0, "restore floating-point environment");
+}
+
+template<class T>
+bool check_wide() {
+    using namespace axon::detail;
+    constexpr size_t m = 15, k = 65, lanes = 64 / sizeof(T);
+    axon_numeric_options shape = AXON_NUMERIC_OPTIONS_INIT;
+    shape.op = AXON_NUMERIC_MATMUL;
+    shape.precision = 8 * sizeof(T);
+    shape.m = m;
+    shape.lda = shape.k = k;
+    shape.ldb = shape.n = 64;
+    const char* status = nullptr;
+    const auto first = avx512_kernel(shape, 4, &status);
+    if (!first.run) {
+        check(status == "unsupported"sv || status == "not_built"sv, "unexpected AVX-512 refusal");
+        for (unsigned rows : {6, 8})
+            check(!avx512_kernel(shape, rows).run, "unavailable AVX-512 candidate escaped");
+        return false;
+    }
+    check(status == "available"sv && first.fused, "wide capability mismatch");
+    check(!avx512_kernel(shape, 5).run, "invalid AVX-512 height");
+    shape.kernel = AXON_MATH_KERNEL_AVX2;
+    check(!avx512_kernel(shape, 4).run, "forced AVX2 gained a challenger");
+    shape.kernel = AXON_MATH_KERNEL_AUTO;
+    shape.ldb--;
+    check(!avx512_kernel(shape, 4).run, "short AVX-512 stride");
+    std::fenv_t env;
+    check(!std::fegetenv(&env), "save environment");
+    // Include both a final sub-packet stripe and masked lanes sharing a
+    // stripe with complete packets. The last row always touches the guard.
+    for (size_t tail = 0; tail < lanes; ++tail) {
+        for (const size_t n : {4 * lanes + tail, 7 * lanes + tail}) {
+            shape.n = n;
+            const size_t as = shape.lda = k + 3, bs = shape.ldb = n + 5;
+            const size_t ac = (m - 1) * as + k, bc = (k - 1) * bs + n;
+            Guarded<T> a(ac), b(bc), out(m * n);
+            for (unsigned rows : {4, 6, 8}) {
+                const auto candidate = avx512_kernel(shape, rows);
+                check(candidate.run && candidate.fused, "missing AVX-512 candidate");
+                auto run = [&] {
+                    std::fill_n(out.data, m * n, std::numeric_limits<T>::quiet_NaN());
+                    candidate.run(shape, nullptr, a.data, b.data, out.data);
+                };
+                for (size_t i = 0; i < ac; ++i) a.data[i] = T(int(i % 29) - 14) / 9;
+                for (size_t i = 0; i < bc; ++i) b.data[i] = T(int(i % 37) - 18) / 7;
+                run();
+                for (size_t i = 0; i < m; ++i) {
+                    for (size_t j = 0; j < n; ++j) {
+                        T dot{};
+                        for (size_t p = 0; p < k; ++p)
+                            dot = std::fma(a.data[i*as + p], b.data[p*bs + j], dot);
+                        check(out.data[i*n + j] == dot, "AVX-512 fused reduction");
+                    }
+                }
+                std::fill_n(a.data, ac, std::numeric_limits<T>::infinity());
+                std::fill_n(b.data, bc, T(1));
+                std::feclearexcept(FE_ALL_EXCEPT);
+                run();
+                check(!std::fetestexcept(FE_INVALID), "inactive AVX-512 lane raised FE_INVALID");
+                for (size_t i = 0; i < m * n; ++i)
+                    check(out.data[i] == std::numeric_limits<T>::infinity(), "AVX-512 lost infinity");
+                b.data[bc - 1] = T(0);
+                run();
+                check(std::isnan(out.data[m*n-1]), "active AVX-512 lane lost NaN");
+            }
+        }
+    }
+    check(!std::fesetenv(&env), "restore environment");
+    return true;
+}
+
+template<class T>
+void check_panels(auto multiply) {
+    using namespace axon::detail;
+    constexpr size_t m = 13, k = 65, stripe = 256 / sizeof(T);
+    // A complete stripe followed by 0..7 columns covers sub-packet compact
+    // panels as well as a partial row group for both register tile sizes.
+    for (size_t tail = 0; tail < 8; ++tail) {
+        const auto n = stripe + tail;
+        const size_t as = k + 3, bs = n + 5;
+        const size_t ac = (m - 1) * as + k, bc = (k - 1) * bs + n;
+        Guarded<T> a(ac), b(bc), out(m * n);
+        for (size_t i = 0; i < ac; ++i) a.data[i] = T(int(i % 29) - 14) / 9;
+        for (size_t i = 0; i < bc; ++i) b.data[i] = T(int(i % 37) - 18) / 7;
+        std::vector<T> reference(m * n);
+        auto compare = [&] {
+            check(multiply(m, n, k, a.data, ac, as, b.data, bc, bs,
+                           reference.data(), m * n, 0) == AXON_OK, "panel reference");
+        };
+        axon_numeric_options shape = AXON_NUMERIC_OPTIONS_INIT;
+        shape.op = AXON_NUMERIC_MATMUL;
+        shape.precision = sizeof(T) * 8;
+        shape.m = m; shape.n = n; shape.k = k; shape.lda = as; shape.ldb = bs;
+        check(!panel_kernel(shape, 5, PanelMode::direct).run, "invalid tile height");
+        for (unsigned rows : {4u, 6u}) {
+            for (auto mode : {PanelMode::direct, PanelMode::live, PanelMode::snapshot}) {
+                const auto kernel = panel_kernel(shape, rows, mode);
+                const auto simd = expected_path<T>(0, m, n, k, as, bs) != "baseline";
+                check(bool(kernel.run) == simd, "wrong panel availability");
+                if (!simd) continue;
+                auto layout = panel_layout(shape, 32768, 262144, mode);
+                check(layout.width == stripe && layout.depth < k, "panel test needs a K boundary");
+                const auto bytes = layout.bytes(shape);
+                Guarded<T> work(std::max<size_t>(bytes / sizeof(T), 1));
+                if (bytes) layout.buffer = work.data;
+                if (mode == PanelMode::snapshot) layout.snapshot(shape, b.data);
+                compare();
+                for (unsigned run = 0; run < 2; ++run) {
+                    if (run) {
+                        b.data[bc - 1] += 1;
+                        if (mode != PanelMode::snapshot) compare();
+                    }
+                    std::fill_n(out.data, m * n, std::numeric_limits<T>::quiet_NaN());
+                    kernel.run(shape, &layout, a.data, b.data, out.data);
+                    check(std::equal(reference.begin(), reference.end(), out.data),
+                          "panel changed reduction, stride or mutable input semantics");
+                }
             }
         }
     }
@@ -196,16 +409,22 @@ void reject(auto multiply, auto path) {
 template<class T>
 void exercise(auto multiply, auto path) {
     reject<T>(multiply, path);
-    for (size_t n : {1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65}) {
+    check_boundaries<T>(multiply);
+    check_panels<T>(multiply);
+    for (size_t n : {1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129}) {
         compare<T>(multiply, path, 1, n, 1, 0);
         compare<T>(multiply, path, 3, n, 7, 2);
         compare<T>(multiply, path, 4, n, 9, 0);
         compare<T>(multiply, path, 5, n, 11, 3);
     }
+    for (size_t n : {16, 32, 64}) {
+        compare<T>(multiply, path, n, n, n, 0);
+        compare<T>(multiply, path, n, n, n, 1);
+    }
     for (size_t k : {63, 64, 65, 129}) compare<T>(multiply, path, 9, 79, k, 1);
     compare<T>(multiply, path, 5, 17, 65, 512);
     for (size_t k : {1, 2, 3, 4, 5, 7, 8, 9}) {
-        for (size_t m : {7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 256, 257})
+        for (size_t m : {1, 3, 4, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 256, 257})
             compare<T>(multiply, path, m, 1, k, 0);
         compare<T>(multiply, path, 17, 1, k, 3, false);
         compare<T>(multiply, path, 17, 1, k, 3);
@@ -228,6 +447,9 @@ void exercise(auto multiply, auto path) {
         compare<T>(multiply, path, 1, 1, k, 0);
         compare<T>(multiply, path, 5, 1, k, 0);
         compare<T>(multiply, path, 4, 1, k, 2);
+        if (k >= 31 && k <= 33)
+            for (size_t m : {3, 4, 7, 8, 9, 256, 257})
+                compare<T>(multiply, path, m, 1, k, 1, false);
     }
     const auto query = sizeof(T) == 4 ? axon_math_matmul_path_f32_v2 : axon_math_matmul_path_f64_v2;
     check(query(1,1,33,32,1,0) == "invalid"sv && query(1,1,33,33,0,0) == "invalid"sv,
@@ -239,6 +461,9 @@ void exercise(auto multiply, auto path) {
 int main() {
     exercise<float>(axon_math_matmul_f32_v1, axon_math_matmul_path_f32_v1);
     exercise<double>(axon_math_matmul_f64_v1, axon_math_matmul_path_f64_v1);
+    const bool wide = check_wide<float>();
+    check(wide == check_wide<double>(), "inconsistent AVX-512 availability");
     std::cout << "PASS matmul f32=" << axon_math_matmul_path_f32_v1(8, 16, 8, 0)
-              << " f64=" << axon_math_matmul_path_f64_v1(8, 16, 8, 0) << '\n';
+              << " f64=" << axon_math_matmul_path_f64_v1(8, 16, 8, 0)
+              << " avx512=" << (wide ? "verified" : "unavailable") << '\n';
 }

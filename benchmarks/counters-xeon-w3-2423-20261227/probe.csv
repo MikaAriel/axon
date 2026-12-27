@@ -1,0 +1,7 @@
+workload,kernel,iterations,operations,columns,frame_bytes,simultaneous,elapsed_ns,checksum,event,status,errno,raw,enabled_ns,running_ns,scaled
+gemm_f32,avx2_fma,512,512,128,0,0,30448606,65536,cycles,counted,0,80415393,30485620,30485620,80415393
+gemm_f32,avx2_fma,512,512,128,0,0,30448606,65536,instructions,counted,0,317949903,30478541,30478541,317949903
+gemm_f32,avx2_fma,512,512,128,0,0,30448606,65536,cache-references,counted,0,57,30473964,30473964,57
+gemm_f32,avx2_fma,512,512,128,0,0,30448606,65536,cache-misses,counted,0,14,30470020,30470020,14
+gemm_f32,avx2_fma,512,512,128,0,0,30448606,65536,L1-dcache-loads,counted,0,104728715,30465611,30465611,104728715
+gemm_f32,avx2_fma,512,512,128,0,0,30448606,65536,L1-dcache-load-misses,counted,0,1566439,30459832,30459832,1566439

@@ -19,7 +19,7 @@
 cmake -S . -B build-board -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON \
   -DAXON_WITH_LOCAL=ON -DAXON_WITH_BULK=OFF -DAXON_WITH_TBB=OFF \
   -DAXON_WITH_OPENBLAS=OFF -DAXON_WITH_ONEMKL=OFF
-cmake --build build-board --parallel 1 --target axon_profile axon_device_bench axon_counters
+cmake --build build-board --parallel 1 --target axon_profile axon_device_bench axon_counters axon_periodic_bench
 build-board/axon_profile --inspect --json
 build-board/axon_profile --json --recommend --endpoint local --profile latency \
   --pool-policy required --numeric matmul,f32,axon,16,16,16 --simultaneous 4 --queue-slots 8
@@ -86,9 +86,38 @@ python3 tools/device_profile.py index "$root" --check
 
 처리량은 배치 경과 시간을 한 번씩 합산해 계산한다. `observed_ns`는 각 요청을 시작한 시점부터 일괄 제출 후 순서대로 응답을 회수한 시점까지다. `--trace`를 별도 파일로 실행하면 시작부터 검증 콜백 종료까지의 `callback_ns`, 검증 자체의 `verify_ns`, 종료부터 회수까지의 `collection_ns`를 구분한다. 작업자 모드의 `post_to_result_ns`에는 입력 복사와 계산이 포함된다. `first_observed_ns`에는 준비와 첫 결과 회수가 포함된다. 합산 p99와 회차별 p99를 구분한다. 이 시험은 연속 부하이며 주기 기한은 별도로 검사한다.
 
+## 요청별 기록과 주기 기한 검증
+
+수집 시 `--raw`를 지정하면 벤치마크가 측정 후 반환한 JSON을 각 `runs[].raw`에 보관한다. `check`는 원자료 해시와 장치·빌드·작업 조건, 회차별 통계, 합산 백분위수, 1ms 초과 수를 다시 계산해 대조한다. 기존 요약 파일도 읽을 수 있다. 파일 하나에 보관할 시간 값은 전체 회차와 추적 항목을 합해 최대 100만 개다. 저사양 보드에서는 모드와 크기를 나눠 별도 파일로 수집한다. 집계·직렬화에 쓰는 Python 메모리는 AXON 실행 메모리와 별도다.
+
 ```bash
-build-board/axon_counters --workload gemm --columns 32 --iterations 1000
-build-board/axon_counters --workload gemv --precision 64 --columns 256 --iterations 1000
+out=$(mktemp -d)
+python3 tools/device_profile.py run build-board "$out/raw.json" --target raspberry-pi-zero-w \
+  --modes direct fixed worker --depths 1 4 --queues 1 8 --rounds 5 --batches 120 --raw
+python3 tools/device_profile.py check "$out/raw.json"
+build-board/axon_periodic_bench --gemm 16 --precision 32 --period-us 1000 \
+  --iterations 60000 --samples > "$out/periodic.json"
+python3 tools/device_profile.py check-periodic "$out/periodic.json"
 ```
 
-카운터의 `denied`, `unsupported`, `unscheduled` 상태는 미측정으로 처리한다. [수치 커널 측정](numeric-kernels.ko.md)과 [주기 실행 시험](../benchmarks/rt-scaling/README.ko.md)을 별도로 수행한다.
+주기 시험은 예정된 주기 전체를 집계한다. 완료 시각이 기한과 같은 경우에도 늦은 것으로 센다. `max_consecutive_misses`는 연속 실패의 최장 길이다. `--samples`는 주기마다 상태 문자 한 개를 미리 확보하고 기존 지연 배열을 정렬하기 전에 시간순으로 출력한다. 추가 파일 쓰기와 JSON 변환은 측정 구간이 끝난 후 수행한다. 60,000주기 기준 원자료 버퍼는 inline에서 약 1.89MiB, 슬롯에서 약 2.35MiB이며 JSON 인코딩과 재검증은 별도 메모리를 사용한다.
+
+| `samples.outcomes` | 상태 |
+|---|---|
+| S | 깨우기 전에 건너뛴 주기 |
+| R | 제출·직접 실행 전 만료 |
+| E | 슬롯을 수락한 뒤 계산 전 만료 |
+| L | 완료 후 검증에 성공했으나 완료 시각이 기한 이상 |
+| O | 기한 내 완료하고 검증도 성공 |
+
+`check-periodic`은 원래 예정 시각부터의 깨우기 지연과 주기로 건너뛴 횟수를 복원하고, 대기·실행·응답 지연, 마감 판정, 연속 실패 수, 집계 백분위수를 대조한다. 대기에서 한 번 깨어날 때 한 항목씩 기록하며 한 번에 여러 주기를 건너뛸 수 있다. 슬롯 큐 시간에는 E·L·O가, 계산과 완료 시간에는 L·O가 포함된다. 검사에 성공해도 기한 초과가 있을 수 있다. `--strict`는 기한 초과, 페이지 폴트, 측정된 C++ 할당 중 하나라도 발생하면 실행에 실패한다. PREEMPT_RT가 필요한 시험에는 `--require-rt`도 사용한다. 단일 코어에서는 inline 경로로 측정한다.
+
+## 카운터와 메모리 접근 지연
+
+```bash
+build-board/axon_counters --workload chase --iterations 65536 --no-pmu
+build-board/axon_counters --workload gemm --columns 32 --iterations 1000 --no-pmu
+build-board/axon_counters --workload gemv --precision 64 --columns 256 --iterations 1000 --no-pmu
+```
+
+[CPU 이벤트 그룹과 포인터 접근 지연](../benchmarks/counters.ko.md)에서 장치별 수집 조건을 확인한다. 카운터의 `denied`, `unsupported`, `unscheduled` 상태는 미측정으로 처리한다. [수치 커널 측정](numeric-kernels.ko.md)과 [주기 실행 시험](../benchmarks/rt-scaling/README.ko.md)을 별도로 수행한다.

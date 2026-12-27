@@ -90,7 +90,8 @@ def _identity(report):
     return (report["layout"], report["requested_provider"], report["provider"], report["kernel"],
             report["benchmark_sha256"], report["break_even"]["counts"], report["active_blas"],
             report["break_even"]["rounds"], report.get("provider_identity"),
-            report["batch"], report["seed"], report["rounds"], report["iterations"], report["samples"])
+            report["batch"], report["seed"], report["rounds"], report["iterations"], report["samples"],
+            report.get("counters_requested", True))
 
 
 def _rule(reports):

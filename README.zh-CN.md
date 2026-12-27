@@ -95,15 +95,15 @@ cmake --build build/demo --parallel 2
 
 Python 控制工作流程，AXON 的 CPython 扩展模块处理 NumPy 数组。例如，256 个传感器各提供 3 个读数，需要对每行应用相同的权重。一次传入整个矩阵，AXON 就能直接读取输入，并将结果写入指定的输出数组。
 
-请在安装了 CPython 3.10 或更高版本、对应的开发头文件和 NumPy 的环境中构建。
+在 Linux 上使用内置 CPU 内核时，请在 AXON 源码根目录安装 [Python 包](docs/install-python.ko.md)。需要 CPython 3.10 或更高版本、对应的开发头文件和 C++23 编译器。安装时会一并安装 NumPy 2.x。
 
 ```bash
-cmake -S . -B build-python -DCMAKE_BUILD_TYPE=Release \
-  -DAXON_WITH_BULK=OFF -DAXON_WITH_PYTHON=ON -DBUILD_TESTING=OFF \
-  -DPython3_EXECUTABLE="$(command -v python3)"
-cmake --build build-python --target axon_python --parallel 2
-export PYTHONPATH="$PWD/build-python${PYTHONPATH:+:$PYTHONPATH}"
+python3 -m venv .venv
+. .venv/bin/activate
+CMAKE_BUILD_PARALLEL_LEVEL=2 python -m pip install .
 ```
+
+如需 CUDA 或外部 BLAS，请在 [CMake 构建](docs/python.ko.md#빌드와-설치)中启用对应模块。
 
 ```python
 import axon
@@ -123,13 +123,24 @@ for weights in ((1, 2, 3), (3, 2, 1)):
 
 单次计算使用 `axon.matmul(a, x, out=out)`。重复计算时，`prepare_matmul` 会选择内核并保留数组引用。原地更新数组内容后调用 `execute()` 即可。通过 `plan.provider` 和 `plan.kernel` 查看实际选择。
 
-可以用三维数组批量处理多个矩阵。`axon.graph([p1, p2])` 按顺序执行已准备好的运算，前一步的输出可作为下一步的输入。扩展模块在整个执行期间只释放一次 GIL。
+可以用三维数组批量处理矩阵。下例直接复用上文的 `out` 作为 FFT 输入。执行图先检查两个计划的缓冲区，随后释放一次 GIL 并按顺序执行。
+
+```python
+fft = axon.prepare_fft(out, op="rfft")
+graph = axon.graph([plan, fft])
+spectrum = graph.execute()
+print(spectrum.shape)  # (129,)
+```
 
 请使用按 C 顺序连续存储的 `float32` 或 `float64` CPU 数组，输出不得与输入重叠。执行期间请勿修改输入或访问输出。执行计划和所有视图释放引用后，内存块会回到池中。
 
 `axon.Runtime(profile="auto", pool=pool)` 的 `prepare_matmul(..., expected_calls=10000)` 会根据预计调用次数和与当前环境匹配的配置选择执行方式。可通过 `plan.method` 和 `plan.device` 查看结果。一维实数 FFT 使用 `axon.prepare_fft(x, op="rfft")`。
 
-[Python 配置工具](tools/python_profile.py) 将测量记录保存在 `benchmarks/python/<target>/<UTC>.json`。通过 `AXON_PYTHON_PROFILE` 指定已审核的配置文件。运行 `python3 tools/profile_catalog.py` 可统一查看设备、RT 和 Python 记录。
+[信号处理示例](docs/python.ko.md#행렬곱에서-실수-fft로-연결하기)从内存池分配中间数组和频谱缓冲区。[传感器示例](docs/sensor.ko.md)根据滑动窗口内的温度读数计算频谱。
+
+对于配置中未覆盖的 CPU 运算，默认使用内置内核。使用 `Runtime(calibrate=True)` 可以比较不同后端。`runtime.last_selection` 显示选择原因和缓存命中情况。`runtime.prepare_chain` 在连续矩阵乘法中复用中间缓冲区。使用 `runtime.cuda` 分配[锁页主机内存和 GPU 常驻数组](docs/python-device.ko.md)。
+
+将 `AXON_PYTHON_PROFILE` 设为已审核的 [Python 执行策略](profiles/python/)文件路径。
 
 [用法与缓冲区生命周期（韩文）](docs/python.ko.md) · [与 NumPy 和 ctypes 的性能比较](tools/benchmark_python.py)
 
@@ -163,7 +174,11 @@ for weights in ((1, 2, 3), (3, 2, 1)):
 
 在自动模式下，若 oneTBB 可用，`Runtime::prepare_numeric_batch()` 会根据任务数和预计空闲时间比较串行与并行执行。`run_numeric_batch()` 复用选定的计划，执行时不会加入校准用的等待时间。
 
+使用 `batch_capacity` 和 `batch_slots` 预留[输出重叠检查](docs/execution.ko.md)所需的空间。连续输出块的顺序被打乱时使用位图，间距不规则时对地址索引排序后再检查。
+
 `runtime.arrays()` 默认在输入所在的设备上执行。对于主机输入，`ArrayContext::tune()` 可比较 CPU 与 CUDA 的执行成本，包括数据传输和同步。启用 `copy_never` 后，AXON 会拒绝需要由其复制数据的计划。
+
+通过 [C++ 的 `TuningCosts`](docs/tuning-costs.ko.md) 或 [Python 的 `tuning_costs`](docs/benchmark-python-total.ko.md) 提供成本估计。自动调优仅在预计调用次数足以抵消准备、传输与重新打包的开销时搜索新候选方案。
 
 ### 数据库
 
@@ -194,7 +209,10 @@ add_subdirectory(axon)
 | `AXON_WITH_RUNTIME_C` | `ON` | C 运行时和数组桥接库。需单独链接 `axon::runtime_c` |
 | `AXON_WITH_PYTHON` | `OFF` | 用于 NumPy 缓冲区的 CPython 扩展模块 |
 | `AXON_WITH_TBB`, `AXON_WITH_OPENBLAS`, `AXON_WITH_ONEMKL` | `AUTO` | 自动查找可用的批处理并行计算和数值计算模块 |
+| `AXON_WITH_ARMV6_TILES` | `OFF` | ARMv6 上连续方阵乘法的分块内核 (16³, 32³, 64³) |
+| `AXON_WITH_AVX512` | `ON` | 在 x86-64 上加入 AVX-512F 矩阵乘法调优候选项 |
 | `AXON_WITH_CUDA` | `OFF` | [CUDA 驱动、cuBLAS、cuFFT](docs/cuda-engine.ko.md) |
+| `AXON_WITH_CUDA_OPS` | `OFF` | 在 CUDA 构建中通过 NVRTC 编译 [17 种行运算和批量矩阵乘法](include/axon/abi/operators.h) |
 | `AXON_WITH_LOCAL`, `AXON_WITH_SHM_SLOTS` | `OFF` | 分别启用本地工作线程与共享槽位。使用共享槽位时需单独链接 `axon::shm_slots` |
 | `AXON_WITH_BULK` | `ON` | 基于 gRPC、Protobuf 和 yaml-cpp 的通信模块及 [YAML 运行时配置](runtime.example.yaml) |
 | `AXON_WITH_MDNS` | 自动检测 | 启用 Bulk 且检测到 `avahi-core` 时默认开启 |
@@ -211,10 +229,14 @@ C 接口使用 `AXON_RUNTIME_OPTIONS_INIT` 初始化选项，通过 `axon_runtim
 
 | 硬件 | 运行环境 | 测试范围 |
 |---|---|---|
-| [Raspberry Pi Zero W Rev 1.1](benchmarks/devices/raspberry-pi-zero-w/20261227.json) | 实体开发板 · ARMv6 · Raspbian 13 | 使用较早版本测试了内存池、本地工作线程和矩阵乘法 |
+| [Raspberry Pi Zero W Rev 1.1](benchmarks/devices/INDEX.md) | ARMv6 · Raspberry Pi OS 13 | 固定内存池、本地工作线程、矩阵乘法、Python 实数 FFT 和温度传感器 |
 | [Intel Xeon E5-2696 v4](benchmarks/runtime.ko.md) | KVM 虚拟机 · x86-64 Linux | 帧池、线程间通信和校准缓存复用 |
 | [Intel Xeon E5-2696 v4](benchmarks/rt-scaling/INDEX.md) | KVM 虚拟机 · Debian 13 PREEMPT_RT | 使用 1 至 4 个工作线程，以 1 ms 为周期执行矩阵向量乘法和矩阵乘法 |
-| [NVIDIA Tesla V100-SXM2-16GB](docs/cuda-engine.ko.md#v100-소형-시험-결과) | GPU · Linux · CUDA 12.6 | CPU 与 GPU 之间的数据传输、GEMV、GEMM 和 CUDA Green Contexts |
+| [Intel Xeon w3-2423](benchmarks/performance-20261227/xeon/counter-summary.csv) | Linux · x86-64 | AVX2、AVX-512、CPU 和 L1D 计数器 |
+| [NVIDIA DGX Spark · GB10](benchmarks/execution/dgx-spark-gb10/) | Linux · AArch64 · CUDA | NEON、NumPy 集成和 CUDA 图 |
+| [NVIDIA Tesla V100-SXM2-16GB](benchmarks/execution/xeon-e5-2696-v4-kvm-v100/) | Linux · CUDA 12.6 | 锁页主机内存、GPU 常驻数组、cuBLAS 和图重放 |
+| [NVIDIA GeForce RTX 2080 Ti](benchmarks/execution/xeon-e5-2696-v4-kvm-2080ti/) | KVM · Linux · CUDA | Python 设备数组、传输和图执行 |
+| [NVIDIA RTX A4000 × 2 · RTX PRO 4000 Blackwell](benchmarks/python-fleet-20261227/) | Linux · CUDA | 各 GPU 的 Python 绑定、缓冲区复用和图执行 |
 
 [QEMU 功能测试](benchmarks/runtime.ko.md)使用 Arm Cortex-A7、Cortex-A53 以及 x86 的 `Nehalem` 和 `max` 模型，验证了指令集检测和计算内核选择。实体设备的性能需要单独测量。
 
@@ -225,7 +247,36 @@ C 接口使用 `AXON_RUNTIME_OPTIONS_INIT` 初始化选项，通过 `axon_runtim
 | 运行策略 | 指定运行时选择实现的标准 | `RuntimeOptions.profile` 或 [`runtime.profile`](runtime.example.yaml) |
 | 校准缓存 | 在相同的设备和工作负载下复用 CPU 校准数据 | `<cache-dir>/axon-<缓存键校验和>.profile` |
 | [数据库校准缓存](docs/database.ko.md) | 选择 SQLite 和 PostgreSQL 的批量大小以及 PostgreSQL 的流水线设置 | `<cache-dir>/axon-db-<key>.profile` |
+| [设备](docs/device-profiles.ko.md) | 按矩阵大小比较直接执行、固定内存池与工作线程 | `benchmarks/devices/<target>/<UTC>.json` |
+| [Python](docs/python.ko.md#python-프로파일) | 按数组形状和调用次数记录执行路径 | `benchmarks/python/<target>/<UTC>.json` |
+| [CUDA 图](benchmarks/execution/) | 比较分步执行、串联执行与图重放 | `benchmarks/execution/<target>/<UTC>.json` |
 | 设备 RT 性能档案 | 记录 Linux PREEMPT_RT 下不同工作进程数对应的周期任务执行情况 | `benchmarks/rt-scaling/<target>/<UTC 时间戳>.json` |
+
+可在[性能档案目录](benchmarks/PROFILES.md)中查看原始 JSON。添加测量文件不会更改运行设置。经过多次独立启动验证的策略分别存放在[设备](profiles/devices/)、[Python](profiles/python/) 和 [CUDA 图](profiles/execution/)目录。
+
+```bash
+python3 tools/profile_catalog.py
+python3 tools/profile_catalog.py --kind device --target raspberry-pi-zero-w --json
+```
+
+### 创建设备性能档案
+
+将 `target` 改为能标识开发板和操作系统的名称。`--raw` 保留每次请求耗时。针对 ARMv6 构建时还可添加 `-DAXON_WITH_ARMV6_TILES=ON`。
+
+```bash
+cmake -S . -B build-board -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+  -DAXON_WITH_BULK=OFF -DAXON_WITH_LOCAL=ON
+cmake --build build-board --target axon_profile axon_device_bench --parallel 2
+target=board-a
+root=benchmarks/devices
+file="$root/$target/$(date -u +%Y%m%dT%H%M%SZ).json"
+python3 tools/device_profile.py run build-board "$file" --target "$target" \
+  --side 32 --precision 32 --modes direct fixed worker --depths 1 4 --queues 1 8 --raw
+python3 tools/device_profile.py check "$file"
+python3 tools/device_profile.py index "$root"
+python3 tools/profile_catalog.py --write-index
+python3 tools/profile_catalog.py --check-index
+```
 
 ### 根据运行环境自动配置
 
@@ -289,6 +340,7 @@ file="$root/$target/$(date -u +%Y%m%dT%H%M%SZ).json"
 python3 tools/rt_scaling.py run build "$file" --target "$target" --cpus 0,1,2,3
 python3 tools/rt_scaling.py check "$file"
 python3 tools/rt_scaling.py index "$root"
+python3 tools/profile_catalog.py --write-index
 ```
 
 工具会自动为新设备创建目录。再次采集同一设备的数据时，使用新的 UTC 时间戳创建文件。将生成的 JSON 文件和更新后的 [`INDEX.md`](benchmarks/rt-scaling/INDEX.md) 一并提交到 Git。

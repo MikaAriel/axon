@@ -17,6 +17,49 @@ import axon
 
 
 class FFTTest(unittest.TestCase):
+    def test_mixed_graph_reuses_pool_and_preflights_all_buffers(self):
+        for dtype, spectrum in (("float32", "complex64"), ("float64", "complex128")):
+            pool = axon.BufferPool(block_bytes=4096, slots=3)
+            x = np.arange(192, dtype=dtype).reshape(64, 3)
+            weights = np.array([1, 2, -1], dtype=dtype)
+            work = pool.empty(64, dtype=dtype)
+            spec = pool.empty(33, dtype=spectrum)
+            out = pool.empty(64, dtype=dtype)
+            mat = axon.prepare_matmul(x, weights, out=work)
+            fwd = axon.prepare_fft(work, spec, op="rfft")
+            inv = axon.prepare_fft(spec, out, op="irfft")
+            graph = axon.graph([mat, fwd, inv])
+            self.assertIs(graph.out, out)
+            del mat, fwd, inv
+            for offset in (0, 3, -7):
+                x += offset
+                self.assertIs(graph.execute(), out)
+                np.testing.assert_allclose(out, x @ weights, atol=1e-4)
+                np.testing.assert_allclose(spec, np.fft.rfft(x @ weights), atol=1e-3, rtol=1e-5)
+            work.fill(37)
+            out.flags.writeable = False
+            with self.assertRaises(ValueError):
+                graph.execute()
+            np.testing.assert_array_equal(work, 37)
+            self.assertEqual(pool.stats()["growths"], 0)
+            del work, spec, out, graph
+            gc.collect()
+            self.assertEqual(pool.stats()["in_use_blocks"], 0)
+
+    def test_fft_graph_type_identity_and_repeated_plan(self):
+        a = np.arange(32, dtype="f4")
+        plan = axon.prepare_fft(a, op="rfft")
+        original = axon.FFTPlan
+        try:
+            axon.FFTPlan = object
+            with self.assertRaises(TypeError):
+                axon.graph([object()])
+            graph = axon.graph([plan, plan])
+            self.assertIs(graph.execute(), plan.out)
+            np.testing.assert_allclose(graph.out, np.fft.rfft(a), atol=1e-4)
+        finally:
+            axon.FFTPlan = original
+
     def test_numpy_parity(self):
         rng = np.random.default_rng(21)
         for real, comp in ((np.float32, np.complex64), (np.float64, np.complex128)):
@@ -139,6 +182,30 @@ class FFTTest(unittest.TestCase):
         with ThreadPoolExecutor(2) as executor:
             left, right = executor.map(run, plans)
         np.testing.assert_array_equal(left, right)
+
+    @unittest.skipIf(int(np.__version__.split(".")[0]) < 2, "NumPy 2 FFT out= required")
+    def test_signal_frame(self):
+        tools = Path(__file__).resolve().parents[1] / "tools"
+        sys.path.insert(0, str(tools))
+        try:
+            from benchmark_signal import digest, validate
+        finally:
+            sys.path.pop(0)
+        for precision in ("32", "64"):
+            result = subprocess.check_output([sys.executable, "-B", str(tools / "benchmark_signal.py"),
+                                              "--size", "32", "--precision", precision,
+                                              "--rounds", "2", "--samples", "4"])
+            doc = json.loads(result)
+            validate(doc)
+            with self.assertRaises(ValueError):
+                validate(dict(doc, seed=doc["seed"] + 1))
+            for key, invalid in (("peaks", [3, 5, 7, 8]), ("max_abs_error", 5.),
+                                 ("max_relative_l2", 5.), ("ns", [1, 2, 3, 4])):
+                changed = copy.deepcopy(doc)
+                changed["runs"][0][key] = invalid
+                changed["digest"] = digest(changed)
+                with self.assertRaises(ValueError):
+                    validate(changed)
 
     def test_benchmark(self):
         tools = Path(__file__).resolve().parents[1] / "tools"

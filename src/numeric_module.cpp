@@ -134,16 +134,25 @@ std::string NumericModule::load(unsigned provider) try {
     return {};
 } catch (const fs::filesystem_error&) { return "unresolved_path"; }
 
+void NumericModule::dependencies(std::vector<std::string>& paths) const {
+    if (!api) return;
+    paths.push_back(path);
+    if (api->provider != AXON_NUMERIC_ONEMKL) return;
+    if (!threading_library.empty()) paths.push_back(threading_library);
+    // Include the dynamic CPU kernels in addition to the three linked layers.
+    const auto dir = fs::path(library).parent_path();
+    for (std::string name : mkl_files)
+        paths.push_back((dir / ("libmkl_" + name + ".so.2")).string());
+}
+
 std::string NumericModule::fingerprint(NumericFiles& cache) const try {
-    std::string key = version + "|lp64|" + cache.identify(path);
+    std::vector<std::string> paths;
+    dependencies(paths);
+    std::string key = version + "|lp64|" + cache.identify(paths.front());
     if (api->provider == AXON_NUMERIC_ONEMKL) {
         key += "|" + std::string(threading_layer);
-        if (!threading_library.empty()) key += "|" + cache.identify(threading_library);
-        // Include the dynamic CPU kernels in addition to the three linked
-        // layers. A kernel update can change timings without an ABI bump.
-        const auto dir = fs::path(library).parent_path();
-        for (std::string name : mkl_files)
-            key += "|" + cache.identify(dir / ("libmkl_" + name + ".so.2"));
+        for (std::size_t i = 1; i < paths.size(); ++i)
+            key += "|" + cache.identify(paths[i]);
     }
     return key;
 } catch (const std::exception&) { return {}; }

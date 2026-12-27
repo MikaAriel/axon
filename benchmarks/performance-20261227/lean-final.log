@@ -1,0 +1,12 @@
+100% tests passed, 0 tests failed out of 70
+
+Label Time Summary:
+array      =   0.05 sec*proc (6 tests)
+math       =   1.62 sec*proc (6 tests)
+memory     =   0.19 sec*proc (10 tests)
+profile    =   2.28 sec*proc (17 tests)
+runtime    =   0.69 sec*proc (6 tests)
+sdk        =   9.28 sec*proc (4 tests)
+task       =   1.27 sec*proc (18 tests)
+
+Total Test time (real) =   9.26 sec

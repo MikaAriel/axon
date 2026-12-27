@@ -4,7 +4,7 @@
 
 ## 빌드
 
-64비트 Linux, CUDA Driver API 12.5 이상 헤더와 호환 드라이버, cuBLAS, cuFFT가 필요하다. GPU 연산은 공급자 라이브러리에서 제공하므로 AXON 자체 빌드에는 C++ 컴파일러만 쓴다. `AXON_WITH_CUDA`의 기본값은 OFF다. CUDA 전용 헤더와 링크 설정은 해당 옵션을 켠 빌드에만 들어간다. NVIDIA 드라이버와 라이브러리는 대상 시스템에도 별도로 준비한다. V100은 [CUDA 13.0의 Volta 지원 범위 변경](https://docs.nvidia.com/cuda/archive/13.0.0/cuda-toolkit-release-notes/index.html) 때문에 CUDA 12.x로 빌드한다.
+64비트 Linux, CUDA Driver API 12.5 이상 헤더와 호환 드라이버, cuBLAS, cuFFT가 필요하다. 기본 CUDA 엔진은 C++로 공급자 라이브러리를 호출한다. 선택 기능인 행 연산은 빌드할 때 NVRTC로 컴파일한다. `AXON_WITH_CUDA`의 기본값은 OFF다. CUDA 전용 헤더와 링크 설정은 해당 옵션을 켠 빌드에만 들어간다. NVIDIA 드라이버와 라이브러리는 대상 시스템에도 별도로 준비한다. V100은 [CUDA 13.0의 Volta 지원 범위 변경](https://docs.nvidia.com/cuda/archive/13.0.0/cuda-toolkit-release-notes/index.html) 때문에 CUDA 12.x로 빌드한다.
 
 AXON 저장소 루트에서 다음과 같이 빌드한다. `AXON_CUDA_ROOT`는 완전한 Toolkit 또는 Python 환경의 `site-packages/nvidia` 디렉터리다.
 
@@ -41,6 +41,35 @@ build-cuda/axon_array_bench cuda 2400
 ## 대형 역변환 회귀 시험
 
 복소수 IFFT의 길이가 2³⁰이면 정규화할 실수 성분은 2³¹개다. FP32와 FP64 모두 cuBLAS의 64비트 길이 API로 처리한다. `build-cuda/axon_cuda_engine_test --large-ifft`는 FP32 제자리 변환으로 모든 복소수의 실수부와 허수부를 검사한다. 입력 8 GiB 외에 cuFFT 작업 공간과 CUDA 컨텍스트 메모리가 필요하다. GB10에서 작업 공간은 8 GiB로 측정됐다. 이 명령은 기본 CTest에 포함되지 않는다.
+
+## CUDA 연산을 한 번에 실행하기
+
+`-DAXON_WITH_CUDA=ON -DAXON_WITH_CUDA_OPS=ON`으로 빌드하면 [행 연산 및 배치 행렬곱 17종](../include/axon/abi/operators.h)을 연결할 수 있다. 빌드 시 Python 3와 NVRTC가 추가로 필요하다. C ABI는 `-DAXON_WITH_RUNTIME_C=ON`으로 함께 빌드한다.
+
+입력과 출력은 같은 컨텍스트의 CUDA 장치 한 곳에 있는 행 우선 FP32 또는 FP64 행렬이다. 모든 피연산자의 자료형이 같아야 한다. 아래 코드는 `(X + residual)`에 ReLU를 적용하고 행별 합을 구한다. 두 입력의 형상은 `(R,C)`, 별도 출력은 `(R,1)`이다.
+
+```cpp
+#include <axon/array.hpp>
+
+axon::OperatorChain prepare_rows(axon::ArrayContext& ctx, const axon::Array& x,
+                                 const axon::Array& residual, axon::Array& out) {
+    const axon::Array inputs[]{x, residual};
+    constexpr auto none = UINT64_MAX;
+    const axon::OperatorNode nodes[]{
+        {AXON_OP_ADD,  1, 0, 1,    none, 1e-5, 1.},
+        {AXON_OP_RELU, 1, 2, none, none, 1e-5, 1.},
+        {AXON_OP_SUM,  1, 3, none, none, 1e-5, 1.},
+    };
+    return ctx.prepare_operators(nodes, inputs, out, true);
+}
+```
+
+- 번호는 입력 0, 1 다음에 노드 결과 2, 3, 4 순으로 이어진다. 마지막 노드는 `out`에 쓴다. 모든 입력과 중간값을 사용해야 한다. 누락한 `b`, `c`에는 `UINT64_MAX`를 넣는다. C에서는 `AXON_OPERATOR_NODE_INIT`으로 초기화하고 연산과 입력 번호를 지정할 수 있다.
+- `plan.execute()`는 같은 스트림에 모든 노드를 제출하고 한 번 기다린 뒤 최종 출력의 세대를 한 번 증가시킨다. `ctx.cuda_operator(...)`는 기존처럼 호출마다 완료를 기다린다. C의 `axon_array_operators_prepare`, `axon_array_operators_execute`, `axon_array_operators_diagnostics`, `axon_array_operators_destroy`를 사용할 때는 실행 중인 호출이 끝난 후 계획을 해제한다.
+- 입력 내용은 호출 사이에 변경할 수 있다. 계획은 배열과 중간 저장소를 보유한다. 외부 포인터를 빌린 경우 소유자가 계획을 해제할 때까지 주소와 크기를 유지한다. 버퍼 교체 시 새 계획을 준비한다. 출력은 입력과 독립된 저장소여야 한다.
+- 한 계획의 복사본은 한 슬롯을 공유한다. 실행 중인 슬롯에 다시 제출하면 `AXON_NUMERIC_BUSY`가 반환된다. 별도 슬롯마다 계획을 하나씩 준비한다. 중간 배열은 마지막 참조가 끝난 뒤 형상이 같은 후속 노드에서 재사용한다. 배치 곱은 컨텍스트당 4 MiB의 작업 공간과 cuBLAS 핸들을 같은 스트림에서 직렬로 공유한다.
+- 마지막 인자의 기본값은 `false`다. `true`이면 첫 호출은 연결 실행하고 두 번째 호출에서 CUDA Graph를 캡처한 뒤 재생한다. 분할 전송 설정 등으로 캡처할 수 없으면 제출 전에 연결 실행을 선택한다. 실행 중 실패하면 출력을 무효화하며 같은 일을 자동으로 재시도하지 않는다. RT 설정과 SM 분할 모드는 지원하지 않는다.
+- `plan.diagnostics()`는 중간 저장소의 수와 바이트, 공유 작업 공간, 캡처 성공·실패, 연결 실행과 재생 횟수, 성공한 호출의 완료 대기 수를 JSON으로 반환한다. CUDA 드라이버와 공급자의 내부 할당은 AXON 예산과 별개다.
 
 ## 동일 스트림의 배열 그래프
 

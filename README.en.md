@@ -95,15 +95,15 @@ Reuse `plan` for the same matrix dimensions and layout. `numeric_only` skips int
 
 Python controls the workflow and AXON's CPython extension operates on NumPy arrays. For example, to apply the same weights to three readings from each of 256 sensors, pass the whole matrix in one call. AXON reads the inputs directly and writes into the output array you provide.
 
-Build with CPython 3.10 or later, matching development headers and NumPy installed in the selected environment.
+For the built-in CPU kernels on Linux, install the [Python package](docs/install-python.ko.md) from the AXON source root. Use CPython 3.10 or later with its development headers and a C++23 compiler. The package installs NumPy 2.x.
 
 ```bash
-cmake -S . -B build-python -DCMAKE_BUILD_TYPE=Release \
-  -DAXON_WITH_BULK=OFF -DAXON_WITH_PYTHON=ON -DBUILD_TESTING=OFF \
-  -DPython3_EXECUTABLE="$(command -v python3)"
-cmake --build build-python --target axon_python --parallel 2
-export PYTHONPATH="$PWD/build-python${PYTHONPATH:+:$PYTHONPATH}"
+python3 -m venv .venv
+. .venv/bin/activate
+CMAKE_BUILD_PARALLEL_LEVEL=2 python -m pip install .
 ```
+
+For CUDA or external BLAS providers, enable the required modules in a [CMake build](docs/python.ko.md#빌드와-설치).
 
 ```python
 import axon
@@ -123,13 +123,24 @@ for weights in ((1, 2, 3), (3, 2, 1)):
 
 Use `axon.matmul(a, x, out=out)` for a single product. For repeated work, `prepare_matmul` selects a kernel and retains the arrays. Update their contents in place and call `execute()`. Inspect `plan.provider` and `plan.kernel` to see the selection.
 
-Pass a 3D array to process a stack of matrices. `axon.graph([p1, p2])` runs prepared operations in order, so the output of one can feed the next. The extension releases the GIL once for the entire execution.
+Use a 3D array for a stack of matrices. The following graph reuses `out` from the example as the FFT input. It checks the buffers of both plans, releases the GIL once and runs the plans in order.
+
+```python
+fft = axon.prepare_fft(out, op="rfft")
+graph = axon.graph([plan, fft])
+spectrum = graph.execute()
+print(spectrum.shape)  # (129,)
+```
 
 Use C-contiguous `float32` or `float64` CPU arrays with an output that does not overlap the inputs. While a call is running, keep the inputs unchanged and avoid accessing the output. Pool blocks return when the plan and all array views release their references.
 
 `axon.Runtime(profile="auto", pool=pool)` selects a path using the expected call count and a matching profile when you call `prepare_matmul(..., expected_calls=10000)`. Inspect `plan.method` and `plan.device` for the result. Use `axon.prepare_fft(x, op="rfft")` for a one-dimensional real FFT.
 
-[Python profile tools](tools/python_profile.py) store measurements in `benchmarks/python/<target>/<UTC>.json`. Set `AXON_PYTHON_PROFILE` to a reviewed policy file. Run `python3 tools/profile_catalog.py` to list device, RT and Python records together.
+The [signal processing example](docs/python.ko.md#행렬곱에서-실수-fft로-연결하기) allocates the intermediate array and spectrum from a pool. The [sensor example](docs/sensor.ko.md) computes a spectrum from a sliding window of temperature readings.
+
+Unprofiled CPU operations use the built-in kernel by default. Use `Runtime(calibrate=True)` to compare providers. Check `runtime.last_selection` for the selection reason and cache status. `runtime.prepare_chain` reuses temporary arrays across a CPU matrix chain. Use `runtime.cuda` for [pinned host memory and device-resident arrays](docs/python-device.ko.md).
+
+Set `AXON_PYTHON_PROFILE` to the path of a reviewed [Python policy](profiles/python/).
 
 [Usage and buffer lifetime (Korean)](docs/python.ko.md) · [Compare against NumPy and ctypes](tools/benchmark_python.py)
 
@@ -165,7 +176,11 @@ Use `pool.copy_body(body)` to copy a complete payload into a pool block once. Us
 
 In automatic mode with oneTBB available, `Runtime::prepare_numeric_batch()` compares serial and parallel execution for the job count and expected idle time. `run_numeric_batch()` reuses the selected plan without adding the calibration delay.
 
+Use `batch_capacity` and `batch_slots` to reserve space for [output overlap checks](docs/execution.ko.md) in advance. AXON uses a bitmap for shuffled contiguous blocks and a sorted address index for irregular layouts.
+
 By default, `runtime.arrays()` follows the input device. For host inputs, `ArrayContext::tune()` can compare CPU and CUDA execution including transfers and synchronization. Set `copy_never` to reject plans that require AXON to copy data.
+
+Pass [`TuningCosts` in C++](docs/tuning-costs.ko.md) or [`tuning_costs` in Python](docs/benchmark-python-total.ko.md) to limit automatic tuning to cases where the expected calls can repay setup, transfer and repacking costs.
 
 ### Databases
 
@@ -196,7 +211,10 @@ add_subdirectory(axon)
 | `AXON_WITH_RUNTIME_C` | `ON` | C runtime and array bridge. Link `axon::runtime_c` separately |
 | `AXON_WITH_PYTHON` | `OFF` | CPython extension for NumPy buffers |
 | `AXON_WITH_TBB`, `AXON_WITH_OPENBLAS`, `AXON_WITH_ONEMKL` | `AUTO` | Detect available modules for parallel batch processing and numerical operations |
+| `AXON_WITH_ARMV6_TILES` | `OFF` | Tiled kernels for packed square GEMM on ARMv6 (16³, 32³, 64³) |
+| `AXON_WITH_AVX512` | `ON` | Include AVX-512F GEMM tuning candidates on x86-64 |
 | `AXON_WITH_CUDA` | `OFF` | Enable the [CUDA driver, cuBLAS and cuFFT](docs/cuda-engine.ko.md) |
+| `AXON_WITH_CUDA_OPS` | `OFF` | Compile [17 row and batched matrix operations](include/axon/abi/operators.h) with NVRTC in CUDA builds |
 | `AXON_WITH_LOCAL`, `AXON_WITH_SHM_SLOTS` | `OFF` | Enable local workers and shared slots independently. Link `axon::shm_slots` separately for shared slots |
 | `AXON_WITH_BULK` | `ON` | Enable gRPC and Protobuf transport and load [runtime settings](runtime.example.yaml) with yaml-cpp |
 | `AXON_WITH_MDNS` | Detected | Enabled by default when Bulk finds `avahi-core` |
@@ -213,10 +231,14 @@ In C, initialize options with `AXON_RUNTIME_OPTIONS_INIT` and use `axon_runtime_
 
 | Hardware | Environment | Test coverage |
 |---|---|---|
-| [Raspberry Pi Zero W Rev 1.1](benchmarks/devices/raspberry-pi-zero-w/20261227.json) | Physical board · ARMv6 · Raspbian 13 | Memory pools, local workers and matrix multiplication on an earlier build |
+| [Raspberry Pi Zero W Rev 1.1](benchmarks/devices/INDEX.md) | ARMv6 · Raspberry Pi OS 13 | Fixed pools, local workers, GEMM, Python RFFT and temperature readings |
 | [Intel Xeon E5-2696 v4](benchmarks/runtime.ko.md) | KVM guest · x86-64 Linux | Frame pools, inter-thread communication and calibration cache reuse |
 | [Intel Xeon E5-2696 v4](benchmarks/rt-scaling/INDEX.md) | KVM guest · Debian 13 PREEMPT_RT | Matrix–vector and matrix–matrix products at 1 ms intervals with 1–4 workers |
-| [NVIDIA Tesla V100-SXM2-16GB](docs/cuda-engine.ko.md#v100-소형-시험-결과) | GPU · Linux · CUDA 12.6 | Host–device transfers, GEMV, GEMM and CUDA Green Contexts |
+| [Intel Xeon w3-2423](benchmarks/performance-20261227/xeon/counter-summary.csv) | Linux · x86-64 | AVX2, AVX-512, CPU and L1D counters |
+| [NVIDIA DGX Spark · GB10](benchmarks/execution/dgx-spark-gb10/) | Linux · AArch64 · CUDA | NEON, NumPy integration and CUDA graphs |
+| [NVIDIA Tesla V100-SXM2-16GB](benchmarks/execution/xeon-e5-2696-v4-kvm-v100/) | Linux · CUDA 12.6 | Pinned host buffers, device arrays, cuBLAS and graph replay |
+| [NVIDIA GeForce RTX 2080 Ti](benchmarks/execution/xeon-e5-2696-v4-kvm-2080ti/) | KVM · Linux · CUDA | Python device arrays, transfers and graph execution |
+| [NVIDIA RTX A4000 × 2 · RTX PRO 4000 Blackwell](benchmarks/python-fleet-20261227/) | Linux · CUDA | Per-GPU Python bindings, buffer reuse and graph execution |
 
 [QEMU functional tests](benchmarks/runtime.ko.md) covered instruction detection and kernel selection on the Arm Cortex-A7 and Cortex-A53 and the x86 `Nehalem` and `max` CPU models. Performance on physical devices requires separate measurements.
 
@@ -227,7 +249,36 @@ In C, initialize options with `AXON_RUNTIME_OPTIONS_INIT` and use `axon_runtime_
 | Runtime profile | Set the criteria for choosing an implementation | `RuntimeOptions.profile` or [`runtime.profile`](runtime.example.yaml) |
 | Calibration cache | Reuse CPU calibration data for the same device and workload | `<cache-dir>/axon-<key-checksum>.profile` |
 | [Database calibration cache](docs/database.ko.md) | Select batch sizes for SQLite and PostgreSQL and pipeline settings for PostgreSQL | `<cache-dir>/axon-db-<key>.profile` |
+| [Device](docs/device-profiles.ko.md) | Compare direct calls, fixed pools and workers by matrix size | `benchmarks/devices/<target>/<UTC>.json` |
+| [Python](docs/python.ko.md#python-프로파일) | Record execution paths by shape and call count | `benchmarks/python/<target>/<UTC>.json` |
+| [CUDA graphs](benchmarks/execution/) | Compare staged, chained and replay modes | `benchmarks/execution/<target>/<UTC>.json` |
 | Device RT profile | Record how periodic tasks behave as the worker count changes on Linux PREEMPT_RT | `benchmarks/rt-scaling/<target>/<UTC-timestamp>.json` |
+
+Browse the original JSON files in the [profile catalog](benchmarks/PROFILES.md). Measurements leave runtime settings unchanged. Policies validated across independent boots are managed separately for [devices](profiles/devices/), [Python](profiles/python/) and [CUDA graphs](profiles/execution/).
+
+```bash
+python3 tools/profile_catalog.py
+python3 tools/profile_catalog.py --kind device --target raspberry-pi-zero-w --json
+```
+
+### Create a device profile
+
+Set `target` to a name for your board and OS. The `--raw` flag preserves individual request times. For ARMv6 builds you can also pass `-DAXON_WITH_ARMV6_TILES=ON` to CMake.
+
+```bash
+cmake -S . -B build-board -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+  -DAXON_WITH_BULK=OFF -DAXON_WITH_LOCAL=ON
+cmake --build build-board --target axon_profile axon_device_bench --parallel 2
+target=board-a
+root=benchmarks/devices
+file="$root/$target/$(date -u +%Y%m%dT%H%M%SZ).json"
+python3 tools/device_profile.py run build-board "$file" --target "$target" \
+  --side 32 --precision 32 --modes direct fixed worker --depths 1 4 --queues 1 8 --raw
+python3 tools/device_profile.py check "$file"
+python3 tools/device_profile.py index "$root"
+python3 tools/profile_catalog.py --write-index
+python3 tools/profile_catalog.py --check-index
+```
 
 ### Select a runtime profile
 
@@ -291,6 +342,7 @@ file="$root/$target/$(date -u +%Y%m%dT%H%M%SZ).json"
 python3 tools/rt_scaling.py run build "$file" --target "$target" --cpus 0,1,2,3
 python3 tools/rt_scaling.py check "$file"
 python3 tools/rt_scaling.py index "$root"
+python3 tools/profile_catalog.py --write-index
 ```
 
 The tool creates the device directory automatically. Use a new UTC timestamp for each recording on the same device. Add the JSON file and the updated [`INDEX.md`](benchmarks/rt-scaling/INDEX.md) to Git together.

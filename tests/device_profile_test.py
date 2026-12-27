@@ -61,6 +61,51 @@ def reference(path):
 
 
 class DeviceTests(unittest.TestCase):
+    def test_raw_record(self):
+        for trace in (False, True):
+            doc = device.collect(args(modes=["fixed", "direct", "worker"], depths=[1],
+                                      queues=[1], rounds=2, raw=True, trace=trace))
+            self.assertEqual(device.check(doc), 24)
+            for mutate in ("missing", "changed", "summary", "aggregate"):
+                other = copy.deepcopy(doc)
+                row = other["runs"][0]
+                if mutate == "missing":
+                    del row["raw"]
+                elif mutate == "changed":
+                    row["raw"]["observed_ns"][0] += 1
+                elif mutate == "summary":
+                    row["over_1ms"] = (row["over_1ms"] + 1) % 5
+                else:
+                    other["aggregate"][0]["observed_ns"]["p50"] += 1
+                with self.assertRaises(ValueError):
+                    device.check(seal(other))
+        with self.assertRaisesRegex(ValueError, "too many raw"):
+            device.collect(args(rounds=100, batches=10000, raw=True))
+
+    def test_periodic_samples(self):
+        # Two skipped periods followed by a late result, then a successful
+        # completion, a rejected submission and a final fully missed wait.
+        summary = dict(iterations=7, dispatch="inline", guard_us=0, period_ns=1000,
+                       skipped_releases=4, expired_before_submission=1, expired_before_dispatch=0,
+                       completed_late=1, on_time_verified=1, verified=2, accepted_slots=0,
+                       returned_slots=0, deadline_misses=6, max_consecutive_misses=3)
+        raw = dict(outcomes="SSLORSS", resume_delay_ns=[2000, 1, 950, 3500],
+                   release_delay_ns=[2010, 1, 955, 3550], queue_ns=[],
+                   service_ns=[905, 20], scheduled_to_completion_ns=[1000, 25])
+        summary["samples"] = raw
+        for key, values in raw.items():
+            if key != "outcomes":
+                summary[key] = (dict(count=len(values), p50=sorted(values)[(len(values)-1)//2],
+                                     p99=max(values), p999=max(values), max=max(values))
+                                if values else None)
+        self.assertEqual(device.check_periodic(summary)["deadline_misses"], 6)
+        for mutation in (dict(max_consecutive_misses=2), dict(deadline_misses=5),
+                         dict(samples={**raw, "outcomes": "SSOLRSS"}),
+                         dict(samples={**raw, "outcomes": "LSSORSS"}),
+                         dict(samples={**raw, "release_delay_ns": []})):
+            with self.assertRaises(ValueError):
+                device.check_periodic({**summary, **mutation})
+
     def test_trace(self):
         doc = device.collect(args())
         self.assertEqual(doc["status"], "complete")

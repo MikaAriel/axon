@@ -5,8 +5,18 @@
 
 #include <array>
 #include <string>
+#include <iosfwd>
 
 namespace axon::detail {
+
+struct TuningDecision {
+    const char* skipped{};
+    std::optional<std::int64_t> estimated_net_ns;
+    std::optional<std::uint64_t> break_even_calls;
+    void report(std::ostream&) const;
+};
+TuningDecision tuning_decision(const TuningCosts&, std::uint64_t calls, bool device,
+                               std::uint64_t budget_us);
 
 struct NumericCandidate {
     void* context{};

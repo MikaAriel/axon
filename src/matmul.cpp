@@ -1,5 +1,5 @@
 #include "c_alias.hpp"
-#include "numeric_kernel.hpp"
+#include "numeric_panels.hpp"
 #include "numeric_validation.hpp"
 #include <axon/math/kernel.hpp>
 
@@ -8,6 +8,10 @@
 #include <cstdint>
 #include <cstring>
 #include <type_traits>
+
+#if defined(AXON_ARMV6_TILES) && (!defined(__arm__) || __ARM_ARCH != 6)
+#error "AXON_WITH_ARMV6_TILES is specific to ARMv6"
+#endif
 
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
 #define AXON_MM_AVX2
@@ -124,6 +128,16 @@ constexpr bool fused = true;
 #include "matmul_simd.inc"
 #undef AXON_MM_TARGET
 }
+#ifdef AXON_WITH_AVX512
+namespace avx512 {
+constexpr size_t packet_bytes = 64;
+#define AXON_MM_ZMM
+#define AXON_MM_TARGET [[gnu::target("avx512f,fma")]]
+#include "matmul_simd.inc"
+#undef AXON_MM_TARGET
+#undef AXON_MM_ZMM
+}
+#endif
 #elif defined(AXON_MM_NEON)
 constexpr size_t packet_bytes = 16;
 #if defined(__arm__) && !defined(__ARM_NEON) && defined(__GNUC__) && !defined(__clang__)
@@ -171,33 +185,48 @@ void trials(const axon_numeric_options& o, axon::detail::KernelTrials& result) n
 
 #if defined(AXON_MM_AVX2) || defined(AXON_MM_NEON)
 // Call only after the requested ISA and CPU capabilities have been checked.
-template<size_t width>
+template<class T, size_t width>
 NumericKernel short_kernel() noexcept {
 #ifdef AXON_MM_AVX2
     if (__builtin_cpu_supports("fma"))
         return {"gemv_short_avx2_fma", "none", true,
-                multiply_unchecked<float, avx2_fma::short_gemv<width>>};
+                multiply_unchecked<T, avx2_fma::short_gemv<width>>};
     return {"gemv_short_avx2", "none", false,
-            multiply_unchecked<float, avx2::short_gemv<width>>};
+            multiply_unchecked<T, avx2::short_gemv<width>>};
 #else
     return {"gemv_short_neon", "none", neon::fused,
-            multiply_unchecked<float, neon::short_gemv<width>>};
+            multiply_unchecked<T, neon::short_gemv<width>>};
 #endif
 }
 
+template<class T>
 NumericKernel short_product(uint64_t m, uint64_t k, uint64_t as) noexcept {
     if (m < 8 || as != k) return {};
     switch (k) {
-    case 2: return short_kernel<2>();
-    case 3: return short_kernel<3>();
-    case 4: return short_kernel<4>();
+    case 2: return short_kernel<T, 2>();
+    case 3: return short_kernel<T, 3>();
+    case 4: return short_kernel<T, 4>();
 #ifdef AXON_MM_AVX2
-    case 8: return short_kernel<8>();
+    case 8:
+        if constexpr (std::is_same_v<T, float>) return short_kernel<T, 8>();
+        return {};
 #endif
     default: return {};
     }
 }
 #endif
+
+// A fixed trip count exposes independent packed rows on scalar targets.
+// The explicit baseline stays available for calibration and diagnostics.
+template<class T, size_t width>
+void short_scalar(const Product<T>& x) noexcept {
+    T* __restrict__ result = x.c;
+    for (size_t i = 0; i < x.m; ++i) {
+        T sum{};
+        for (size_t j = 0; j < width; ++j) sum += x.a[i * width + j] * x.b[j];
+        result[i] = sum;
+    }
+}
 
 template<class T>
 NumericKernel select(uint64_t m, uint64_t n, uint64_t k, uint64_t as, uint64_t bs, uint32_t kernel) noexcept {
@@ -206,10 +235,8 @@ NumericKernel select(uint64_t m, uint64_t n, uint64_t k, uint64_t as, uint64_t b
 #ifdef AXON_MM_AVX2
     if ((kernel == AXON_MATH_KERNEL_AUTO || kernel == AXON_MATH_KERNEL_AVX2) &&
         axon::math::supported(Kernel::avx2)) {
-        if constexpr (std::is_same_v<T, float>) {
-            if (n == 1 && bs == 1 && k <= 8) {
-                if (const auto fixed = short_product(m, k, as); fixed.run) return fixed;
-            }
+        if (n == 1 && bs == 1 && k <= 8) {
+            if (const auto fixed = short_product<T>(m, k, as); fixed.run) return fixed;
         }
         const bool gemv = n == 1 && bs == 1 && k >= 2 * packet_bytes / sizeof(T);
         if (!gemv && (m < 4 || n < packet_bytes / sizeof(T))) return base;
@@ -226,10 +253,8 @@ NumericKernel select(uint64_t m, uint64_t n, uint64_t k, uint64_t as, uint64_t b
     {
         if ((kernel == AXON_MATH_KERNEL_AUTO || kernel == AXON_MATH_KERNEL_NEON) &&
             axon::math::supported(Kernel::neon)) {
-            if constexpr (std::is_same_v<T, float>) {
-                if (n == 1 && bs == 1 && k <= 4) {
-                    if (const auto fixed = short_product(m, k, as); fixed.run) return fixed;
-                }
+            if (n == 1 && bs == 1 && k <= 4) {
+                if (const auto fixed = short_product<T>(m, k, as); fixed.run) return fixed;
             }
             if (n == 1 && bs == 1 && k >= 2 * packet_bytes / sizeof(T))
                 return {"gemv_neon", "none", neon::fused, multiply_unchecked<T, neon::gemv<T>>};
@@ -237,10 +262,27 @@ NumericKernel select(uint64_t m, uint64_t n, uint64_t k, uint64_t as, uint64_t b
             return {"neon", "none", neon::fused, multiply_unchecked<T, neon::blocked<T>>};
         }
     }
-#else
-    (void)m; (void)n; (void)k; (void)as; (void)bs;
 #endif
-    return kernel == AXON_MATH_KERNEL_AUTO ? base : NumericKernel{};
+    if (kernel != AXON_MATH_KERNEL_AUTO) return {};
+#ifdef AXON_ARMV6_TILES
+    // Preserve the explicit reference and strided paths. No packing,
+    // workspace or floating-point reassociation on these ARM1176 shapes.
+    if (m == n && k == n && as == n && bs == n) {
+        if (n == 16 || n == 32)
+            return {"scalar_2x4", "none", false, multiply_unchecked<T, scalar_tiles<T, 4>>};
+        if (n == 64)
+            return {"scalar_2x4_kn32", "none", false, multiply_unchecked<T, scalar_tiles<T, 4, 32>>};
+    }
+#endif
+    // ARMv6 has no NEON, ARMv7 NEON has no double-precision lanes.
+    if (m >= 8 && n == 1 && as == k && bs == 1) {
+        switch (k) {
+        case 2: return {"gemv_short_scalar", "none", false, multiply_unchecked<T, short_scalar<T, 2>>};
+        case 3: return {"gemv_short_scalar", "none", false, multiply_unchecked<T, short_scalar<T, 3>>};
+        case 4: return {"gemv_short_scalar", "none", false, multiply_unchecked<T, short_scalar<T, 4>>};
+        }
+    }
+    return base;
 }
 
 template<class T>
@@ -275,6 +317,70 @@ extern "C" bool axon::detail::axon_bind_matmul_kernel_v1(
         o.op != AXON_NUMERIC_MATMUL || (o.precision != 32 && o.precision != 64)) return false;
     result = o.precision == 32 ? bind<float>(o) : bind<double>(o);
     return result.run != nullptr;
+}
+
+extern "C" const char* axon::detail::axon_bind_avx512_kernel(
+    const axon_numeric_options& o, unsigned rows, NumericKernel& result, size_t size) noexcept {
+    if (size != sizeof(result)) return "abi_mismatch";
+    result = {};
+    if ((rows != 4 && rows != 6 && rows != 8) || o.kernel || o.op != AXON_NUMERIC_MATMUL ||
+        o.m < rows || o.k < 16 || o.n < 16) return "ineligible";
+#if defined(AXON_MM_AVX2) && defined(AXON_WITH_AVX512)
+    // The compiler's runtime feature checks also require the operating
+    // system to preserve the corresponding register state.
+    if (!__builtin_cpu_supports("avx512f") || !__builtin_cpu_supports("fma") ||
+        !__builtin_cpu_supports("avx2")) return "unsupported";
+    NumericKernel reference;
+    if (!axon_bind_matmul_kernel_v1(o, reference, sizeof(reference))) return "invalid_shape";
+    auto setup = [&]<class T>() {
+        if (rows == 8)
+            result = {"avx512_8_fma", "none", true, multiply_unchecked<T, avx512::blocked<T, 8>>};
+        else if (rows == 6)
+            result = {"avx512_6_fma", "none", true, multiply_unchecked<T, avx512::blocked<T, 6>>};
+        else
+            result = {"avx512_4_fma", "none", true, multiply_unchecked<T, avx512::blocked<T, 4>>};
+    };
+    if (o.precision == 32) setup.operator()<float>();
+    else setup.operator()<double>();
+    return "available";
+#else
+    return "not_built";
+#endif
+}
+
+extern "C" bool axon::detail::axon_bind_panel_kernel(
+    const axon_numeric_options& o, unsigned rows, PanelMode mode, NumericKernel& result,
+    size_t size, size_t layout_size) noexcept {
+    NumericKernel reference;
+    if (size != sizeof(result) || layout_size != sizeof(PanelLayout) ||
+        (rows != 4 && rows != 6) || o.kernel || o.n <= 1 ||
+        !axon_bind_matmul_kernel_v1(o, reference, sizeof(reference))) return false;
+    auto setup = [&]<class T>() {
+        const auto name = mode == PanelMode::live ? "packed_b" :
+                          mode == PanelMode::snapshot ? "packed_b_snapshot" :
+                          rows == 6 ? "panel_6" : "panel_4";
+        (void)name;
+#ifdef AXON_MM_AVX2
+        if (reference.run == multiply_unchecked<T, avx2_fma::blocked<T>>) {
+            result = {name, "none", true, rows == 6 ? avx2_fma::panels<T,6> : avx2_fma::panels<T,4>};
+            return true;
+        }
+        if (reference.run == multiply_unchecked<T, avx2::blocked<T>>) {
+            result = {name, "none", false, rows == 6 ? avx2::panels<T,6> : avx2::panels<T,4>};
+            return true;
+        }
+#elif defined(AXON_MM_NEON)
+#if defined(__arm__)
+        if constexpr (std::is_same_v<T, float>)
+#endif
+        if (reference.run == multiply_unchecked<T, neon::blocked<T>>) {
+            result = {name, "none", neon::fused, rows == 6 ? neon::panels<T,6> : neon::panels<T,4>};
+            return true;
+        }
+#endif
+        return false;
+    };
+    return o.precision == 32 ? setup.operator()<float>() : setup.operator()<double>();
 }
 
 extern "C" bool axon::detail::axon_matmul_trials_v1(

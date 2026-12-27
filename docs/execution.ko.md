@@ -90,3 +90,47 @@ int main() {
 - `AXON_WITH_TBB=ON` 빌드에서 `Parallel::tbb`나 처리량 우선 자동 모드를 사용한다. `max_threads`와 현재 CPU 한도에 따라 분할한다. `numeric_only`는 기존대로 oneTBB 초기화를 생략한다. 정수 배치의 처리량 우선 자동 비교는 명시한 한도 내에서 2·4·8·16분할 후보를 평가한다.
 - `AXON_ONEMKL_THREADED=ON`은 별도 빌드 선택이다. 명시적인 oneMKL 행렬곱에만 `vendor_threads > 1`을 허용한다. 이때 외부 분할은 하나로 유지한다. 고정 CPU 집합을 지정하거나 필수 풀 정책을 선택한 경우에는 외부 다중 스레드 연산을 거부한다.
 - 대형 행렬은 충분한 초기 보정 예산으로 전체 검증을 마친 후 동일한 환경의 기존 캐시를 더 작은 보정 예산에서 다시 사용할 수 있다. 파일 식별과 모듈 준비 비용은 남는다. [공급자 설정과 판정 기준](../benchmarks/providers.ko.md)을 참고한다.
+
+## 배치별 메모리 검사와 동시 호출
+
+`run_batch()`와 `run_numeric_batch()`는 실행하기 전에 출력이 다른 출력·입력·seed·작업 설명자와 겹치는지 검사한다. 입력끼리는 같은 메모리를 읽을 수 있다. 검사 실패 시 출력은 그대로 남고 `threads`는 0이다. 작업 배열을 재정렬하거나 호출 간에 버퍼 주소를 저장하지 않는다.
+
+| 출력 배치 | 검사 방법 | 검사 공간 |
+|---|---|---|
+| 주소순으로 분리됨 | 입력과 출력 영역이 분리되면 선형 탐색. 출력 사이의 입력은 이진 탐색 | 별도 인덱스 없음 |
+| 같은 크기의 연속 출력이 섞임 | 비트맵으로 슬롯 정렬과 중복을 확인한 뒤 전체 출력 영역과 입력을 비교 | 32건마다 4바이트 |
+| 간격이 있거나 크기가 다른 출력이 섞임 | 출력 주소 인덱스를 정렬해 이웃을 검사한 뒤 각 읽기 범위를 이진 탐색 | 작업당 4바이트 |
+
+검사에는 최대 512바이트의 고정 배열을 사용할 수 있다. 이보다 큰 인덱스가 필요한 경우는 다음 설정을 따른다.
+
+- `RuntimeOptions::batch_capacity`를 지정하면 런타임 초기화 시 슬롯별로 최대 작업 수에 맞춘 인덱스를 확보한다. 128건 이하에는 별도 예약이 없다. 정수 배치와 수치 배치가 같은 공간을 빌려 쓴다. 설정한 한도보다 큰 배치를 직접 실행하면 `AXON_POOL_EXHAUSTED`가 반환되고, 한도를 넘는 계획은 준비 시 거부된다.
+- 기본값 0에서는 `prepare_numeric_batch()`가 계획별로 최대 검사 공간을 예약한다. 직접 실행은 필요한 만큼만 임시 공간을 요청할 수 있다. 필수 풀 또는 실시간 정책에서는 추가 할당을 하지 않고 공간 부족 시 `AXON_POOL_EXHAUSTED`를 반환한다. 예산이 설정돼 있으면 예약과 임시 공간이 모두 `managed_budget`에 반영된다.
+- `batch_slots`는 외부 검사 공간을 동시에 사용할 수 있는 호출 수이며 1~32로 지정한다. 기본은 1이다. 모든 슬롯이 사용 중이면 `AXON_NUMERIC_BUSY`를 반환한다. 검사가 끝나면 계산을 시작하기 전에 슬롯을 돌려준다. `NumericBatchPlan::validation_bytes()`는 공유할 수 있는 전체 인덱스 바이트 수다. 관리 예산에는 제어 객체도 들어간다.
+
+예를 들어 최대 8,192건의 배치를 동시에 두 호출에서 검사하려면 인덱스에 64KiB를 예약한다.
+
+```cpp
+axon::RuntimeOptions options;
+options.batch_capacity = 8192;
+options.batch_slots = 2;
+options.managed_budget = std::make_shared<axon::memory::MemoryBudget>(1024 * 1024);
+axon::Runtime runtime(options);
+runtime.initialize();
+```
+
+## 배치 성능 회귀 확인
+
+`axon_batch_bench`는 선택 빌드 대상이다. `--order`는 정한 순서의 출력과 작업만 섞은 출력, 작업 사이에 한 원소씩 띄운 출력을 시험한다. 4,095·4,096·4,097건과 8,192건을 포함하며 매 호출 전체 출력과 빈 칸을 검사한다. 다음 예시는 사용 가능한 CPU 한 개와 신규 출력 파일을 사용한다.
+
+```bash
+cmake --build "$BUILD" --target axon_batch_bench
+taskset -c "$CPU" "$BUILD/axon_batch_bench" --order 924 9 > order.csv
+python3 tools/batch_regression.py run "$BASE/axon_batch_bench" "$BUILD/axon_batch_bench" \
+    boot1.json --cpu "$CPU" --pairs 4 --rounds 5 --seed 924
+python3 tools/batch_regression.py check boot1.json
+python3 tools/batch_regression.py compare boot1.json boot2.json boot3.json
+```
+
+[짝 비교 도구](../tools/batch_regression.py)는 두 빌드에 동일한 `--order` 측정기가 필요하다. 원본 A를 두 번 돌리는 대조군 2쌍과, A/B와 B/A의 수를 맞춘 비교군을 섞는다. 각 쌍은 같은 시드로 작업 수와 실행 순서를 맞춘다. JSON에 원자료와 두 실행 파일의 SHA-256을 저장한다. 동적 라이브러리와 호스트의 물리 코어 배치는 따로 확인한다. 명령의 정상 종료는 수집·검증 성공을 뜻한다.
+
+`b_over_a`는 같은 조건의 B 시간 / A 시간 비율, `b_over_ordered`는 B의 주소순 배치 대비 시간 비율이다. 독립 부팅별 짝 비율 중앙값에 같은 가중치를 두고, 정렬된 부팅 중앙값과 이항분포로 중앙값의 양측 95% 이상 구간을 계산한다. 부팅이 6회 미만이거나 A/A 최대 편차 또는 실행 순서별 중앙값 비율 차이가 5%를 넘으면 판정을 보류한다. 같은 실행 파일끼리의 비교도 진단에만 쓴다. 상한이 0.95 이하이면 개선, 1.05 이하이면 허용 범위, 하한이 1.05를 넘으면 회귀로 표시한다. 이 도구는 각 조건의 진단용이며 프로파일을 자동 등록하지 않는다.

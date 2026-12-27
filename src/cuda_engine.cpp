@@ -1,4 +1,5 @@
 #include "cuda_engine.hpp"
+#include <axon/abi/operators.h>
 #include "numeric_validation.hpp"
 
 #include <cuda.h>
@@ -140,6 +141,7 @@ struct Engine final : CudaEngine, std::enable_shared_from_this<Engine> {
     CUevent latency_transfer{};
     std::atomic<size_t> deferred{};
     std::string info;
+    std::string uuid;
     std::atomic<bool> poisoned{};
     mutable std::mutex mutex;
     std::map<uintptr_t, Allocation> allocations;
@@ -158,6 +160,9 @@ struct Engine final : CudaEngine, std::enable_shared_from_this<Engine> {
         config = c;
         check(cuInit(0), "cuInit");
         check(cuDeviceGet(&device, config.device), "cuDeviceGet");
+        CUuuid identity{};
+        check(cuDeviceGetUuid_v2(&identity, device), "cuDeviceGetUuid_v2");
+        uuid.assign(identity.bytes, sizeof identity.bytes);
         auto attribute = [&](CUdevice_attribute attr) {
             int value{};
             check(cuDeviceGetAttribute(&value, attr, device), "cuDeviceGetAttribute");
@@ -227,11 +232,21 @@ struct Engine final : CudaEngine, std::enable_shared_from_this<Engine> {
             ",\"chunks_per_wait\":" + std::to_string(c.chunks_per_wait) +
             ",\"work_queue_partition\":false,\"deadline_guarantee\":false";
     }
+#ifdef AXON_HAS_CUDA_OPS
+    CUmodule ops_module{};
+    CUfunction row_functions[2]{};
+    cublasHandle_t batch_handle{};
+#include "cuda_ops.inc"
+#endif
     ~Engine() override {
         if (!primary) return;
         {
             Current current(primary, false);
             if (current) {
+#ifdef AXON_HAS_CUDA_OPS
+                if (batch_handle) cublasDestroy(batch_handle);
+                if (ops_module) cuModuleUnload(ops_module);
+#endif
                 for (auto& lane : lanes) lane.destroy();
                 if (latency_transfer) cuEventDestroy(latency_transfer);
                 if (setup) cuStreamDestroy(setup);
@@ -239,6 +254,7 @@ struct Engine final : CudaEngine, std::enable_shared_from_this<Engine> {
         }
         cuDevicePrimaryCtxRelease(device);
     }
+    const std::string& uuid_bytes() const noexcept override { return uuid; }
     std::string diagnostics() const override {
         return info + ",\"latency_chunks\":" + std::to_string(lanes[0].chunks.load()) +
             ",\"bulk_chunks\":" + std::to_string(lanes[1].chunks.load()) +

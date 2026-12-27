@@ -95,15 +95,15 @@ cmake --build build/demo --parallel 2
 
 Python에서 작업 순서를 정하고 AXON의 CPython 확장 모듈로 NumPy 배열을 처리합니다. 예를 들어 센서 256개가 각각 보낸 값 3개에 같은 가중치를 적용할 때, 배열 전체를 한 번에 넘기면 Python에서 행별로 반복할 필요가 없습니다. AXON은 입력을 직접 읽고 지정한 출력 배열에 결과를 씁니다.
 
-CPython 3.10 이상과 해당 버전의 개발 헤더, NumPy가 설치된 환경에서 빌드하세요.
+Linux에서 내장 CPU 커널을 사용하려면 AXON 소스 루트에서 [Python 패키지](docs/install-python.ko.md)를 설치합니다. CPython 3.10 이상, 개발 헤더와 C++23 컴파일러가 필요합니다. 설치 시 NumPy 2.x가 함께 설치됩니다.
 
 ```bash
-cmake -S . -B build-python -DCMAKE_BUILD_TYPE=Release \
-  -DAXON_WITH_BULK=OFF -DAXON_WITH_PYTHON=ON -DBUILD_TESTING=OFF \
-  -DPython3_EXECUTABLE="$(command -v python3)"
-cmake --build build-python --target axon_python --parallel 2
-export PYTHONPATH="$PWD/build-python${PYTHONPATH:+:$PYTHONPATH}"
+python3 -m venv .venv
+. .venv/bin/activate
+CMAKE_BUILD_PARALLEL_LEVEL=2 python -m pip install .
 ```
+
+CUDA나 외부 BLAS를 사용할 때는 [CMake 빌드](docs/python.ko.md#빌드와-설치)에서 필요한 모듈을 켜세요.
 
 ```python
 import axon
@@ -123,13 +123,24 @@ for weights in ((1, 2, 3), (3, 2, 1)):
 
 한 번 계산할 때는 `axon.matmul(a, x, out=out)`을 사용합니다. 반복할 때는 `prepare_matmul`이 연산 커널을 선택하고 배열을 보관합니다. 같은 배열의 값을 갱신하고 `execute()`를 호출하면 됩니다. 실제 경로는 `plan.provider`와 `plan.kernel`로 확인합니다.
 
-행렬 여러 개는 3차원 입력으로 묶을 수 있습니다. `axon.graph([p1, p2])`는 준비한 연산을 순서대로 실행하며, 앞 연산의 출력을 다음 연산의 입력으로 사용할 수 있습니다. 한 번의 실행 동안 GIL을 해제합니다.
+여러 행렬을 3차원 배열로 묶어 처리할 수 있습니다. 아래 코드는 앞에서 만든 `out`을 FFT 입력으로 재사용합니다. `graph.execute()`는 두 계획의 버퍼를 먼저 확인하고 GIL을 한 번 해제한 뒤 순서대로 실행합니다.
+
+```python
+fft = axon.prepare_fft(out, op="rfft")
+graph = axon.graph([plan, fft])
+spectrum = graph.execute()
+print(spectrum.shape)  # (129,)
+```
 
 이 API는 C 순서로 연속된 `float32` 또는 `float64` CPU 배열을 받습니다. 입력과 출력은 겹치지 않아야 합니다. 실행 중에는 입력을 변경하거나 출력을 읽고 쓰지 마세요. 풀 블록은 실행 계획과 모든 뷰가 참조를 놓으면 반환됩니다.
 
 `axon.Runtime(profile="auto", pool=pool)`의 `prepare_matmul(..., expected_calls=10000)`은 예상 호출 횟수와 일치하는 프로파일을 사용해 실행 경로를 선택합니다. `plan.method`와 `plan.device`에서 결과를 확인합니다. `axon.prepare_fft(x, op="rfft")`는 1차원 실수 입력의 FFT 계획을 만듭니다.
 
-[Python 프로파일 생성·검증](docs/python.ko.md#python-프로파일) 도구는 기록을 `benchmarks/python/<target>/<UTC>.json`에 저장합니다. 검토한 설정 파일은 `AXON_PYTHON_PROFILE`로 지정합니다. `python3 tools/profile_catalog.py`로 장치·RT·Python 기록을 함께 조회합니다.
+[신호 처리 예제](docs/python.ko.md#행렬곱에서-실수-fft로-연결하기)에서는 중간 배열과 스펙트럼을 풀에서 확보합니다. [센서 예제](docs/sensor.ko.md)는 실제 온도 값을 순서대로 읽고 주파수별 진폭을 계산합니다.
+
+프로파일에 없는 CPU 작업은 기본으로 내장 커널을 사용합니다. `Runtime(calibrate=True)`로 공급자 비교를 요청할 수 있습니다. `runtime.last_selection`에서 선택 이유와 캐시 적중 여부를 확인합니다. [CPU 계획과 작업 공간](docs/python.ko.md#작업-공간과-입력-수명)의 `prepare_chain`은 중간 배열을 재사용합니다. [고정 메모리와 GPU 상주 배열](docs/python-device.ko.md)은 `runtime.cuda`에서 만듭니다.
+
+검토한 [Python 실행 정책](profiles/python/) 파일은 `AXON_PYTHON_PROFILE`로 지정합니다.
 
 [사용법과 버퍼 수명](docs/python.ko.md) · [NumPy·ctypes 성능 비교 도구](tools/benchmark_python.py)
 
@@ -163,7 +174,11 @@ for weights in ((1, 2, 3), (3, 2, 1)):
 
 자동 모드에서 oneTBB를 사용할 수 있으면 `Runtime::prepare_numeric_batch()`가 작업 수와 예상 유휴 시간에 맞춰 직렬 실행과 병렬 실행을 비교합니다. `run_numeric_batch()`는 보정용 대기 없이 준비한 계획을 실행합니다.
 
+`batch_capacity`와 `batch_slots`로 [출력 중첩 검사 공간](docs/execution.ko.md)을 미리 확보할 수 있습니다. 연속된 출력 블록의 순서가 섞인 경우 비트맵을 사용하고, 간격이 불규칙하면 주소 인덱스를 정렬해 검사합니다.
+
 `runtime.arrays()`는 기본적으로 입력이 있는 장치에서 연산합니다. `ArrayContext::tune()`으로 호스트 입력의 CPU·CUDA 실행 비용을 전송과 동기화까지 포함해 비교할 수 있습니다. `copy_never`를 켜면 AXON이 복사해야 하는 계획을 거부합니다.
+
+[C++의 `TuningCosts`](docs/tuning-costs.ko.md) 또는 [Python의 `tuning_costs`](docs/benchmark-python-total.ko.md)로 준비·전송·재배치 비용을 알려주면 예상 호출 횟수 안에 비용을 회수할 수 있을 때만 새 후보를 탐색합니다.
 
 ### 데이터베이스
 
@@ -194,7 +209,10 @@ add_subdirectory(axon)
 | `AXON_WITH_RUNTIME_C` | `ON` | C 런타임과 배열 브리지. `axon::runtime_c`를 별도로 링크 |
 | `AXON_WITH_PYTHON` | `OFF` | CPython 확장 모듈과 NumPy 버퍼 연동 |
 | `AXON_WITH_TBB`, `AXON_WITH_OPENBLAS`, `AXON_WITH_ONEMKL` | `AUTO` | 사용 가능한 배치 병렬화·수치 연산 모듈 탐색 |
+| `AXON_WITH_ARMV6_TILES` | `OFF` | ARMv6 전용 연속 정방 행렬곱 타일 커널 (16³, 32³, 64³) |
+| `AXON_WITH_AVX512` | `ON` | x86-64의 AVX-512F 행렬곱 보정 후보 포함 |
 | `AXON_WITH_CUDA` | `OFF` | [CUDA 드라이버, cuBLAS, cuFFT](docs/cuda-engine.ko.md) |
+| `AXON_WITH_CUDA_OPS` | `OFF` | CUDA 빌드에서 NVRTC로 [행 연산과 배치 행렬곱 17종](include/axon/abi/operators.h)을 컴파일 |
 | `AXON_WITH_LOCAL`, `AXON_WITH_SHM_SLOTS` | `OFF` | 로컬 작업자와 공유 슬롯을 개별 활성화. 공유 슬롯은 `axon::shm_slots`를 별도로 링크 |
 | `AXON_WITH_BULK` | `ON` | gRPC, Protobuf, yaml-cpp 기반 통신과 [런타임 YAML](runtime.example.yaml) |
 | `AXON_WITH_MDNS` | 환경에 따라 결정 | Bulk에서 `avahi-core`를 찾으면 기본 활성화 |
@@ -211,10 +229,14 @@ C에서는 `AXON_RUNTIME_OPTIONS_INIT`으로 옵션을 초기화하고 `axon_run
 
 | 하드웨어 | 실행 환경 | 확인한 기능 |
 |---|---|---|
-| [Raspberry Pi Zero W Rev 1.1](benchmarks/devices/raspberry-pi-zero-w/20261227.json) | 실물 보드 · ARMv6 · Raspbian 13 | 이전 빌드의 메모리 풀, 로컬 작업자, 행렬곱 |
+| [Raspberry Pi Zero W Rev 1.1](benchmarks/devices/INDEX.md) | ARMv6 · Raspberry Pi OS 13 | 고정 풀, 로컬 작업자, 행렬곱, Python RFFT와 온도 센서 |
 | [Intel Xeon E5-2696 v4](benchmarks/runtime.ko.md) | KVM 게스트 · x86-64 Linux | 프레임 풀, 스레드 간 통신, 보정 캐시 재사용 |
 | [Intel Xeon E5-2696 v4](benchmarks/rt-scaling/INDEX.md) | KVM 게스트 · Debian 13 PREEMPT_RT | 작업자 1~4개로 1ms 주기 행렬·벡터 곱과 행렬곱 실행 |
-| [NVIDIA Tesla V100-SXM2-16GB](docs/cuda-engine.ko.md#v100-소형-시험-결과) | GPU · Linux · CUDA 12.6 | CPU와 GPU 간 전송, GEMV, GEMM, CUDA Green Contexts |
+| [Intel Xeon w3-2423](benchmarks/performance-20261227/xeon/counter-summary.csv) | Linux · x86-64 | AVX2·AVX-512, CPU와 L1D 카운터 |
+| [NVIDIA DGX Spark · GB10](benchmarks/execution/dgx-spark-gb10/) | Linux · AArch64 · CUDA | NEON, NumPy 연동, CUDA 그래프 |
+| [NVIDIA Tesla V100-SXM2-16GB](benchmarks/execution/xeon-e5-2696-v4-kvm-v100/) | Linux · CUDA 12.6 | 고정 호스트 메모리, GPU 상주 배열, cuBLAS, 그래프 재생 |
+| [NVIDIA GeForce RTX 2080 Ti](benchmarks/execution/xeon-e5-2696-v4-kvm-2080ti/) | KVM · Linux · CUDA | Python 장치 배열, 전송과 그래프 실행 |
+| [NVIDIA RTX A4000 × 2 · RTX PRO 4000 Blackwell](benchmarks/python-fleet-20261227/) | Linux · CUDA | GPU별 Python 연결, 버퍼 재사용과 그래프 실행 |
 
 [QEMU 기능 시험](benchmarks/runtime.ko.md)에서는 Arm Cortex-A7·Cortex-A53과 x86 `Nehalem`·`max` 모델로 명령어 감지와 실행 경로 선택을 확인했습니다. 실물 장치의 성능은 별도로 측정해야 합니다.
 
@@ -225,7 +247,36 @@ C에서는 `AXON_RUNTIME_OPTIONS_INIT`으로 옵션을 초기화하고 `axon_run
 | 실행 프로파일 | 런타임의 구현 선택 기준 지정 | `RuntimeOptions.profile` 또는 [`runtime.profile`](runtime.example.yaml) |
 | 보정 캐시 | 같은 장비와 작업 조건에서 CPU 보정값 재사용 | `<cache-dir>/axon-<키 체크섬>.profile` |
 | [DB 보정 캐시](docs/database.ko.md) | SQLite·PostgreSQL 배치 크기와 PostgreSQL 파이프라인 선택 | `<cache-dir>/axon-db-<key>.profile` |
+| [장치](docs/device-profiles.ko.md) | 행렬 크기별 직접 실행, 고정 풀과 작업자 비교 | `benchmarks/devices/<target>/<UTC>.json` |
+| [Python](docs/python.ko.md#python-프로파일) | 배열 형상과 호출 횟수별 실행 경로 기록 | `benchmarks/python/<target>/<UTC>.json` |
+| [CUDA 그래프](benchmarks/execution/) | 노드별 대기, 연결 실행, 재생 비교 | `benchmarks/execution/<target>/<UTC>.json` |
 | 장비별 RT 프로파일 | Linux PREEMPT_RT에서 작업자 수에 따른 주기 실행 특성 기록 | `benchmarks/rt-scaling/<target>/<UTC 시각>.json` |
+
+[장치별 프로파일 목록](benchmarks/PROFILES.md)에서 원본 JSON을 확인할 수 있습니다. 측정 파일은 실행 설정을 바꾸지 않습니다. 여러 부팅에서 검증한 설정은 [장치](profiles/devices/), [Python](profiles/python/), [CUDA 그래프](profiles/execution/)별로 관리합니다.
+
+```bash
+python3 tools/profile_catalog.py
+python3 tools/profile_catalog.py --kind device --target raspberry-pi-zero-w --json
+```
+
+### 장치 프로파일 만들기
+
+`target`은 보드와 OS를 구별할 이름으로 바꾸세요. `--raw`는 각 요청의 시간을 함께 저장합니다. ARMv6 전용 빌드에서는 `-DAXON_WITH_ARMV6_TILES=ON`을 추가할 수 있습니다.
+
+```bash
+cmake -S . -B build-board -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+  -DAXON_WITH_BULK=OFF -DAXON_WITH_LOCAL=ON
+cmake --build build-board --target axon_profile axon_device_bench --parallel 2
+target=board-a
+root=benchmarks/devices
+file="$root/$target/$(date -u +%Y%m%dT%H%M%SZ).json"
+python3 tools/device_profile.py run build-board "$file" --target "$target" \
+  --side 32 --precision 32 --modes direct fixed worker --depths 1 4 --queues 1 8 --raw
+python3 tools/device_profile.py check "$file"
+python3 tools/device_profile.py index "$root"
+python3 tools/profile_catalog.py --write-index
+python3 tools/profile_catalog.py --check-index
+```
 
 ### 실행 환경에 맞춰 자동 설정하기
 
@@ -289,6 +340,7 @@ file="$root/$target/$(date -u +%Y%m%dT%H%M%SZ).json"
 python3 tools/rt_scaling.py run build "$file" --target "$target" --cpus 0,1,2,3
 python3 tools/rt_scaling.py check "$file"
 python3 tools/rt_scaling.py index "$root"
+python3 tools/profile_catalog.py --write-index
 ```
 
 새 장비의 디렉터리는 자동으로 생성됩니다. 같은 장비에서 다시 수집할 때는 새 UTC 시각으로 파일을 추가합니다. Git에는 생성한 JSON과 갱신된 [`INDEX.md`](benchmarks/rt-scaling/INDEX.md)를 함께 등록합니다.

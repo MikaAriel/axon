@@ -1,0 +1,4 @@
+7.0.0-48-generic x86_64
+15.2.0
+logical cpu 3
+4

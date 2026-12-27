@@ -30,10 +30,24 @@ inline NumericKernel bind_numeric_kernel(const axon_numeric_options& shape) noex
     return result;
 }
 
+// Private probe for measured GEMM candidates. The binder runs at the
+// portable baseline and rejects unsupported hosts before returning code.
+extern "C" const char* axon_bind_avx512_kernel(const axon_numeric_options&, unsigned rows,
+                                               NumericKernel&, std::size_t size) noexcept;
+inline NumericKernel avx512_kernel(const axon_numeric_options& shape, unsigned rows,
+                                   const char** reason = nullptr) noexcept {
+    NumericKernel result;
+    const auto* why = axon_bind_avx512_kernel(shape, rows, result, sizeof(result));
+    if (reason) *reason = why;
+    return result;
+}
+
 // Experiments have no public kernel ID. Only the tuner can promote one to
 // a prepared plan, after checking it against the normal implementation.
 struct KernelTrials {
-    static constexpr unsigned capacity = 5;
+    // Scalar comparison, three AVX-512 row tiles, two direct panels and
+    // one packed panel. Other architectures only populate their own slots.
+    static constexpr unsigned capacity = 7;
     std::array<NumericKernel, capacity> entries{};
     unsigned count{};
 };

@@ -17,6 +17,7 @@
 #include <iostream>
 #include <optional>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -35,7 +36,7 @@ struct Options {
     int cpu{-1}, worker{-1}, priority{};
     unsigned iterations{1000}, guard_us{};
     unsigned gemm{}, precision{32}, period_us{1000};
-    bool lock{}, strict{}, require_rt{}, slot{};
+    bool lock{}, strict{}, require_rt{}, slot{}, samples{};
     std::optional<Tick> origin;
 };
 
@@ -47,6 +48,7 @@ Options parse(int argc, char** argv) {
         else if (arg == "--slot") o.slot = true;
         else if (arg == "--strict") o.strict = true;
         else if (arg == "--require-rt") o.require_rt = true;
+        else if (arg == "--samples") o.samples = true;
         else {
             require(++i < argc, "missing option value");
             std::string_view value(argv[i]);
@@ -100,6 +102,12 @@ struct Series {
     std::size_t count{};
     explicit Series(unsigned capacity) : data(capacity) {}
     void add(std::uint64_t value) { data[count++] = value; }
+    void print_raw(const char* key) const {
+        std::cout << ",\"" << key << "\":[";
+        for (std::size_t i = 0; i < count; ++i)
+            std::cout << (i ? "," : "") << data[i];
+        std::cout << ']';
+    }
     void print(const char* key) {
         std::cout << ",\"" << key << "\":";
         if (!count) { std::cout << "null"; return; }
@@ -161,6 +169,13 @@ int run(Options o) {
     Series resume(o.iterations), release(o.iterations), queue(o.worker >= 0 ? o.iterations : 0),
            service(o.iterations), wall(o.iterations);
     unsigned skipped{}, rejected{}, accepted{}, returned{}, expired{}, late{}, verified{};
+    // One byte per scheduled release when enabled. Skipped releases retain S.
+    std::string outcomes(o.samples ? o.iterations : 0, 'S');
+    unsigned consecutive{}, longest{};
+    auto miss = [&](unsigned count) {
+        consecutive += count;
+        longest = std::max(longest, consecutive);
+    };
     rusage before{}, after{};
     Tick origin, measured_end;
     int pinned_cpu{-1};
@@ -175,6 +190,8 @@ int run(Options o) {
             if (!ticket) {
                 require(sample && ticket.error().reason == status::expired, "unexpected slot rejection");
                 ++rejected;
+                if (o.samples) outcomes[i] = 'R';
+                miss(1);
                 return;
             }
             if (sample) ++accepted;
@@ -193,6 +210,8 @@ int run(Options o) {
             if (!done->outcome) {
                 require(sample && done->outcome.error().reason == status::expired, "worker failed");
                 ++expired;
+                if (o.samples) outcomes[i] = 'E';
+                miss(1);
                 return;
             }
             require(*done->outcome == i, "wrong result token");
@@ -202,6 +221,8 @@ int run(Options o) {
             if (start >= deadline) {
                 require(sample, "expired during warmup");
                 ++rejected;
+                if (o.samples) outcomes[i] = 'R';
+                miss(1);
                 return;
             }
             require(calculate(), "inline calculation failed");
@@ -218,6 +239,9 @@ int run(Options o) {
         if (!sample) return;
         ++verified;
         late += end >= deadline;
+        if (o.samples) outcomes[i] = end >= deadline ? 'L' : 'O';
+        if (end >= deadline) miss(1);
+        else consecutive = 0;
         service.add(service_ns);
         wall.add(ns(end - due));
     };
@@ -259,6 +283,7 @@ int run(Options o) {
                 release.add(ns(tick->woke - target));
                 const auto missed = std::min<std::uint64_t>(o.iterations - i, tick->skipped);
                 skipped += missed;
+                miss(static_cast<unsigned>(missed));
                 i += missed;
                 if (i == o.iterations) break;
                 request(i++, tick->scheduled, tick->deadline, true);
@@ -299,6 +324,18 @@ int run(Options o) {
               << ",\"involuntary_switches\":" << after.ru_nivcsw - before.ru_nivcsw
               << ",\"minor_faults\":" << after.ru_minflt - before.ru_minflt
               << ",\"major_faults\":" << after.ru_majflt - before.ru_majflt;
+    std::cout << ",\"max_consecutive_misses\":" << longest;
+    // Series::print sorts in place. Emit chronological evidence before sorting
+    // and only after both the timed region and allocation accounting end.
+    if (o.samples) {
+        std::cout << ",\"samples\":{\"outcomes\":\"" << outcomes << '"';
+        resume.print_raw("resume_delay_ns");
+        release.print_raw("release_delay_ns");
+        queue.print_raw("queue_ns");
+        service.print_raw("service_ns");
+        wall.print_raw("scheduled_to_completion_ns");
+        std::cout << '}';
+    }
     resume.print("resume_delay_ns");
     release.print("release_delay_ns");
     queue.print("queue_ns");

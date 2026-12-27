@@ -389,6 +389,76 @@ void bulk_chunks(const Runtime& rt) {
     check(field(graph.diagnostics(),"replay_calls")==0);
 }
 
+#ifdef AXON_HAS_CUDA_OPS
+void prepared_operators(const Runtime& rt) {
+    auto ctx=rt.arrays({.device=0});
+    std::array<float,4> source{-2,3,4,-5};
+    auto x=ctx.empty({nullptr,0,2,2,2,32,0,0,1});
+    auto y=ctx.empty(x.descriptor());
+    auto host=ctx.borrow({source.data(),sizeof(source),2,2,2,32,0,-1,1});
+    ctx.copy(host,x);
+    OperatorNode sum=AXON_OPERATOR_NODE_INIT;
+    sum.op=AXON_OP_ADD;
+    sum.b=0;
+    OperatorNode relu=AXON_OPERATOR_NODE_INIT;
+    relu.op=AXON_OP_RELU;
+    relu.a=1;
+    const OperatorNode nodes[]{sum,relu};
+    const Array inputs[]{x};
+    auto expect_error=[](int status,auto f) {
+        try { f(); }
+        catch (const NumericError& e) { check(e.status==status); return; }
+        check(false);
+    };
+    expect_error(AXON_ALIAS,[&]{ (void)ctx.prepare_operators(nodes,inputs,x); });
+    auto plan=ctx.prepare_operators(nodes,inputs,y,true);
+    {
+        auto reader=y.try_read();
+        check(bool(reader));
+        expect_error(AXON_NUMERIC_BUSY,[&]{plan.execute();});
+        check(y.generation()==0);
+    }
+    const auto before=ctx.diagnostics();
+    for (int i=0;i<3;++i) plan.execute();
+    check(y.generation()==3 && field(plan.diagnostics(),"completion_waits")==3);
+    check(field(plan.diagnostics(),"replay_calls")==2);
+    auto copy=plan;
+    std::exception_ptr error;
+    std::jthread worker;
+    StreamGate gate(reinterpret_cast<CUstream>(ctx.stream(0,false)));
+    worker=std::jthread([&] {
+        try {
+            // Polling the output below may briefly acquire a read lease.
+            for (;;) {
+                try { copy.execute(); break; }
+                catch (const NumericError& e) {
+                    if (e.status!=AXON_NUMERIC_BUSY || gate.release) throw;
+                    std::this_thread::yield();
+                }
+            }
+        } catch (...) { error=std::current_exception(); }
+    });
+    const auto deadline=StreamGate::Clock::now()+std::chrono::seconds(2);
+    while (y.try_read()) {
+        check(StreamGate::Clock::now()<deadline);
+        std::this_thread::yield();
+    }
+    check(y.generation()==3);
+    expect_error(AXON_NUMERIC_BUSY,[&]{ plan.execute(); });
+    expect_error(AXON_NUMERIC_BUSY,[&]{ ctx.copy(host,x); });
+    gate.open();
+    worker.join();
+    if (error) std::rethrow_exception(error);
+    check(!gate.timed_out && y.generation()==4);
+    const auto after=ctx.diagnostics();
+    check(field(after,"calls")==field(before,"calls")+8);
+    for (auto key : {"h2d_bytes","d2h_bytes","d2d_bytes","device_peak_bytes"})
+        check(field(after,key)==field(before,key));
+    ctx.to_host(y,host);
+    check(source==std::array<float,4>{0,6,8,0});
+}
+#endif
+
 int run() {
     const auto rc=cuInit(0);
     if (rc==CUDA_ERROR_NO_DEVICE) return 77;
@@ -414,6 +484,9 @@ int run() {
         spectrum<double>(rt,mode,true,capable);
     }
     concurrent_slots(rt);
+#ifdef AXON_HAS_CUDA_OPS
+    prepared_operators(rt);
+#endif
     real_offset<float>(rt,capable);
     real_offset<double>(rt,capable);
     inverse_real(rt,capable);

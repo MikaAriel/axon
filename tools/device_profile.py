@@ -17,6 +17,8 @@ from device_legacy import check_pi, import_pi
 
 SCHEMA = "axon.device-run.v1"
 RULES = "axon.device-rules.v1"
+# Limit optional retained integer series across all rounds, including traces.
+MAX_RAW_VALUES = 1_000_000
 MODES = ("direct", "heap", "legacy", "frame", "fixed", "local", "worker")
 METRICS = ("frame_payload_bytes", "request_slots", "worker_workspace_bytes",
            "peak_managed_bytes", "peak_rss_kib", "faults", "context_switches",
@@ -60,6 +62,11 @@ def schedule(settings):
         require(max(depths) <= max(queues), "largest queue cannot hold requested depths")
         cases += [(m, d, q) for m in modes if m != "direct" for d in depths for q in queues if q >= d]
     rng = random.Random(settings["seed"])
+    require(type(settings.get("raw", False)) is bool, "invalid raw setting")
+    if settings.get("raw"):
+        values = sum(d * len(timing_series(m, settings["trace"])) for m, d, _ in cases)
+        require(values * settings["rounds"] * settings["batches"] <= MAX_RAW_VALUES,
+                "too many raw timing values, split the workload into smaller records")
     for round_id in range(1, settings["rounds"] + 1):
         rng.shuffle(cases)
         for mode, depth, queue in cases:
@@ -123,6 +130,8 @@ def summarize(raw, settings, case, h):
 def collect(args):
     settings = {k: getattr(args, k) for k in ("side", "precision", "depths", "queues", "modes",
                                               "rounds", "batches", "seed", "trace")}
+    if getattr(args, "raw", False):
+        settings["raw"] = True
     cases = list(schedule(settings))
     name = target(args.target)
     build = args.build.resolve()
@@ -147,6 +156,8 @@ def collect(args):
                             *(["--trace"] if args.trace else []))
             row["after"] = thermal(h)
             row.update(summarize(raw, settings, case, h))
+            if settings.get("raw"):
+                row["raw"] = raw
             observations[case[1:]].extend(raw["observed_ns"])
         except (ValueError, OSError, KeyError, subprocess.TimeoutExpired) as e:
             trial["status"] = "incomplete"
@@ -184,9 +195,15 @@ def check(doc):
     for case, row in zip(cases, doc["runs"]):
         require(tuple(row[k] for k in ("round", "mode", "depth", "queue")) == case, "trial order mismatch")
         if "failure" in row:
+            require("raw" not in row, "unexpected raw data on failed trial")
             failures += 1
             continue
         _, m, d, _ = case
+        require(("raw" in row) == s.get("raw", False), "raw measurement missing or unexpected")
+        if "raw" in row:
+            expected = summarize(row["raw"], s, case, doc["hardware"])
+            require(canonical({k: row[k] for k in expected}) == canonical(expected),
+                    "raw data does not reproduce trial summary")
         require(re.fullmatch(r"[a-f0-9]{64}", row["source_sha256"]) and
                 isinstance(row["kernel"], str) and row["kernel"], "missing measurement identity")
         size = s["side"]**2 * (s["precision"]//8)
@@ -208,6 +225,9 @@ def check(doc):
         rows = groups.pop((item["mode"], item["depth"], item["queue"]))
         require(sum(row["requests"] for row in rows) == item["requests"], "aggregate count mismatch")
         check_times(item["observed_ns"])
+        if s.get("raw"):
+            combined = distribution(t for row in rows for t in row["raw"]["observed_ns"])
+            require(item["observed_ns"] == combined, "raw aggregate mismatch")
         for k, x in item["observed_ns"].items():
             values = [row["timing"]["observed_ns"][k] for row in rows]
             require(min(values) <= x <= max(values) and (k != "p100" or x == max(values)), "aggregate mismatch")
@@ -224,6 +244,70 @@ def overview(doc):
                       and all(row[k] == item[k] for k in key))
         print(f"{item['mode']:7} depth={item['depth']} queue={item['queue']} "
               f"p99_us={item['observed_ns']['p99']/1000:.3f} req_s={item['requests']*1e9/elapsed:.1f}")
+
+
+def check_periodic(doc):
+    """Replay absolute-period accounting from axon_periodic_bench --samples."""
+    raw = doc["samples"]
+    marks = raw["outcomes"]
+    period, count = doc["period_ns"], doc["iterations"]
+    require(type(period) is int and period > 0 and type(count) is int and 0 < count <= 1_800_000,
+            "invalid period or release count")
+    require(type(doc["guard_us"]) is int and 0 <= doc["guard_us"]*1000 < period,
+            "invalid spin guard")
+    require(isinstance(marks, str) and len(marks) == count and set(marks) <= set("SRELO"),
+            "invalid outcomes")
+    require(doc["dispatch"] in ("slot", "inline"), "invalid dispatch")
+    skipped, rejected, expired, late, ontime = (marks.count(key) for key in "SRELO")
+    verified = late + ontime
+    slots = verified + expired if doc["dispatch"] == "slot" else 0
+    require(doc["dispatch"] == "slot" or not expired, "inline execution cannot expire in queue")
+    tally = dict(skipped_releases=skipped, expired_before_submission=rejected,
+                 expired_before_dispatch=expired, completed_late=late, on_time_verified=ontime,
+                 verified=verified, accepted_slots=slots, returned_slots=slots,
+                 deadline_misses=count - ontime,
+                 max_consecutive_misses=max(map(len, marks.split("O"))))
+    for key, value in tally.items():
+        require(type(doc[key]) is int and doc[key] == value, "periodic outcome mismatch: " + key)
+    # One wait can skip several releases. Its reported delay is relative to
+    # the *first* pending release, prior to skipping. A final wait can span
+    # the entire remainder of the measurement.
+    waits = count - skipped + int(marks.endswith("S"))
+    for key, expected in (("resume_delay_ns", waits), ("release_delay_ns", waits),
+                          ("queue_ns", slots), ("service_ns", verified),
+                          ("scheduled_to_completion_ns", verified)):
+        values = raw[key]
+        require(isinstance(values, list) and len(values) == expected and
+                all(type(x) is int and x >= 0 for x in values), "bad periodic series: " + key)
+        summary = None
+        if expected:
+            ordered = sorted(values)
+            summary = dict(count=expected, max=ordered[-1])
+            for rank, label in ((500, "p50"), (990, "p99"), (999, "p999")):
+                summary[label] = ordered[(expected*rank - 1)//1000]
+        require(doc[key] == summary, "periodic percentile mismatch: " + key)
+    index = done = queued = 0
+    for resume, delay in zip(raw["resume_delay_ns"], raw["release_delay_ns"]):
+        require(resume <= delay + doc["guard_us"]*1000, "resume after release")
+        remaining = count - index
+        jump = min(remaining, delay // period)
+        require(marks[index:index+jump] == "S"*jump, "skipped release mismatch")
+        index += jump
+        if index == count:
+            break
+        state = marks[index]
+        require(state != "S", "unexpected skipped release")
+        index += 1
+        if state in "LO":
+            wall = raw["scheduled_to_completion_ns"][done]
+            queue = raw["queue_ns"][queued] if slots else 0
+            require((wall >= period) == (state == "L") and
+                    wall >= delay % period + queue + raw["service_ns"][done], "completion time mismatch")
+            done += 1
+        if slots and state != "R":
+            queued += 1
+    require(index == count and done == verified and queued == slots, "incomplete periodic replay")
+    return tally
 
 
 def verify_rules(file, root):
@@ -313,10 +397,13 @@ def main():
     run.add_argument("--batches", type=int, default=120)
     run.add_argument("--seed", type=int, default=1)
     run.add_argument("--trace", action="store_true")
+    run.add_argument("--raw", action="store_true",
+                     help="retain and verify per-request timings (up to 1,000,000 values)")
     legacy = sub.add_parser("import")
     legacy.add_argument("directory", type=Path)
     legacy.add_argument("file", type=Path)
     sub.add_parser("check").add_argument("file", type=Path)
+    sub.add_parser("check-periodic", help="verify axon_periodic_bench --samples JSON").add_argument("file", type=Path)
     review = sub.add_parser("review")
     review.add_argument("file", type=Path)
     review.add_argument("root", type=Path)
@@ -324,6 +411,9 @@ def main():
     page.add_argument("root", type=Path)
     page.add_argument("--check", action="store_true")
     args = parser.parse_args()
+    if args.command == "check-periodic":
+        print(json.dumps(check_periodic(json.loads(args.file.read_bytes())), sort_keys=True))
+        return 0
     if args.command == "review":
         verify_rules(args.file, args.root)
         return 0
@@ -344,5 +434,5 @@ def main():
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except (ValueError, OSError, KeyError, TypeError, subprocess.TimeoutExpired) as exc:
+    except (ValueError, OSError, KeyError, IndexError, TypeError, subprocess.TimeoutExpired) as exc:
         sys.exit(f"device_profile: {exc}")

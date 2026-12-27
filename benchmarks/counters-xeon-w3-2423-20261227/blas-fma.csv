@@ -1,0 +1,5 @@
+symbol,ymm_fma_lines,zmm_fma_lines
+sgemm_kernel_HASWELL,506,0
+sgemm_kernel_SKYLAKEX,132,1317
+dgemm_kernel_HASWELL,1125,0
+dgemm_kernel_SKYLAKEX,86,384

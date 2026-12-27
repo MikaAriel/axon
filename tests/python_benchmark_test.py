@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -17,12 +18,94 @@ TOOLS = Path(__file__).resolve().parents[1] / "tools"
 sys.path.insert(0, str(TOOLS))
 import benchmark_features as features
 import benchmark_python as bench
+import _axon_environment as environment
 
 
 def collect(*flags):
+    if os.environ.get("AXON_TEST_PMU") != "1" and "--no-counters" not in flags:
+        flags = (*flags, "--no-counters")
     cmd = [sys.executable, "-B", str(TOOLS / "benchmark_python.py"), "--quick", "--json",
            "--counts", "1", "8", "--pairs", "1", "--iterations", "3", "--rounds", "2", *flags]
     return json.loads(subprocess.check_output(cmd, timeout=30))
+
+
+class ArmIdentityTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        (self.root / "firmware/acpi").mkdir(parents=True)
+        self.write("class/dmi/id/sys_vendor", "Example")
+        self.write("class/dmi/id/product_name", "Board")
+        self.midr = "devices/system/cpu/cpu{}/regs/identification/midr_el1"
+        self.write(self.midr.format(0), "0x00000000410fd871")
+        self.write(self.midr.format(1), "0x00000000410fd851")
+
+    def write(self, relative, value):
+        path = self.root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(value + "\n")
+
+    def key(self, cpus=(0, 1), isa="fp asimd sve"):
+        return environment._arm_acpi_key(cpus, ["Features : " + isa], self.root)
+
+    def test_acpi_key_binds_board_affinity_core_type_and_isa(self):
+        key = self.key()
+        self.assertRegex(key, r"^[a-f0-9]{16}$")
+        self.assertEqual(key, self.key(isa="sve fp asimd"))
+        self.assertNotEqual(key, self.key(cpus=[1]))
+        self.assertNotEqual(key, self.key(isa="fp asimd"))
+        self.write(self.midr.format(0), "0x410fd851")
+        changed = self.key()
+        self.assertNotEqual(key, changed)
+        self.write("class/dmi/id/product_name", "Different board")
+        self.assertNotEqual(changed, self.key())
+
+    def test_unidentified_arm_is_not_reusable(self):
+        self.assertEqual(self.key(cpus=[0, 2]), "")
+        self.assertEqual(self.key(isa=""), "")
+        for value in ("0", "not a register", "0x123456789"):
+            self.write(self.midr.format(1), value)
+            self.assertEqual(self.key(), "")
+        self.write(self.midr.format(1), "0x410fd851")
+        self.write("class/dmi/id/product_name", "To Be Filled By O.E.M.")
+        self.assertEqual(self.key(), "")
+        self.write("class/dmi/id/product_name", "Board")
+        (self.root / "firmware/acpi").rmdir()
+        self.assertEqual(self.key(), "")
+
+    def test_native_key_has_priority_and_other_architectures_do_not_use_dmi(self):
+        module = SimpleNamespace(hardware_key="native", math_build_id="test", __file__=__file__)
+        with patch.object(environment, "_arm_acpi_key", return_value="acpi") as fallback, \
+                patch.object(environment.platform, "machine", return_value="aarch64") as arch, \
+                patch.object(environment.sysconfig, "get_platform", return_value="linux-aarch64"):
+            self.assertEqual(environment.get_environment(module, np)["hardware_key"], "native")
+            module.hardware_key = ""
+            arch.return_value = "x86_64"
+            self.assertEqual(environment.get_environment(module, np)["hardware_key"], "")
+            fallback.assert_not_called()
+            arch.return_value = "aarch64"
+            self.assertEqual(environment.get_environment(module, np)["hardware_key"], "acpi")
+
+
+class CounterFreeBenchmarkTests(unittest.TestCase):
+    def test_explicit_opt_out(self):
+        doc = collect("--no-counters")
+        self.assertIs(doc["counters_requested"], False)
+        self.assertEqual(doc["counters"], {"status": "disabled"})
+        bench.validate_python(doc)
+        for field, value in (("counters_requested", True), ("counters_requested", 0),
+                             ("counters", {"status": "disabled", "cycles": 0})):
+            bad = dict(doc, **{field: value})
+            bad["fingerprint"] = bench.fingerprint(bad)
+            with self.assertRaises(ValueError):
+                bench.validate_python(bad)
+
+    def test_suite_forwards_opt_out_to_matrix_only(self):
+        jobs = list(features.python_instruments(False, True, True))
+        self.assertEqual([job[1] for job in jobs if "--no-counters" in job],
+                         ["python-f32.json", "python-f64.json"])
+        self.assertFalse(any("--no-counters" in job for job in features.python_instruments()))
 
 
 class PythonBenchmarkTests(unittest.TestCase):
@@ -112,10 +195,13 @@ class PythonBenchmarkTests(unittest.TestCase):
                 plan.counters(1)
             out.setflags(write=True)
             out.fill(np.nan)
-            row = plan.counters(5)
-            self.assertEqual(row["iterations"], 5)
-            self.assertGreater(row["elapsed_ns"], 0)
-            self.assertEqual(set(row["events"]), bench.EVENTS)
+            if os.environ.get("AXON_TEST_PMU") == "1":
+                row = plan.counters(5)
+                self.assertEqual(row["iterations"], 5)
+                self.assertGreater(row["elapsed_ns"], 0)
+                self.assertEqual(set(row["events"]), bench.EVENTS)
+            else:
+                plan.execute()
             np.testing.assert_array_equal(out, a @ b)
             b[0] += 1
             np.testing.assert_array_equal(plan.execute(), a @ b)
@@ -123,6 +209,14 @@ class PythonBenchmarkTests(unittest.TestCase):
     def test_missing_counters_are_not_zero_counts(self):
         doc = copy.deepcopy(self.doc)
         self.assertTrue(doc["counters_available"])
+        if not doc["counters_requested"]:
+            doc["counters_requested"] = True
+            doc["counters"] = {
+                name: dict(iterations=min(1024, doc["products_per_round"]), elapsed_ns=1,
+                           provider="axon" if name == "direct" else doc["provider"],
+                           verified=True, kernel="fixture", events={k: {} for k in bench.EVENTS})
+                for name in ("direct", "prepared")
+            }
         for path in ("direct", "prepared"):
             for event in doc["counters"][path]["events"].values():
                 event.update(status="denied", errno=errno.EACCES, enabled_ns=0, running_ns=0,

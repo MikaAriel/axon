@@ -6,6 +6,8 @@ Python이 입력을 준비하고 C++이 배열 단위로 계산한다. CPython �
 
 ## 빌드와 설치
 
+Linux에서 내장 CPU 연산만 사용한다면 [pip 설치와 격리 환경 검증](install-python.ko.md)을 참고한다. 외부 공급자 또는 CUDA를 사용하려면 아래와 같이 빌드한다.
+
 CPython 3.10 이상, 같은 버전의 개발 헤더, NumPy가 필요하다. 가상 환경을 사용한다면 먼저 활성화한다. 기본 빌드에서는 `AXON_WITH_PYTHON=OFF`다. 확장 모듈은 C++ 런타임에 직접 연결하므로 `AXON_WITH_RUNTIME_C`를 꺼도 사용할 수 있다.
 
 ```bash
@@ -57,7 +59,7 @@ for weight in (1, 2, 3):
 print(pool.stats())
 ```
 
-`prepare_matmul(a, b, out=None, *, provider="axon")`은 처음 준비할 때 모듈의 CPU 런타임을 초기화한다. 준비한 계획은 입력과 출력 배열을 강하게 참조한다. 이후 호출은 그 배열의 현재 값을 읽는다. 변수에 다른 배열을 대입해도 기존 계획은 바뀌지 않는다. 새 배열에는 새 계획을 만든다. `out`을 생략하면 준비 시 한 번 확보하며 `plan.out`으로 접근한다.
+`prepare_matmul(a, b, out=None, *, provider="axon")`은 모듈을 가져올 때 하드웨어 식별용으로 초기화한 기본 CPU 런타임을 재사용한다. 준비한 계획은 입력과 출력 배열을 강하게 참조한다. 이후 호출은 그 배열의 현재 값을 읽는다. 변수에 다른 배열을 대입해도 기존 계획은 바뀌지 않는다. 새 배열에는 새 계획을 만든다. `out`을 생략하면 준비 시 한 번 확보하며 `plan.out`으로 접근한다.
 
 기본 제공자는 내장 AXON이다. `provider="auto"`는 빌드 및 실행 환경에서 제공되는 후보를 비교할 수 있다. `"openblas"` 또는 `"onemkl"`은 해당 [수치 모듈](numeric-kernels.ko.md)을 명시적으로 요구한다. 모듈 파일과 종속 라이브러리를 별도로 배포해야 한다. 선택 결과는 `plan.provider`, `plan.kernel`에 표시된다. 실행 중 다시 보정하지 않는다.
 
@@ -114,12 +116,70 @@ np.testing.assert_array_equal(plan.execute(), np.full((256, 1), 6, dtype=np.floa
 
 `Runtime`은 준비할 때 설정을 고른다. `execute()`는 같은 네이티브 객체를 호출한다. `out`을 지정하면 해당 배열을 쓰고, 생략하면 지정한 풀에서 출력 하나를 빌린다. 입력과 출력의 배치나 참조 수명에 관한 조건은 `axon.prepare_matmul`과 같다.
 
-- `expected_calls`는 이 계획을 사용할 횟수다. 같은 모듈의 CPU 런타임이 아직 초기화되지 않았으면 `cold_calls`, 이미 초기화했다면 `warm_calls`를 사용한다. 측정 범위 안에서 기준에 도달하면 `prepared`, 도달하지 못했거나 기준을 찾지 못했으면 `direct`를 선택한다. `direct`도 배열을 보관하며 호출마다 내장 커널을 선택한다. `prepared`는 커널과 실행 자원을 미리 준비한다.
-- 일치하는 규칙이 없거나 최대 측정 횟수를 넘으면 한 번만 쓸 때는 직접 실행하고, 반복할 때는 네이티브 계획을 만든다. 네이티브 자동 보정이 생략되는 20회 미만에서는 내장 경로를 쓴다. 이 값은 외부 제공자 비교를 시작하는 조건이다. CPU마다 측정한 손익분기점은 별도로 보관한다.
+- `expected_calls`는 이 계획을 사용할 횟수다. 해당 CPU 런타임에서 처음 계획을 준비할 때는 `cold_calls`, 이미 준비한 적이 있다면 `warm_calls`를 사용한다. 측정 범위 안에서 기준에 도달하면 `prepared`, 도달하지 못했거나 기준을 찾지 못했으면 `direct`를 선택한다. `direct`도 배열을 보관하며 호출마다 내장 커널을 선택한다. `prepared`는 커널과 실행 자원을 미리 준비한다.
+- 일치하는 규칙이 없거나 최대 측정 횟수를 넘으면 한 번만 쓸 때는 직접 실행하고, 반복할 때는 네이티브 계획을 만든다. 기본 설정은 미측정 조건에 내장 경로를 사용한다. 외부 제공자와 커널을 새로 비교하려면 별도 준비 과정에서 보정을 활성화한다.
 - `method="prepared"` 또는 `"direct"`, `provider="axon"`, `"auto"`, `"openblas"`, `"onemkl"`을 지정하면 CPU 프로파일보다 우선한다. 직접 실행에는 내장 AXON만 쓸 수 있다. 제공자나 커널이 측정 당시와 달라지면 검토한 준비 경로의 생성을 거부한다. `plan.diagnostics()`는 JSON 문자열이다. 로컬 라이브러리 경로가 포함될 수 있어 공개 파일에 그대로 붙이지 않는다.
 - `device="cpu"`가 기본이다. CUDA 빌드에서 `device="cuda"`는 0번 장치에 실행을 요청한다. `device="auto"`는 준비 중 합성 배열로 CPU와 CUDA를 비교한다. 초기화, 첫 실행, 반복 실행, 호스트 전송 및 예상 호출 횟수를 반영한다. 독립적인 3차원 오른쪽 입력은 이 두 경로에서 지원하지 않는다. 장치가 없거나 보정 예산이 부족하면 오류를 반환한다. 실행 중에 장치를 바꾸지 않는다.
 - `realtime=True`는 명시한 출력이나 고정 풀이 필요하다. CPU 내장 계획을 준비하고 Python 프로파일 읽기와 장치 비교를 생략한다. Python 스케줄링과 GIL 재획득 시간은 여전히 포함된다. 마감 검증에는 [네이티브 RT 도구](../tools/rt_scaling.py)를 사용한다.
 - `runtime.hints`에는 해당 시험의 크기와 데이터 배치에서 관측한 풀·출력 재사용, 일괄 호출, 작업자 수 정보가 들어갈 수 있다. 애플리케이션의 스레드 수, CPU 배치, BLAS 설정은 자동 변경하지 않는다.
+
+### 준비 비용과 재사용
+
+`Runtime`은 기본적으로 CPU 실행 계획을 최대 32개까지 최근 사용 순서로 보관한다. `cache_size=0`으로 끌 수 있다. 캐시는 배열에 연결하기 전의 네이티브 계획만 보관한다. 입력의 크기·정밀도·정렬, 배치, 호출 횟수, 공급자, CPU 어피니티와 반올림 모드가 맞는지 확인한다. 외부 모듈 경로와 종속 파일도 확인한다. 새 배열에는 준비를 다시 요청한다. 기존 계획이 새 배열을 자동으로 참조하지 않는다.
+
+`runtime.last_selection`은 가장 최근 준비의 선택 이유, 방법, 공급자, 커널, 장치, 메모리 캐시 상태와 준비 시간을 제공한다. `plan.cache_hit`은 메모리 캐시 재사용 여부다. `plan.diagnostics()`의 `cache`와 `kernel_cache`는 원래 네이티브 계획을 만들 때의 디스크 캐시 상태다. `runtime.clear_cache()`는 해당 Runtime의 CPU 캐시만 비우며 이미 받은 계획이나 디스크 파일을 없애지 않는다. 장비 제한이나 외부 메모리 정책이 바뀌면 Runtime을 다시 만든다.
+
+```python
+from pathlib import Path
+import numpy as np
+import axon
+
+folder = Path.home() / ".cache" / "axon"
+folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+a = np.ones((128, 128), dtype="f")
+b = a.copy()
+out = np.empty_like(a)
+rt = axon.Runtime(profile="off", cache_directory=folder, calibrate=True,
+                  tune_kernels=True, calibration_budget_bytes=4 * 1024**2)
+plan = rt.prepare_matmul(a, b, out, expected_calls=10000)
+print(rt.last_selection)
+plan.execute()
+
+# 이후 시작에서는 기존 기록을 읽고, 일치하지 않으면 기본 구현을 사용한다.
+reader = axon.Runtime(cache_directory=folder, cache_only=True, tune_kernels=True)
+again = reader.prepare_matmul(a, b, out, expected_calls=10000)
+np.testing.assert_array_equal(again.execute(), a @ b)
+```
+
+- `cache_directory`는 실행 사용자가 소유하고 다른 사용자가 쓸 수 없는 기존 디렉터리다. 경로만 설정하면 자동 선택 시 기록을 읽는다. `cache_only=True`는 명시적 자동 공급자 선택에서도 새 보정을 막는다. 기록은 C++ 수치 캐시와 공유한다. 검토한 Python 프로파일과는 저장 형식과 용도가 다르다.
+- `calibrate=True`는 일치하는 프로파일이 없는 반복 작업에서 공급자 비교를 허용한다. `tune_kernels=True`는 내장 커널 비교를 추가한다. 경로를 지정하지 않고 커널 비교를 요청해도 준비 중 보정이 발생할 수 있다. 호출 수가 20회 미만이면 새 수치 비교를 생략한다. 일치하는 프로파일보다 특정 공급자 비교를 우선하려면 `provider="auto"`를 명시한다.
+- `prepare_budget_us`의 기본값 0은 시간 제한 없음이다. 양수는 보정 중 선택 작업에 적용하는 협력적 한도다. 모듈 로딩을 강제로 중단하지 않는다. 새 프로세스에서 대형 BLAS 파일 지문을 검증하는 비용도 고려한다. RT 모드는 디스크 보정과 장치 선택을 허용하지 않는다.
+- [종단간 측정](benchmark-python-total.ko.md)은 새 프로세스에서 첫 준비와 반복 준비, 실행 및 해제 시간을 나눠 기록한다. [CUDA 메모리와 그래프](python-device.ko.md)는 고정 호스트 메모리와 장치 상주 배열을 설명한다.
+
+### 작업 공간과 입력 수명
+
+```python
+import numpy as np
+import axon
+
+a = np.ones((64, 64), dtype="f")
+b = np.eye(64, dtype="f")
+pool = axon.BufferPool(64 * 64 * 4, slots=3)
+rt = axon.Runtime(realtime=True, pool=pool)
+chain = rt.prepare_chain([a, b, b, b, b], expected_calls=1000)
+assert chain.execute() is chain.out
+np.testing.assert_array_equal(chain.out, a)
+del chain
+
+slots = rt.prepare_slots([(a, b), (a, b)], expected_calls=1000)
+first = slots[0].execute()
+second = slots[1].execute()
+assert not np.shares_memory(first, second)
+```
+
+`prepare_chain`은 2차원 행렬을 왼쪽부터 차례로 곱한다. 외부에 노출하지 않는 중간 결과는 최대 두 블록을 번갈아 사용한다. `axon.graph`는 기존대로 각 계획의 출력을 남긴다. `prepare_slots`는 입력 쌍마다 별도 출력이 있는 계획을 준비한다. 소비자가 결과를 읽는 동안 호출자가 같은 슬롯을 다시 사용하지 않아야 한다. 풀 고갈 시 `BlockingIOError`를 반환한다.
+
+SIMD 행렬곱을 사용할 수 있다면 `rt.prepare_matmul(a, b, pack_b="always")`로 매번 갱신되는 B를 열 블록별로 복사할 수 있다. `pack_b="snapshot"`은 준비 시점의 B 전체를 패킹한다. 이후 원래 B의 변화는 반영되지 않는다. 두 모드 모두 2차원 B와 내장 CPU 커널이 필요하고, 자동으로 스냅샷을 만들지 않는다. 풀을 지정하면 출력 외에 패킹용 블록 하나가 필요하다. RT에서 패킹하려면 고정 풀을 제공한다. `packed_bytes`로 필요한 바이트 수를 확인한다.
 
 ## 1차원 FFT
 
@@ -134,7 +194,36 @@ forward.execute()
 np.testing.assert_allclose(inverse.execute(), x, atol=0.001)
 ```
 
-길이는 2의 거듭제곱이어야 한다. `fft`와 `ifft`는 1차원 `complex64` 또는 `complex128`을 쓴다. `rfft`는 실수 N개를 같은 정밀도의 복소수 N/2+1개로 변환한다. 길이 1에서는 복소수 하나를 출력한다. `irfft`는 반대 방향으로 변환한다. `out`에 재사용할 배열을 넘길 수 있다. 제공자는 `axon`, `auto`, `onemkl`이다. `axon.graph`는 현재 `MatmulPlan`만 받는다.
+길이는 2의 거듭제곱이어야 한다. `fft`와 `ifft`는 1차원 `complex64` 또는 `complex128`을 쓴다. `rfft`는 실수 N개를 같은 정밀도의 복소수 N/2+1개로 변환한다. 길이 1에서는 복소수 하나를 출력한다. `irfft`는 반대 방향으로 변환한다. `out`에 재사용할 배열을 넘길 수 있다. 제공자는 `axon`, `auto`, `onemkl`이다. `axon.graph`는 CPU의 `MatmulPlan`과 `FFTPlan`을 함께 받는다.
+
+### 행렬곱에서 실수 FFT로 연결하기
+
+아래 예제는 3채널 입력을 가중합한 직후 같은 풀 블록에서 FFT 입력을 읽는다. 가중합과 FFT 사이의 복사는 없다. 실행 중에는 입력·중간 결과·출력을 다른 스레드에서 수정하지 않는다.
+
+```python
+n = 1024
+pool = axon.BufferPool(block_bytes=3 * n * 4, slots=4)
+frame = pool.empty((n, 3), dtype=np.float32)
+weights = np.array([1, -0.5, 0.25], dtype=np.float32)
+work = pool.empty(n, dtype=np.float32)
+spectrum = pool.empty(n // 2 + 1, dtype=np.complex64)
+magnitude = pool.empty(n // 2 + 1, dtype=np.float32)
+mix = axon.prepare_matmul(frame, weights, out=work)
+fft = axon.prepare_fft(work, out=spectrum, op="rfft")
+graph = axon.graph([mix, fft])
+
+def peak(samples):
+    np.copyto(frame, samples)
+    np.abs(graph.execute(), out=magnitude)
+    return int(np.argmax(magnitude))
+```
+
+[프레임 측정기](../tools/benchmark_signal.py)는 NumPy 2 이상의 출력 버퍼를 사용한다. 시드를 고정한 4개 신호를 순환하고 실행 순서를 라운드마다 뒤집는다. 입력 복사부터 피크 위치를 얻을 때까지 시간을 잰다. 각 경로의 첫 프레임과 준비 비용은 반복 분포와 분리한다. 첫 프레임을 재기 전에 참조 스펙트럼을 계산하므로 라이브러리 최초 로드 시간은 포함하지 않는다. 피크와 스펙트럼 오차 검증은 측정 구간 밖에서 실행한다. 센서 읽기나 통신 대기는 포함하지 않는다.
+
+```bash
+python3 -B tools/benchmark_signal.py --size 1024 --precision 32 --rounds 6 --samples 100 > frame.json
+python3 -B tools/benchmark_signal.py --check frame.json
+```
 
 ## Python 프로파일
 
@@ -143,13 +232,21 @@ np.testing.assert_allclose(inverse.execute(), x, atol=0.001)
 ```bash
 target=board-a
 run="build-python/measure-$(date -u +%Y%m%dT%H%M%SZ)"
-python3 tools/benchmark_features.py build-python "$run" --suite python
+export PYTHONPATH="$PWD/build-python${PYTHONPATH:+:$PYTHONPATH}"
+python3 tools/benchmark_features.py build-python "$run" --suite python --no-counters
 file=$(python3 tools/python_profile.py pack "$run" --target "$target")
 python3 tools/python_profile.py check "$file"
 python3 tools/profile_catalog.py --kind python --json
 python3 tools/python_profile.py review "$file" --local --policy "$run/local.json"
 python3 tools/python_profile.py verify "$file" --local --policy "$run/local.json"
+python3 tools/replay_python_profile.py "$file" --local --policy "$run/local.json" > "$run/replay.json"
 ```
+
+`--no-counters`를 사용하면 CPU 성능 이벤트를 열지 않고 `counters_requested=false`와 `status=disabled`를 기록한다. 권한 거부와 구분할 수 있다. 이 옵션은 Python 전용 수집과 개별 `benchmark_python.py`에 적용된다. GPU도 측정하려면 Python 전용 수집 명령에 `--cuda`를 추가한다.
+
+`verify`는 원자료에서 정책을 다시 계산해 대조한다. `replay_python_profile.py`는 같은 장비와 CPU 허용 목록에서 실행한다. 규칙마다 새 Python 프로세스를 열어 처음과 초기화 후에 기록된 최대 호출 수를 `expected_calls`로 전달한다. 매 단계에서 입력을 세 번 바꿔 실행하고 출력 배열과 값을 확인한다. 측정 범위 밖의 호출 수와 사용자가 지정한 제공자도 확인한다. 재생 결과는 동작 검증용이다. [장치별 원자료와 재생 기록](../benchmarks/python-fleet-20261227/)에서 예를 볼 수 있다.
+
+Linux AArch64에서 기본 하드웨어 키가 없고 ACPI로 부팅한 경우 Python은 DMI 제조사·제품, 허용 CPU별 MIDR, 명령어 기능, 물리 메모리와 커널 버전의 해시로 장치를 구분한다. 식별에 필요한 값이 없으면 정책 생성을 거부한다.
 
 `pack`은 측정 파일과 매니페스트의 체크섬을 대조한다. 기본 저장 위치는 `benchmarks/python/<target>/<UTC>.json`이다. 별도 저장소는 `--root`로 지정한다. 원하는 크기로 실행한 `benchmark_python.py --json` 파일 하나도 입력할 수 있다. 전체 수집에는 다음 항목이 들어간다.
 
@@ -182,3 +279,5 @@ export AXON_PYTHON_PROFILE="$PWD/$policy"
 ```
 
 `python3 tools/profile_catalog.py --json`은 기존 장치·RT·Python 파일의 고유 검증기를 거쳐 하드웨어, 런타임, 수치 연산, Python, RT, 원본 정보를 함께 표시한다. 과거 보드 기록, 가상 머신의 호스트 배치 검증 여부와 누락 횟수는 원래 기록을 따른다.
+
+[온도 센서 실습](sensor.ko.md)에서는 장치 입력, 재사용하는 FFT 계획, 원격 응답을 연결하고 각 구간의 시간을 따로 기록한다.

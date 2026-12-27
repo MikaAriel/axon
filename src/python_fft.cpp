@@ -6,6 +6,7 @@
 #define PY_ARRAY_UNIQUE_SYMBOL AXON_PY_ARRAY_API
 #include <numpy/arrayobject.h>
 #include <axon/runtime.hpp>
+#include "python_graph.hpp"
 
 #include <algorithm>
 #include <array>
@@ -75,19 +76,31 @@ void destroy(PyObject* obj) {
     Py_DECREF(type);
 }
 
+bool ready(const void* ptr) {
+    const auto& state = *static_cast<const State*>(ptr);
+    if (state.running)
+        PyErr_SetString(PyExc_BlockingIOError, "FFT plan already executing");
+    else if (!state.input.current() || !state.output.current() || !PyArray_ISWRITEABLE(state.output.array))
+        PyErr_SetString(PyExc_ValueError, "FFT buffer address, shape, dtype, layout or writeability changed");
+    else return true;
+    return false;
+}
+
+int run(void* ptr) noexcept {
+    auto& state = *static_cast<State*>(ptr);
+    const auto& a = state.input;
+    const auto& out = state.output;
+    return state.plan.execute(a.data, a.scalars, nullptr, 0, out.data, out.scalars);
+}
+
 PyObject* execute(PyObject* obj, PyObject*) {
     auto* h = reinterpret_cast<FFTPlan*>(obj);
     auto& state = *h->state;
-    if (state.running)
-        return PyErr_Format(PyExc_BlockingIOError, "FFT plan already executing");
-    const auto& a = state.input;
-    const auto& out = state.output;
-    if (!a.current() || !out.current() || !PyArray_ISWRITEABLE(out.array))
-        return PyErr_Format(PyExc_ValueError, "FFT buffer address, shape, dtype, layout or writeability changed");
+    if (!ready(&state)) return nullptr;
     state.running = true;
     int code;
     Py_BEGIN_ALLOW_THREADS
-    code = state.plan.execute(a.data, a.scalars, nullptr, 0, out.data, out.scalars);
+    code = run(&state);
     Py_END_ALLOW_THREADS
     state.running = false;
     if (code != AXON_OK)
@@ -205,7 +218,12 @@ PyMethodDef factory{
 };
 } // namespace
 
-int axon_python_register_fft(PyObject* module) {
+AxonPythonStep axon_python_fft_step(PyObject* plan) {
+    auto* h = reinterpret_cast<FFTPlan*>(plan);
+    return {h->state, &h->state->running, h->output, ready, run};
+}
+
+int axon_python_register_fft(PyObject* module, PyObject** fft_type) {
     PyType_Slot slots[] = {
         {Py_tp_dealloc, reinterpret_cast<void*>(destroy)},
         {Py_tp_traverse, reinterpret_cast<void*>(traverse)},
@@ -222,6 +240,7 @@ int axon_python_register_fft(PyObject* module) {
     auto* type = PyType_FromModuleAndSpec(module, &spec, nullptr);
     if (!type) return -1;
     const int added = PyModule_AddObjectRef(module, "FFTPlan", type);
+    if (added == 0) *fft_type = Py_NewRef(type);
     auto* name = added == 0 ? PyModule_GetNameObject(module) : nullptr;
     auto* fn = name ? PyCFunction_NewEx(&factory, type, name) : nullptr;
     Py_XDECREF(name);

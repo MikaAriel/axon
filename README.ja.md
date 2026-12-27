@@ -95,15 +95,15 @@ cmake --build build/demo --parallel 2
 
 Python で処理の流れを制御し、AXON の CPython 拡張モジュールで NumPy 配列を処理します。例えば、256 個のセンサーからそれぞれ 3 つの測定値を受け取り、同じ重みを適用する場合は行列全体を一度に渡します。AXON は入力を直接読み、指定した出力配列に結果を書き込みます。
 
-CPython 3.10 以上、対応する開発用ヘッダー、NumPy がそろった環境でビルドします。
+Linux で内蔵 CPU カーネルを使う場合は、AXON のソースルートで [Python パッケージ](docs/install-python.ko.md)をインストールします。CPython 3.10 以上、対応する開発用ヘッダー、C++23 コンパイラーが必要です。NumPy 2.x もインストールされます。
 
 ```bash
-cmake -S . -B build-python -DCMAKE_BUILD_TYPE=Release \
-  -DAXON_WITH_BULK=OFF -DAXON_WITH_PYTHON=ON -DBUILD_TESTING=OFF \
-  -DPython3_EXECUTABLE="$(command -v python3)"
-cmake --build build-python --target axon_python --parallel 2
-export PYTHONPATH="$PWD/build-python${PYTHONPATH:+:$PYTHONPATH}"
+python3 -m venv .venv
+. .venv/bin/activate
+CMAKE_BUILD_PARALLEL_LEVEL=2 python -m pip install .
 ```
+
+CUDA や外部 BLAS を使う場合は [CMake ビルド](docs/python.ko.md#빌드와-설치)で必要なモジュールを有効にします。
 
 ```python
 import axon
@@ -123,13 +123,24 @@ for weights in ((1, 2, 3), (3, 2, 1)):
 
 1 回の計算には `axon.matmul(a, x, out=out)` を使います。繰り返し処理では `prepare_matmul` がカーネルを選択し、配列を保持します。同じ配列の値を更新して `execute()` を呼びます。選択結果は `plan.provider` と `plan.kernel` で確認できます。
 
-複数の行列を 3 次元配列にまとめて渡せます。`axon.graph([p1, p2])` は準備済みの演算を順に実行し、前の演算の出力を次の入力として使えます。実行全体に対して GIL を一度だけ解放します。
+複数の行列は 3 次元配列にまとめて渡せます。次の例では先ほどの `out` を FFT の入力として再利用します。グラフは両方の計画のバッファを確認し、GIL を一度だけ解放して順に実行します。
+
+```python
+fft = axon.prepare_fft(out, op="rfft")
+graph = axon.graph([plan, fft])
+spectrum = graph.execute()
+print(spectrum.shape)  # (129,)
+```
 
 C 順序で連続した `float32` または `float64` の CPU 配列を使い、出力は入力と重ならないようにします。実行中は入力の変更や出力へのアクセスを避けてください。実行計画とすべてのビューが参照を解放すると、ブロックがプールに戻ります。
 
 `axon.Runtime(profile="auto", pool=pool)` の `prepare_matmul(..., expected_calls=10000)` は、予想実行回数と環境に一致するプロファイルを使って実行方法を選びます。選択結果は `plan.method` と `plan.device` で確認できます。1 次元の実数 FFT には `axon.prepare_fft(x, op="rfft")` を使います。
 
-[Python プロファイル用ツール](tools/python_profile.py) は測定記録を `benchmarks/python/<target>/<UTC>.json` に保存します。検証済みの設定ファイルは `AXON_PYTHON_PROFILE` で指定します。`python3 tools/profile_catalog.py` でデバイス、RT、Python の記録を一覧表示できます。
+[信号処理の例](docs/python.ko.md#행렬곱에서-실수-fft로-연결하기)では中間配列とスペクトルをプールから確保します。[センサーの例](docs/sensor.ko.md)では直近の温度データから周波数ごとの振幅を計算します。
+
+プロファイルにない CPU 演算には既定で内蔵カーネルを使います。`Runtime(calibrate=True)` でプロバイダーを比較できます。選択理由とキャッシュの状態は `runtime.last_selection` で確認できます。`runtime.prepare_chain` は連続した行列積の中間バッファを再利用します。[固定ホストメモリと GPU 常駐配列](docs/python-device.ko.md)は `runtime.cuda` で確保します。
+
+検証した [Python 実行ポリシー](profiles/python/)のパスを `AXON_PYTHON_PROFILE` に指定します。
 
 [使い方とバッファの寿命（韓国語）](docs/python.ko.md) · [NumPy・ctypes との性能比較](tools/benchmark_python.py)
 
@@ -163,7 +174,11 @@ C 順序で連続した `float32` または `float64` の CPU 配列を使い、
 
 自動モードで oneTBB が利用できる場合、`Runtime::prepare_numeric_batch()` はジョブ数と予想されるアイドル時間を基に逐次実行と並列実行を比較します。`run_numeric_batch()` は調整時の待ち時間を挟まずに準備した計画を実行します。
 
+`batch_capacity` と `batch_slots` で[出力の重複検査](docs/execution.ko.md)に必要な領域を事前に確保できます。連続した出力ブロックの順番が入れ替わった場合はビットマップを使い、間隔が不規則な場合はアドレス順に索引を並べて検査します。
+
 `runtime.arrays()` は既定で入力のあるデバイスを使います。ホスト入力では `ArrayContext::tune()` で転送と同期を含めた CPU と CUDA の実行コストを比較できます。`copy_never` を有効にすると、AXON によるコピーが必要な計画を拒否します。
+
+[C++ の `TuningCosts`](docs/tuning-costs.ko.md) または [Python の `tuning_costs`](docs/benchmark-python-total.ko.md) を渡すと、予想実行回数で準備・転送・再配置のコストを回収できる場合に限り、自動調整で新しい候補を探索します。
 
 ### データベース
 
@@ -194,7 +209,10 @@ add_subdirectory(axon)
 | `AXON_WITH_RUNTIME_C` | `ON` | C ランタイムと配列のブリッジ。`axon::runtime_c` を個別にリンク |
 | `AXON_WITH_PYTHON` | `OFF` | CPython 拡張モジュールによる NumPy バッファの利用 |
 | `AXON_WITH_TBB`, `AXON_WITH_OPENBLAS`, `AXON_WITH_ONEMKL` | `AUTO` | 利用可能なバッチ並列処理・数値計算モジュールの自動検出 |
+| `AXON_WITH_ARMV6_TILES` | `OFF` | ARMv6 向けの連続した正方行列用タイル積 (16³, 32³, 64³) |
+| `AXON_WITH_AVX512` | `ON` | x86-64 で AVX-512F の行列積を調整候補に追加 |
 | `AXON_WITH_CUDA` | `OFF` | [CUDA ドライバー、cuBLAS、cuFFT](docs/cuda-engine.ko.md) |
+| `AXON_WITH_CUDA_OPS` | `OFF` | CUDA ビルドで NVRTC を使い、[行演算とバッチ行列積の計 17 種](include/axon/abi/operators.h)をコンパイル |
 | `AXON_WITH_LOCAL`, `AXON_WITH_SHM_SLOTS` | `OFF` | ローカルワーカーと共有スロットを個別に有効化。共有スロットには `axon::shm_slots` を別途リンク |
 | `AXON_WITH_BULK` | `ON` | gRPC、Protobuf、yaml-cpp を使った通信と [YAML によるランタイム設定](runtime.example.yaml) |
 | `AXON_WITH_MDNS` | 環境依存 | Bulk で `avahi-core` を検出すると既定で有効 |
@@ -211,10 +229,14 @@ C では `AXON_RUNTIME_OPTIONS_INIT` でオプションを初期化し、`axon_r
 
 | ハードウェア | 実行環境 | テスト範囲 |
 |---|---|---|
-| [Raspberry Pi Zero W Rev 1.1](benchmarks/devices/raspberry-pi-zero-w/20261227.json) | 実機 · ARMv6 · Raspbian 13 | 以前のビルドでメモリプール、ローカルワーカー、行列積を確認 |
+| [Raspberry Pi Zero W Rev 1.1](benchmarks/devices/INDEX.md) | ARMv6 · Raspberry Pi OS 13 | 固定プール、ローカルワーカー、行列積、Python RFFT、温度センサー |
 | [Intel Xeon E5-2696 v4](benchmarks/runtime.ko.md) | KVM ゲスト · x86-64 Linux | フレームプール、スレッド間通信、キャリブレーションキャッシュの再利用 |
 | [Intel Xeon E5-2696 v4](benchmarks/rt-scaling/INDEX.md) | KVM ゲスト · Debian 13 PREEMPT_RT | 1～4 個のワーカーで行列ベクトル積と行列積を 1 ms 周期で実行 |
-| [NVIDIA Tesla V100-SXM2-16GB](docs/cuda-engine.ko.md#v100-소형-시험-결과) | GPU · Linux · CUDA 12.6 | CPU・GPU 間の転送、GEMV、GEMM、CUDA Green Contexts |
+| [Intel Xeon w3-2423](benchmarks/performance-20261227/xeon/counter-summary.csv) | Linux · x86-64 | AVX2・AVX-512、CPU と L1D のカウンター |
+| [NVIDIA DGX Spark · GB10](benchmarks/execution/dgx-spark-gb10/) | Linux · AArch64 · CUDA | NEON、NumPy 連携、CUDA グラフ |
+| [NVIDIA Tesla V100-SXM2-16GB](benchmarks/execution/xeon-e5-2696-v4-kvm-v100/) | Linux · CUDA 12.6 | ページロックメモリ、GPU 常駐配列、cuBLAS、グラフ再生 |
+| [NVIDIA GeForce RTX 2080 Ti](benchmarks/execution/xeon-e5-2696-v4-kvm-2080ti/) | KVM · Linux · CUDA | Python デバイス配列、転送、グラフ実行 |
+| [NVIDIA RTX A4000 × 2 · RTX PRO 4000 Blackwell](benchmarks/python-fleet-20261227/) | Linux · CUDA | GPU ごとの Python 連携、バッファ再利用、グラフ実行 |
 
 [QEMU での機能テスト](benchmarks/runtime.ko.md)では、Arm Cortex-A7・Cortex-A53 と x86 の `Nehalem`・`max` モデルで、対応命令の検出と実行カーネルの選択を確認しました。実機の性能は別途測定する必要があります。
 
@@ -225,7 +247,36 @@ C では `AXON_RUNTIME_OPTIONS_INIT` でオプションを初期化し、`axon_r
 | 実行プロファイル | ランタイムが実装を選ぶ基準を指定 | `RuntimeOptions.profile` または [`runtime.profile`](runtime.example.yaml) |
 | キャリブレーションキャッシュ | 同じ機器・処理条件で CPU の調整値を再利用 | `<cache-dir>/axon-<キーのチェックサム>.profile` |
 | [DB キャリブレーションキャッシュ](docs/database.ko.md) | SQLite と PostgreSQL のバッチサイズ、PostgreSQL のパイプライン設定を選択 | `<cache-dir>/axon-db-<key>.profile` |
+| [デバイス](docs/device-profiles.ko.md) | 行列サイズ別に直接実行・固定プール・ワーカーを比較 | `benchmarks/devices/<target>/<UTC>.json` |
+| [Python](docs/python.ko.md#python-프로파일) | 形状と呼び出し回数ごとの実行経路を記録 | `benchmarks/python/<target>/<UTC>.json` |
+| [CUDA グラフ](benchmarks/execution/) | 段階実行・連続実行・再生を比較 | `benchmarks/execution/<target>/<UTC>.json` |
 | 機器別 RT プロファイル | Linux PREEMPT_RT でワーカー数ごとの周期処理の特性を記録 | `benchmarks/rt-scaling/<target>/<UTC 時刻>.json` |
+
+[プロファイル一覧](benchmarks/PROFILES.md)から元の JSON を参照できます。記録を追加しても実行設定は変わりません。複数回の起動で検証した設定は[デバイス](profiles/devices/)、[Python](profiles/python/)、[CUDA グラフ](profiles/execution/)ごとに管理します。
+
+```bash
+python3 tools/profile_catalog.py
+python3 tools/profile_catalog.py --kind device --target raspberry-pi-zero-w --json
+```
+
+### デバイスプロファイルの作成
+
+`target` はボードと OS を識別できる名前に変更してください。`--raw` は各リクエストの時間を保存します。ARMv6 用のビルドでは `-DAXON_WITH_ARMV6_TILES=ON` も指定できます。
+
+```bash
+cmake -S . -B build-board -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+  -DAXON_WITH_BULK=OFF -DAXON_WITH_LOCAL=ON
+cmake --build build-board --target axon_profile axon_device_bench --parallel 2
+target=board-a
+root=benchmarks/devices
+file="$root/$target/$(date -u +%Y%m%dT%H%M%SZ).json"
+python3 tools/device_profile.py run build-board "$file" --target "$target" \
+  --side 32 --precision 32 --modes direct fixed worker --depths 1 4 --queues 1 8 --raw
+python3 tools/device_profile.py check "$file"
+python3 tools/device_profile.py index "$root"
+python3 tools/profile_catalog.py --write-index
+python3 tools/profile_catalog.py --check-index
+```
 
 ### 実行環境に応じた自動設定
 
@@ -289,6 +340,7 @@ file="$root/$target/$(date -u +%Y%m%dT%H%M%SZ).json"
 python3 tools/rt_scaling.py run build "$file" --target "$target" --cpus 0,1,2,3
 python3 tools/rt_scaling.py check "$file"
 python3 tools/rt_scaling.py index "$root"
+python3 tools/profile_catalog.py --write-index
 ```
 
 新しい機器のディレクトリは自動で作成されます。同じ機器で再度収集する際は、新しい UTC 時刻をファイル名に使います。生成した JSON と更新した [`INDEX.md`](benchmarks/rt-scaling/INDEX.md) を一緒に Git に登録します。

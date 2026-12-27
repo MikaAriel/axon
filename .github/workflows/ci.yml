@@ -1,0 +1,100 @@
+name: CPU and ARM checks
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: CPU
+            local: "OFF"
+            python: "OFF"
+          - name: CPU with local workers and Python
+            local: "ON"
+            python: "ON"
+    env:
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install NumPy for the extension
+        if: matrix.python == 'ON'
+        run: python -m pip install 'numpy>=2,<3' threadpoolctl
+      - name: Configure portable CPU runtime
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON \
+            -DAXON_WITH_BULK=OFF -DAXON_WITH_TBB=OFF -DAXON_WITH_CUDA=OFF \
+            -DAXON_WITH_OPENBLAS=OFF -DAXON_WITH_ONEMKL=OFF \
+            -DAXON_WITH_LOCAL=${{ matrix.local }} -DAXON_WITH_PYTHON=${{ matrix.python }} \
+            -DPython3_EXECUTABLE="$(command -v python)"
+      - name: Build
+        run: cmake --build build --parallel 2
+      - name: Run CTest including regression tests and installed SDK consumers
+        run: ctest --test-dir build --output-on-failure --no-tests=error
+      - name: Package the tested C++ SDK
+        if: matrix.python == 'OFF'
+        run: |
+          cmake --install build --prefix "$RUNNER_TEMP/axon-sdk"
+          cp LICENSE "$RUNNER_TEMP/axon-sdk/"
+          mkdir dist
+          tar -C "$RUNNER_TEMP" -czf dist/axon-sdk-linux-x86_64.tar.gz axon-sdk
+      - name: Build sdist, then build and install its wheel
+        if: matrix.python == 'ON'
+        env:
+          CMAKE_BUILD_PARALLEL_LEVEL: "2"
+        run: |
+          python -m pip install build
+          python -m build --outdir dist
+          python -m venv "$RUNNER_TEMP/installed"
+          "$RUNNER_TEMP/installed/bin/python" -m pip install dist/*.whl
+          "$RUNNER_TEMP/installed/bin/python" -m pip check
+          "$RUNNER_TEMP/installed/bin/python" -I -B tests/wheel_smoke.py
+      - name: Checksum local artifacts
+        run: cd dist && sha256sum * > SHA256SUMS && sha256sum -c SHA256SUMS
+      - uses: actions/upload-artifact@v7
+        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
+        with:
+          name: axon-linux-x86_64-${{ matrix.python == 'ON' && 'cp312' || 'sdk' }}
+          path: dist/
+          if-no-files-found: error
+
+  arm32:
+    name: ARMv6 compile and link only
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install the ARM32 cross compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y g++-arm-linux-gnueabihf
+      - name: Compile and link ARMv6 targets
+        run: |
+          cmake -S . -B build-arm -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON \
+            -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=armv6 \
+            -DCMAKE_CXX_COMPILER=arm-linux-gnueabihf-g++ \
+            -DCMAKE_CXX_FLAGS="-marm -mcpu=arm1176jzf-s -mfpu=vfp -mfloat-abi=hard" \
+            -DAXON_WITH_BULK=OFF -DAXON_WITH_LOCAL=ON -DAXON_WITH_TBB=OFF \
+            -DAXON_WITH_OPENBLAS=OFF -DAXON_WITH_ONEMKL=OFF -DAXON_WITH_ARMV6_TILES=ON
+          cmake --build build-arm --parallel 2 --target axon_profile axon_counters \
+            axon_device_bench axon_periodic_bench axon_numeric_bench axon_batch_test axon_sdk_test
+          arm-linux-gnueabihf-readelf -h build-arm/axon_device_bench | grep -E 'Machine: +ARM$'

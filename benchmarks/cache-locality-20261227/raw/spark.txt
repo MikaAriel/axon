@@ -1,0 +1,7 @@
+7.0.0-1027-nvidia aarch64
+13.3.0
+5f0c2a8e3ca45bd9b52c815e82fb6521b22c68ea4028c8fe978dcb69f0f97384
+size=64K
+number_of_sets=256
+ways_of_associativity=4
+coherency_line_size=64

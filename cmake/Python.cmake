@@ -5,7 +5,7 @@ endif()
 
 find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter Development.Module NumPy)
 Python3_add_library(axon_python MODULE WITH_SOABI src/python.cpp src/python_pool.cpp src/python_fft.cpp)
-set(axon_python_helpers python/_axon_policy.py python/_axon_environment.py)
+set(axon_python_helpers python/_axon_policy.py python/_axon_environment.py python/axon_execution.py)
 foreach(helper IN LISTS axon_python_helpers)
     get_filename_component(filename "${helper}" NAME)
     file(GENERATE OUTPUT "$<TARGET_FILE_DIR:axon_python>/${filename}"
@@ -19,8 +19,19 @@ target_compile_options(axon_python PRIVATE -Wall -Wextra -Wpedantic)
 set_target_properties(axon_python PROPERTIES OUTPUT_NAME axon
     BUILD_RPATH_USE_ORIGIN ON INSTALL_RPATH "$ORIGIN" CXX_VISIBILITY_PRESET hidden)
 
+if(SKBUILD AND CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
+    # Install only the extension, its matching math library and helpers.
+    # The board SDK keeps its own libdir layout and components.
+    if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR AXON_WITH_CUDA OR AXON_WITH_BULK
+       OR TARGET axon_openblas OR TARGET axon_onemkl OR TARGET axon_tbb)
+        message(FATAL_ERROR "The Python wheel targets Linux with built-in CPU kernels only")
+    endif()
+    install(TARGETS axon_python axon_math LIBRARY DESTINATION . COMPONENT python)
+    install(FILES ${axon_python_helpers} DESTINATION . COMPONENT python)
+endif()
+
 if(BUILD_TESTING AND CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR AND NOT CMAKE_CROSSCOMPILING)
-    foreach(suite python python_pool python_fft python_benchmark python_workloads python_profile python_device)
+    foreach(suite python python_pool python_fft python_sensor python_benchmark python_workloads python_profile python_device python_total python_plans execution_profile)
         add_test(NAME ${suite} COMMAND ${CMAKE_COMMAND} -E env
             "PYTHONPATH=$<TARGET_FILE_DIR:axon_python>"
             "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/${suite}_test.py")

@@ -60,6 +60,11 @@ int32_t axon_array_copy_v1(axon_arrays_v1*, const axon_array_v1 *src, axon_array
 void axon_array_destroy_v1(axon_array_v1*);
 axon_array_plan_v1 *axon_array_prepare_v1(axon_arrays_v1*, const axon_numeric_options_v1*,
     const axon_array_v1 *a, const axon_array_v1 *b, const axon_array_v1 *out, uint32_t bulk);
+/* Measure a missing or stale host layout once, then bind that exact decision.
+ * Each context owns one CUDA device. Use a distinct context for another ordinal. */
+axon_array_plan_v1 *axon_array_prepare_tuned_v1(axon_arrays_v1*, const axon_numeric_options_v1*,
+    const axon_array_v1 *a, const axon_array_v1 *b, const axon_array_v1 *out,
+    uint32_t bulk, int32_t ordinal, uint32_t rounds, uint32_t force);
 int32_t axon_array_execute_v1(axon_array_plan_v1*, const axon_array_v1 *a, const axon_array_v1 *b, axon_array_v1 *out);
 /* Opt in to comparisons for this host layout. Later prepare calls can
  * refresh the measurement. Execute never changes a plan's device. */

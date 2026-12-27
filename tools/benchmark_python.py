@@ -193,6 +193,11 @@ def measure_counters(axon, np, a, b, out, reference, prepared, iterations):
 
 def validate_counters(doc):
     data = doc["counters"]
+    if doc.get("counters_requested", True) is False:
+        require(data == {"status": "disabled"} and type(doc["counters_available"]) is bool,
+                "disabled counters cannot include readings")
+        return
+    require(doc.get("counters_requested", True) is True, "invalid counter switch")
     if data == {"status": "unavailable"}:
         require(not doc["counters_available"], "missing counters")
         return
@@ -358,8 +363,9 @@ def measure(args, np, axon):
         rows=m, k=k, cols=n, precision=args.precision, batch=args.batch, seed=args.seed,
         rounds=args.rounds, iterations=args.iterations, products_per_round=products, setup_ns=setup,
         samples=args.samples, auto=auto, break_even=sweep(args, conditions),
-        counters_available=hasattr(plan, "counters"),
-        counters=measure_counters(axon, np, a, b, out, expected[0], plan, min(1024, products)),
+        counters_available=hasattr(plan, "counters"), counters_requested=not args.no_counters,
+        counters=({"status": "disabled"} if args.no_counters else
+                  measure_counters(axon, np, a, b, out, expected[0], plan, min(1024, products))),
         results={name: dict(products_per_call=1 if name in single else args.batch,
                             median_ns_per_product=median(times) / products, elapsed_ns=times,
                             first_call_ns=first_call[name], latency_ns=per_call[name])
@@ -457,6 +463,7 @@ def main():
     parser.add_argument("--quick", action="store_true", help="short smoke protocol, no policy promotion")
     parser.add_argument("--seed", type=int, default=51)
     parser.add_argument("--cpu", type=int, help="pin to an allowed logical CPU")
+    parser.add_argument("--no-counters", action="store_true", help="skip all CPU performance event reads")
     parser.add_argument("--math", type=Path, help="explicit libaxon_math.so path")
     parser.add_argument("--json", action="store_true", help="emit setup and all round timings")
     parser.add_argument("--pair", action="store_true", help=argparse.SUPPRESS)

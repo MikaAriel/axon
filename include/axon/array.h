@@ -2,6 +2,7 @@
 #define AXON_ARRAY_H
 #include "numeric.h"
 #include "abi/array.h"
+#include "abi/operators.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -28,9 +29,22 @@ axon_array *axon_array_empty(axon_arrays*, const axon_array_desc*, uint32_t pinn
 axon_array *axon_array_constant(axon_arrays*, const axon_array*);
 int32_t axon_array_describe(const axon_array*, axon_array_desc*);
 int32_t axon_array_copy(axon_arrays*, const axon_array *src, axon_array *dst);
+int32_t axon_array_operator(axon_arrays*, uint32_t op, const axon_array *a,
+    const axon_array *b, const axon_array *c, axon_array *out,
+    uint32_t batches, double epsilon, double scale);
+#define AXON_OPERATOR_NODE_INIT {0,1,0,UINT64_MAX,UINT64_MAX,1e-5,1.}
+axon_array_operators *axon_array_operators_prepare(axon_arrays*,
+    const axon_operator_node*, uint64_t node_count, const axon_array *const *inputs,
+    uint64_t input_count, axon_array *out, uint32_t replay);
+int32_t axon_array_operators_execute(axon_array_operators*);
+const char *axon_array_operators_diagnostics(const axon_array_operators*);
+void axon_array_operators_destroy(axon_array_operators*);
 void axon_array_destroy(axon_array*);
 axon_array_plan *axon_array_prepare(axon_arrays*, const axon_numeric_options*,
     const axon_array *a, const axon_array *b, const axon_array *out, uint32_t bulk);
+axon_array_plan *axon_array_prepare_tuned(axon_arrays*, const axon_numeric_options*,
+    const axon_array *a, const axon_array *b, const axon_array *out,
+    uint32_t bulk, int32_t ordinal, uint32_t rounds, uint32_t force);
 int32_t axon_array_execute(axon_array_plan*, const axon_array *a, const axon_array *b, axon_array *out);
 /* Opt in to comparisons for this host layout. Later prepare calls can
  * refresh the measurement. Execute never changes a plan's device. */

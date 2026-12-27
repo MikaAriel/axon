@@ -1,0 +1,7 @@
+load-idle 0 0
+load-memory 0 0
+load-udp 1 1
+load-memory-udp 2 1
+build/axon_periodic_bench: OK
+build/axon_batch_bench: OK
+build/libaxon_math.so: OK

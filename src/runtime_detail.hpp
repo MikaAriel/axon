@@ -6,6 +6,18 @@
 #include <string_view>
 
 namespace axon::detail {
+std::shared_ptr<BatchWorkspace> prepare_batch_workspace(const RuntimeOptions&, std::size_t);
+
+// Exercise the same preflight used for dispatch without relying on timing in CI.
+enum class BatchPath { invalid, ordered, bitmap, indexed };
+struct BatchCheck {
+    int status;
+    BatchPath path{BatchPath::invalid};
+};
+BatchCheck check_numeric_batch(const NumericPlan&, std::span<const NumericJob>,
+                               const RuntimeOptions&, BatchWorkspace*);
+BatchCheck check_math_batch(std::span<const MathJob>, const RuntimeOptions&, BatchWorkspace*);
+
 namespace cache {
 // Only store measurements. Verify the identity, sample invariants and
 // canonical encoding before allowing a cached sample to reach the tuner.

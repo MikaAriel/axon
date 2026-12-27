@@ -1,6 +1,7 @@
 #include "c_alias.hpp"
 #include "runtime_handle.hpp"
 #include <axon/array.hpp>
+#include <axon/abi/operators.h>
 #include <axon/task/graph.hpp>
 #include <atomic>
 #include <cstdio>
@@ -8,6 +9,7 @@
 
 struct axon_arrays_v1 { axon::ArrayContext value; };
 struct axon_array_v1 { axon::Array value; };
+struct axon_array_operators_v1 { axon::OperatorChain value; };
 struct axon_array_plan_v1 { axon::ArrayPlan value; };
 struct axon_array_graph_v1 {
     using Inputs = std::vector<axon::Array, axon::memory::BudgetAllocator<axon::Array>>;
@@ -117,6 +119,39 @@ int32_t axon_array_copy(axon_arrays* p,const axon_array* a,axon_array* b) {
     call([&] { check(p && a && b); p->value.copy(a->value,b->value); return true; });
     return code;
 }
+int32_t axon_array_operator(axon_arrays* p, uint32_t op, const axon_array* a,
+                               const axon_array* b, const axon_array* c, axon_array* out,
+                               uint32_t batches, double eps, double scale) {
+    call([&] {
+        check(p && a && out);
+        const axon::Array empty;
+        p->value.cuda_operator(op,a->value,b ? b->value : empty,c ? c->value : empty,
+                               out->value,batches,eps,scale);
+        return true;
+    });
+    return code;
+}
+axon_array_operators* axon_array_operators_prepare(axon_arrays* p,
+        const axon_operator_node* nodes, uint64_t count, const axon_array* const* inputs,
+        uint64_t n, axon_array* out, uint32_t replay) {
+    return call([&] {
+        check(p && nodes && count && inputs && n && out && replay<=1 &&
+              count<=PTRDIFF_MAX/sizeof(*nodes) && n<=PTRDIFF_MAX/sizeof(axon::Array));
+        axon_array_graph::Inputs arrays{axon::memory::BudgetAllocator<axon::Array>{p->value.managed_budget()}};
+        arrays.reserve(n);
+        append_inputs(arrays,inputs,n);
+        return new axon_array_operators{
+            p->value.prepare_operators({nodes,std::size_t(count)},arrays,out->value,replay!=0)};
+    });
+}
+int32_t axon_array_operators_execute(axon_array_operators* p) {
+    call([&] { check(p); p->value.execute(); return true; });
+    return code;
+}
+const char* axon_array_operators_diagnostics(const axon_array_operators* p) {
+    return call([&] { check(p); report=p->value.diagnostics(); return report.c_str(); });
+}
+void axon_array_operators_destroy(axon_array_operators* p) { delete p; }
 void axon_array_destroy(axon_array* p) { delete p; }
 axon_array_plan* axon_array_prepare(axon_arrays* p,const axon_numeric_options* options,
         const axon_array* a,const axon_array* b,const axon_array* y,uint32_t bulk) {
@@ -124,6 +159,15 @@ axon_array_plan* axon_array_prepare(axon_arrays* p,const axon_numeric_options* o
         check(p && options && options->struct_size==sizeof(*options) && options->abi_version==1 &&
               a && y && bulk<=1);
         return new axon_array_plan{p->value.prepare(*options,a->value,b ? b->value : axon::Array{},y->value,bulk)};
+    });
+}
+axon_array_plan* axon_array_prepare_tuned(axon_arrays* p,const axon_numeric_options* o,
+        const axon_array* a,const axon_array* b,const axon_array* y,
+        uint32_t bulk,int32_t ordinal,uint32_t rounds,uint32_t force) {
+    return call([&] {
+        check(p && o && o->struct_size==sizeof(*o) && o->abi_version==1 && a && y && bulk<=1 && force<=1);
+        return new axon_array_plan{p->value.prepare_tuned(*o,a->value,b ? b->value : axon::Array{},
+                                                           y->value,bulk,ordinal,rounds,force)};
     });
 }
 int32_t axon_array_execute(axon_array_plan* p,const axon_array* a,
@@ -223,9 +267,16 @@ AXON_C_ALIAS(axon_array_describe_v1, axon_array_describe);
 AXON_C_ALIAS(axon_array_copy_v1, axon_array_copy);
 AXON_C_ALIAS(axon_array_destroy_v1, axon_array_destroy);
 AXON_C_ALIAS(axon_array_prepare_v1, axon_array_prepare);
+AXON_C_ALIAS(axon_array_prepare_tuned_v1, axon_array_prepare_tuned);
 AXON_C_ALIAS(axon_array_execute_v1, axon_array_execute);
 AXON_C_ALIAS(axon_array_tune_v1, axon_array_tune);
 AXON_C_ALIAS(axon_array_plan_destroy_v1, axon_array_plan_destroy);
 AXON_C_ALIAS(axon_array_error_v1, axon_array_error);
 AXON_C_ALIAS(axon_arrays_diagnostics_v1, axon_arrays_diagnostics);
 AXON_C_ALIAS(axon_array_diagnostics_v1, axon_array_diagnostics);
+
+AXON_C_ALIAS(axon_array_operator_v1, axon_array_operator);
+AXON_C_ALIAS(axon_array_operators_prepare_v1, axon_array_operators_prepare);
+AXON_C_ALIAS(axon_array_operators_execute_v1, axon_array_operators_execute);
+AXON_C_ALIAS(axon_array_operators_diagnostics_v1, axon_array_operators_diagnostics);
+AXON_C_ALIAS(axon_array_operators_destroy_v1, axon_array_operators_destroy);

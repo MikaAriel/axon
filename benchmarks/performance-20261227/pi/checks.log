@@ -1,0 +1,78 @@
+axon_array_test: OK
+axon_batch_test: OK
+axon_counters_test: OK
+axon_fft_test: OK
+axon_matmul_test: OK
+axon_numeric_calibration_test: OK
+axon_resources_test: OK
+axon_runtime_allocations_test: OK
+axon_profile: OK
+axon_device_bench: OK
+libaxon_math.so: OK
+axon.cpython-313-arm-linux-gnueabihf.so: OK
+_axon_environment.py: OK
+_axon_policy.py: OK
+axon_execution.py: OK
+raspberry-pi-zero-w complete 7800 requests
+direct  depth=1 queue=0 p99_us=21.000 req_s=50315.0
+fixed   depth=1 queue=1 p99_us=1108.988 req_s=4103.6
+fixed   depth=1 queue=8 p99_us=1053.989 req_s=4159.2
+fixed   depth=4 queue=8 p99_us=1665.982 req_s=4923.2
+worker  depth=1 queue=1 p99_us=905.991 req_s=4861.7
+worker  depth=1 queue=8 p99_us=1540.983 req_s=4427.0
+worker  depth=4 queue=8 p99_us=2397.975 req_s=5043.7
+raspberry-pi-zero-w complete 7800 requests
+direct  depth=1 queue=0 p99_us=320.997 req_s=8004.7
+fixed   depth=1 queue=1 p99_us=2376.975 req_s=2244.7
+fixed   depth=1 queue=8 p99_us=1243.987 req_s=2497.7
+fixed   depth=4 queue=8 p99_us=2997.969 req_s=2785.4
+worker  depth=1 queue=1 p99_us=1918.980 req_s=2169.1
+worker  depth=1 queue=8 p99_us=1940.980 req_s=2396.0
+worker  depth=4 queue=8 p99_us=3570.963 req_s=2608.9
+raspberry-pi-zero-w complete 7800 requests
+direct  depth=1 queue=0 p99_us=3628.963 req_s=799.4
+fixed   depth=1 queue=1 p99_us=4102.957 req_s=629.7
+fixed   depth=1 queue=8 p99_us=21337.777 req_s=293.7
+fixed   depth=4 queue=8 p99_us=11489.880 req_s=623.0
+worker  depth=1 queue=1 p99_us=4662.951 req_s=557.0
+worker  depth=1 queue=8 p99_us=5432.943 req_s=522.3
+worker  depth=4 queue=8 p99_us=10597.889 req_s=560.9
+2.2.4 64c8d0b9bc80233ff14e44cd3d2bff36f0db4cadbe24914048e425a835ce15b2-Release 74dfaa20c7c041ffaab4956508c9139ce97fc3767998e363f8548c2cb3d9db70-Release
+=== axon_array_test
+=== axon_batch_test
+PASS batch preflight, cache, backend selection, idle fallback and lifespan
+=== axon_counters_test
+PASS PMU decoders and timing without hardware access
+=== axon_fft_test
+PASS complex/real FFT reference DFT, round trips, preflight, f32=baseline f64=baseline
+=== axon_matmul_test
+PASS matmul f32=baseline f64=baseline avx512=unavailable
+=== axon_numeric_calibration_test
+=== axon_resources_test
+numeric jobs=8 partitions=1
+=== axon_runtime_allocations_test
+PASS required pool reservation failure, retry and no extra new calls
+=== tests/python_test.py
+........
+----------------------------------------------------------------------
+Ran 8 tests in 3.196s
+
+OK
+=== tests/python_pool_test.py
+.......
+----------------------------------------------------------------------
+Ran 7 tests in 1.053s
+
+OK
+=== tests/python_fft_test.py
+..........
+----------------------------------------------------------------------
+Ran 10 tests in 29.850s
+
+OK
+=== tests/python_plans_test.py
+......s
+----------------------------------------------------------------------
+Ran 7 tests in 1.357s
+
+OK (skipped=1)

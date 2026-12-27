@@ -1,11 +1,12 @@
 #include <axon/runtime.hpp>
 #include "numeric_calibration.hpp"
 #include "numeric_module.hpp"
-#include "numeric_kernel.hpp"
+#include "numeric_panels.hpp"
 #include "numeric_workspace.hpp"
 #include "paired.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <chrono>
 #include <climits>
@@ -18,6 +19,57 @@
 #include <utility>
 
 namespace axon {
+namespace detail {
+TuningDecision tuning_decision(const TuningCosts& cost, std::uint64_t calls, bool device,
+                               std::uint64_t budget_us) {
+    if (cost.baseline_ns == 0 || cost.candidate_ns == 0)
+        throw NumericError(AXON_BAD_LAYOUT, "per-call tuning estimates must be positive");
+    TuningDecision result;
+    if (!calls || !cost.baseline_ns || !cost.candidate_ns || !cost.fixed_ns ||
+        (device && !cost.transfer_ns)) {
+        result.skipped = "cost_unknown";
+        return result;
+    }
+    const auto base = *cost.baseline_ns, fixed = *cost.fixed_ns;
+    result.skipped = "cost_unprofitable";
+    std::uint64_t extra, total;
+    if (__builtin_add_overflow(*cost.candidate_ns, cost.transfer_ns.value_or(0), &extra) ||
+        __builtin_add_overflow(extra, cost.repack_ns, &extra)) return result;
+    if (extra >= base) {
+        if (!__builtin_mul_overflow(calls, extra - base, &total) &&
+            !__builtin_add_overflow(total, fixed, &total) && total <= INT64_MAX)
+            result.estimated_net_ns = -static_cast<std::int64_t>(total);
+        return result;
+    }
+
+    // Decide exactly even on 32-bit targets, without overflowing calls * saving.
+    const auto saving = base - extra, threshold = fixed / saving;
+    if (threshold < UINT64_MAX) result.break_even_calls = threshold + 1;
+    if (calls > threshold) {
+        result.skipped = budget_us && (fixed / 1000 + (fixed % 1000 != 0)) > budget_us
+                       ? "cost_budget" : nullptr;
+        // Subtract the fixed cost before forming a potentially huge product.
+        if (!__builtin_mul_overflow(calls - threshold - 1, saving, &total) &&
+            !__builtin_add_overflow(total, saving - fixed % saving, &total) && total <= INT64_MAX)
+            result.estimated_net_ns = static_cast<std::int64_t>(total);
+    } else {
+        const auto loss = fixed - calls * saving;
+        if (loss <= INT64_MAX) result.estimated_net_ns = -static_cast<std::int64_t>(loss);
+    }
+    return result;
+}
+
+void TuningDecision::report(std::ostream& out) const {
+    out << R"(,"tuning_decision":")" << (skipped ? skipped : "eligible") << '"'
+        << R"(,"estimated_net_ns":)";
+    if (estimated_net_ns) out << *estimated_net_ns;
+    else out << "null";
+    out << R"(,"break_even_calls":)";
+    if (break_even_calls) out << *break_even_calls;
+    else out << "null";
+}
+} // namespace detail
+
 namespace {
 using namespace detail::validation;
 using U = std::uint64_t;
@@ -110,6 +162,25 @@ struct Operation {
     detail::NumericKernel bound;
     std::optional<detail::NumericStorage> owned;
     const void* table{};
+    detail::PanelLayout panel{};
+    std::shared_ptr<detail::NumericStorage> stripe;
+    // Two copies of a plan may execute simultaneously. A contended caller
+    // runs the same tiles directly, without waiting for the packing buffer.
+    mutable std::atomic_flag packing{};
+
+    void multiply(const void* a, const void* b, void* out) const noexcept {
+        if (!panel.width) return bound.run(o, nullptr, a, b, out);
+        if (!stripe) return bound.run(o, &panel, a, b, out);
+        if (!packing.test_and_set(std::memory_order_acquire)) {
+            bound.run(o, &panel, a, b, out);
+            packing.clear(std::memory_order_release);
+        } else {
+            auto direct = panel;
+            direct.mode = detail::PanelMode::direct;
+            direct.buffer = nullptr;
+            bound.run(o, &direct, a, b, out);
+        }
+    }
 
     Operation(NumericOptions shape, const std::shared_ptr<memory::MemoryBudget>& budget)
         : o(shape), counts(shape), descriptors(budget) {}
@@ -162,7 +233,7 @@ struct Operation {
             if (const auto status = validate(a, ac, b, bc, out, oc)) return status;
         if (o.op == AXON_NUMERIC_MATMUL) {
             if (!module.api) {
-                bound.run(o, nullptr, a, b, out);
+                multiply(a, b, out);
                 return AXON_OK;
             }
             if (o.vendor_threads > 1) {
@@ -216,6 +287,7 @@ struct Preparation {
     detail::NumericCalibration results;
     detail::NumericCalibration kernels;
     detail::KernelTrials trials;
+    const char* wide_status = "not_requested";
     std::array<U, 4> setup{};
     std::array<U, 4> fingerprint_ns{};
     using Clock = std::chrono::steady_clock;
@@ -224,6 +296,7 @@ struct Preparation {
         return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - when).count();
     }
     std::string reason;
+    const detail::TuningDecision* cost{};
 
     std::string report(const NumericOptions& o, const RuntimeOptions& options) const {
         const auto required = detail::numeric_calibration_bytes(o, alignment);
@@ -246,12 +319,14 @@ struct Preparation {
             << R"(,"calibration_required_bytes":)" << required
             << R"(,"calibration_budget_bytes":)" << cap
             << R"(,"shortfall_bytes":)" << (required > cap ? required - cap : 0)
+            << R"(,"avx512_candidates":)" << quote(wide_status)
             << R"(,"kernel_cache":)" << quote(caches[static_cast<unsigned>(kernels.cache)])
             << R"(,"kernel_comparison":)" << quote(kernels.skipped.empty() ? kernels.reasons[comparison] : kernels.skipped)
             << R"(,"kernel_compute":)";
         samples(out, kernels.compute[comparison]);
         out << R"(,"kernel_dispatch":)";
         samples(out, kernels.dispatch[comparison]);
+        if (cost) cost->report(out);
         if (trials.count) {
             out << R"(,"kernel_challenger":)" << quote(trials.entries[comparison - internal_kernel].name)
                 << R"(,"kernel_trials":{)";
@@ -272,6 +347,9 @@ struct Preparation {
             << R"(,"cache":)" << quote(caches[static_cast<unsigned>(results.cache)])
             << R"(,"calibration_peak_bytes":)" << std::max(kernels.peak_bytes, results.peak_bytes)
             << R"(,"table_bytes":)" << (ops[id]->table ? o.n * (o.precision / 8) : 0)
+            << R"(,"panel_width":)" << ops[id]->panel.width
+            << R"(,"panel_depth":)" << ops[id]->panel.depth
+            << R"(,"execution_scratch_bytes":)" << ops[id]->panel.bytes(o)
             << R"(,"vendor_threads":)" << o.vendor_threads
             << R"(,"slots":)" << o.slots << R"(,"candidates":{)";
         for (unsigned i = 1; i <= 3; ++i) {
@@ -369,24 +447,73 @@ struct Preparation {
                     // Preserve the existing SIMD vs scalar comparison.
                     trials.entries[trials.count++] = scalar;
                 }
+                std::array<detail::PanelLayout, detail::KernelTrials::capacity> panels{};
+                if (o.op == AXON_NUMERIC_MATMUL) {
+                    // Compare the 4-row tile at equal blocking with AVX2,
+                    // then add taller candidates only if a full tile fits.
+                    const auto wide = detail::avx512_kernel(o, 4, &wide_status);
+                    if (wide.run) {
+                        trials.entries[trials.count++] = wide;
+                        for (unsigned rows : {6, 8}) {
+                            if (o.m < rows) break;
+                            const auto extra = detail::avx512_kernel(o, rows);
+                            if (extra.run) trials.entries[trials.count++] = extra;
+                        }
+                    }
+                }
+                if (o.op == AXON_NUMERIC_MATMUL && bound.run != scalar.run && o.m >= 6 && o.n >= 16 && o.k >= 16) {
+                    const auto& hw = plan.hardware;
+                    auto add = [&](unsigned rows, detail::PanelMode mode) {
+                        if (trials.count == trials.entries.size()) return;
+                        auto spec = detail::panel_layout(o, hw.l1d_bytes, hw.l2_bytes, mode);
+                        if (mode == detail::PanelMode::live) {
+                            const auto bytes = spec.bytes(o);
+                            const auto base = detail::numeric_calibration_bytes(o, alignment);
+                            if (strict || !fits || bytes > options.calibration_budget_bytes - base ||
+                                (hw.physical_memory && bytes > hw.physical_memory - base) ||
+                                (hw.memory_limit && bytes > *hw.memory_limit - base)) return;
+                        }
+                        auto kernel = detail::panel_kernel(o, rows, mode);
+                        if (!kernel.run) return;
+                        panels[trials.count] = spec;
+                        trials.entries[trials.count++] = kernel;
+                    };
+                    add(4, detail::PanelMode::direct);
+                    add(6, detail::PanelMode::direct);
+                    add(4, detail::PanelMode::live);
+                }
                 if (!trials.count) kernels.skipped = "single_kernel";
                 else try {
-                    // All implementations share one table and the same setup
-                    // cost. Measure every challenger against the original AUTO.
+                    // Include the extra setup and copy cost for packed B.
+                    // Other trials share the original table and setup cost.
                     auto local = candidates;
                     std::array<std::optional<Operation>, detail::KernelTrials::capacity> operations;
                     for (unsigned i = 0; i < trials.count; ++i) {
                         auto& trial = operations[i].emplace(o, budget);
                         trial.table = own->table;
                         trial.bound = trials.entries[i];
+                        trial.panel = panels[i];
+                        const auto bytes = trial.panel.bytes(o);
+                        const auto start = Clock::now();
+                        if (bytes) {
+                            trial.stripe = std::allocate_shared<detail::NumericStorage>(
+                                memory::BudgetAllocator<detail::NumericStorage>{budget}, bytes, budget);
+                            trial.panel.buffer = trial.stripe->data();
+                        }
                         local[internal_kernel + i] = {&trial, Operation::trial,
-                            std::string("internal/") + trial.bound.name, 0, setup[1]};
+                            std::string("internal/") + trial.bound.name, bytes, setup[1] + (bytes ? elapsed(start) : 0)};
                     }
                     kernels = detail::calibrate_numeric(options, plan, o, local, alignment);
+                    if (kernels.peak_bytes)
+                        for (const auto& panel : panels) kernels.peak_bytes += panel.bytes(o);
                     if (kernels.selected >= internal_kernel) {
-                        const auto& selected = trials.entries[kernels.selected - internal_kernel];
-                        candidates[1].fingerprint = selected.name;
-                        own->bound = selected;
+                        auto& selected = *operations[kernels.selected - internal_kernel];
+                        candidates[1].fingerprint = selected.bound.name;
+                        candidates[1].extra_bytes = selected.panel.bytes(o);
+                        candidates[1].prepare_ns = local[kernels.selected].prepare_ns;
+                        own->bound = selected.bound;
+                        own->panel = selected.panel;
+                        own->stripe = std::move(selected.stripe);
                     }
                 } catch (const std::bad_alloc&) { kernels.skipped = "allocation_failed"; }
             } else if (options.tune_kernels && !o.provider && !o.kernel &&
@@ -394,11 +521,15 @@ struct Preparation {
                 kernels.skipped = "calibration_budget";
             }
         }
+        if (cost && cost->skipped && options.tune_kernels &&
+            (options.optimization == Optimization::manual || kernels.skipped == "cache_miss"))
+            kernels.skipped = cost->skipped;
         if (o.provider) reason = "explicit";
         else if (strict) reason = "axon_only";
         else if (o.kernel) reason = "explicit_kernel";
         else if (!lp64) reason = "lp64_overflow";
-        else if (options.optimization == Optimization::manual) reason = "manual";
+        else if (options.optimization == Optimization::manual)
+            reason = cost && cost->skipped ? cost->skipped : "manual";
         else if (!fits && !can_restore) reason = "calibration_budget";
         else if (benchmark::detail::TrialWindow::expired()) reason = "time_budget";
         else if (options.expected_calls && options.expected_calls < 20) reason = "short_lifetime";
@@ -407,7 +538,8 @@ struct Preparation {
         // the lightweight index before loading any module in this case.
         if (reason.empty() && (options.cache_only || !fits)) {
             eligible = detail::cached_providers(options, plan, o, candidates[1], alignment);
-            if (!eligible) reason = !fits ? "calibration_budget" : "cache_miss";
+            if (!eligible) reason = !fits ? "calibration_budget" :
+                cost && cost->skipped ? cost->skipped : "cache_miss";
         }
         if (!o.provider && !reason.empty()) {
             reasons[2] = reasons[3] = reason;
@@ -466,6 +598,7 @@ struct Preparation {
         }
         try {
             results = detail::calibrate_numeric(options, plan, o, candidates, alignment);
+            if (results.peak_bytes) results.peak_bytes += candidates[1].extra_bytes;
             if (results.cache == CacheStatus::written)
                 detail::remember_providers(options, plan, o, candidates, alignment);
             reason = !results.skipped.empty() ? results.skipped :
@@ -484,11 +617,30 @@ struct NumericPlan::Impl {
     std::string report;
 
     Impl(const RuntimeOptions& options, const RuntimePlan& plan, NumericOptions o,
-         detail::NumericFiles* files, NumericAlignment alignment) : cpu_lease(plan.cpu_lease) {
+         detail::NumericFiles* files, NumericAlignment alignment, NumericSelection* selection,
+         const detail::TuningDecision* cost) : cpu_lease(plan.cpu_lease) {
         benchmark::detail::TrialWindow window(options.prepare_budget_us);
         Preparation state;
         state.alignment = alignment;
+        state.cost = cost;
         state.prepare(options, plan, o, files);
+        if (selection) {
+            // Never let a denied allocation, a transient load failure, or a
+            // missing disk entry turn into a permanent in-memory decision.
+            const auto& why = state.reason;
+            selection->reusable = why == "explicit" || why == "measured" || why == "reference_retained" ||
+                                  why == "no_compatible_vendor" || why == "short_lifetime";
+            for (unsigned id : {AXON_NUMERIC_OPENBLAS, AXON_NUMERIC_ONEMKL}) {
+                const auto& r = state.reasons[id];
+                if (r != "not_requested" && r != "not_built" && r != "available" &&
+                    r != "selected" && r != "unsupported_op" && r != "short_lifetime")
+                    selection->reusable = false;
+                if (state.ops[id]) state.ops[id]->module.dependencies(selection->dependencies);
+            }
+            if (!state.kernels.skipped.empty() && state.kernels.skipped != "single_kernel" &&
+                state.kernels.skipped != "short_lifetime")
+                selection->reusable = false;
+        }
         calibration_bytes = detail::numeric_calibration_bytes(o, alignment);
         provider = state.results.selected;
         auto text = state.report(o, options);
@@ -502,9 +654,10 @@ struct NumericPlan::Impl {
 };
 
 NumericPlan::NumericPlan(const RuntimeOptions& options, const RuntimePlan& plan, NumericOptions shape,
-                         detail::NumericFiles* files, NumericAlignment alignment)
+                         detail::NumericFiles* files, NumericAlignment alignment, NumericSelection* selection,
+                         const detail::TuningDecision* cost)
     : impl_(std::allocate_shared<Impl>(memory::BudgetAllocator<Impl>{options.managed_budget},
-                                       options, plan, shape, files, alignment)) {}
+                                       options, plan, shape, files, alignment, selection, cost)) {}
 
 NumericPlan Runtime::prepare_numeric(NumericOptions options) const {
     return prepare_numeric(options, {});
@@ -516,11 +669,38 @@ NumericPlan Runtime::prepare_numeric(NumericOptions options, NumericAlignment al
 
 NumericPlan Runtime::prepare_numeric(NumericOptions options, NumericAlignment alignment,
                                     std::uint64_t expected_calls) const {
+    return prepare_numeric(options, alignment, expected_calls, nullptr);
+}
+
+NumericPlan Runtime::prepare_numeric(NumericOptions options, NumericAlignment alignment,
+                                    std::uint64_t expected_calls, NumericSelection* selection) const {
+    return prepare_numeric_impl(options, alignment, expected_calls, selection, nullptr);
+}
+
+NumericPlan Runtime::prepare_numeric(NumericOptions options, NumericAlignment alignment,
+                                    std::uint64_t expected_calls, const TuningCosts& costs,
+                                    NumericSelection* selection) const {
+    return prepare_numeric_impl(options, alignment, expected_calls, selection, &costs);
+}
+
+NumericPlan Runtime::prepare_numeric_impl(NumericOptions options, NumericAlignment alignment,
+                                         std::uint64_t expected_calls, NumericSelection* selection,
+                                         const TuningCosts* costs) const {
+    if (selection) *selection = {};
     const auto& p = plan();
     std::optional<RuntimeOptions> adjusted;
-    if (expected_calls != options_.expected_calls) {
+    std::optional<detail::TuningDecision> decision;
+    if (costs && !options_.cache_only && !options_.realtime && automatic_trials(options_, options))
+        decision = detail::tuning_decision(*costs, expected_calls, false, options_.prepare_budget_us);
+    const auto* cost = decision ? &*decision : nullptr;
+    if (expected_calls != options_.expected_calls || (cost && cost->skipped)) {
         adjusted.emplace(options_);
         adjusted->expected_calls = expected_calls;
+        if (cost && cost->skipped) {
+            // Preserve verified disk hits without issuing any new trial on a miss.
+            if (!options_.retune && !options_.cache_directory.empty()) adjusted->cache_only = true;
+            else adjusted->optimization = Optimization::manual;
+        }
     }
     const auto& settings = adjusted ? *adjusted : options_;
     // Both vendor and AXON-only trials must use this preparing thread's CPU
@@ -530,10 +710,10 @@ NumericPlan Runtime::prepare_numeric(NumericOptions options, NumericAlignment al
         if (!detail::same_numeric_hardware(current, p.hardware)) {
             auto snapshot = p;
             snapshot.hardware = std::move(current);
-            return NumericPlan(settings, snapshot, options, numeric_files_.get(), alignment);
+            return NumericPlan(settings, snapshot, options, numeric_files_.get(), alignment, selection, cost);
         }
     }
-    return NumericPlan(settings, p, options, numeric_files_.get(), alignment);
+    return NumericPlan(settings, p, options, numeric_files_.get(), alignment, selection, cost);
 }
 
 template<math::Real T>
@@ -573,7 +753,7 @@ NumericRequirements NumericPlan::requirements() const noexcept {
     const auto& op = *impl_->operation;
     const auto unit = op.o.precision / 8;
     return {op.counts.a, op.counts.b, op.counts.out, op.counts.out * unit,
-            0, impl_->calibration_bytes, op.table ? std::size_t(op.o.n) * unit : 0};
+            op.panel.bytes(op.o), impl_->calibration_bytes, op.table ? std::size_t(op.o.n) * unit : 0};
 }
 int NumericPlan::validate(const void* a, U ac, const void* b, U bc, void* out, U oc) const noexcept {
     return impl_->operation->validate(a, ac, b, bc, out, oc);

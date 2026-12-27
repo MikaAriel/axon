@@ -1,0 +1,25 @@
+host,target,gpu,mode,median_total_ns,median_p99_ns,misses,decision,applied
+v100,xeon-e5-2696-v4-kvm-v100,Tesla V100-SXM2-16GB,python,634289079.5,473244.0,9,baseline,replay
+v100,xeon-e5-2696-v4-kvm-v100,Tesla V100-SXM2-16GB,staged,536338194.0,354810.0,6,qualified,replay
+v100,xeon-e5-2696-v4-kvm-v100,Tesla V100-SXM2-16GB,chained,506917474.0,288596.5,7,qualified,replay
+v100,xeon-e5-2696-v4-kvm-v100,Tesla V100-SXM2-16GB,replay,451019991.0,194987.5,7,qualified,replay
+xeon,xeon-w3-2423-a4000-0,NVIDIA RTX A4000,python,350745634.5,115536.0,6,baseline,chained
+xeon,xeon-w3-2423-a4000-0,NVIDIA RTX A4000,staged,335927354.0,100599.0,6,insufficient_savings,chained
+xeon,xeon-w3-2423-a4000-0,NVIDIA RTX A4000,chained,312713227.0,75413.0,6,qualified,chained
+xeon,xeon-w3-2423-a4000-0,NVIDIA RTX A4000,replay,309837906.5,68595.5,6,insufficient_savings,chained
+xeon,xeon-w3-2423-a4000-2,NVIDIA RTX A4000,python,347143934.0,109802.5,6,baseline,chained
+xeon,xeon-w3-2423-a4000-2,NVIDIA RTX A4000,staged,333406806.5,98408.0,6,insufficient_savings,chained
+xeon,xeon-w3-2423-a4000-2,NVIDIA RTX A4000,chained,308001400.0,71479.0,6,qualified,chained
+xeon,xeon-w3-2423-a4000-2,NVIDIA RTX A4000,replay,304500576.5,65183.0,6,insufficient_savings,chained
+xeon,xeon-w3-2423-blackwell-1,NVIDIA RTX PRO 4000 Blackwell,python,543803127.5,96800.5,6,baseline,python
+xeon,xeon-w3-2423-blackwell-1,NVIDIA RTX PRO 4000 Blackwell,staged,522464138.0,83353.0,6,insufficient_savings,python
+xeon,xeon-w3-2423-blackwell-1,NVIDIA RTX PRO 4000 Blackwell,chained,498005259.0,50835.5,6,insufficient_savings,python
+xeon,xeon-w3-2423-blackwell-1,NVIDIA RTX PRO 4000 Blackwell,replay,500279929.5,51705.0,6,insufficient_savings,python
+spark,dgx-spark-gb10,NVIDIA GB10,python,496562459.0,323152.0,9,baseline,python
+spark,dgx-spark-gb10,NVIDIA GB10,staged,495928224.0,233463.0,6,too_few_wins,python
+spark,dgx-spark-gb10,NVIDIA GB10,chained,565527251.5,964446.5,58,too_few_wins,python
+spark,dgx-spark-gb10,NVIDIA GB10,replay,469690809.0,508607.0,16,insufficient_savings,python
+rtx2080ti,xeon-e5-2696-v4-kvm-2080ti,NVIDIA GeForce RTX 2080 Ti,python,569715273.5,274067.5,6,baseline,chained
+rtx2080ti,xeon-e5-2696-v4-kvm-2080ti,NVIDIA GeForce RTX 2080 Ti,staged,501288082.0,206989.0,6,qualified,chained
+rtx2080ti,xeon-e5-2696-v4-kvm-2080ti,NVIDIA GeForce RTX 2080 Ti,chained,463744776.0,161623.0,6,qualified,chained
+rtx2080ti,xeon-e5-2696-v4-kvm-2080ti,NVIDIA GeForce RTX 2080 Ti,replay,432021808.0,145790.0,6,insufficient_savings,chained

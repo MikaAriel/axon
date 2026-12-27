@@ -28,3 +28,38 @@ done
 ```
 
 [측정 코드](../tests/local_pool_bench.cpp)에서 `remote=1`은 다른 스레드에서 반납한 경우, `local=1`은 생성 스레드 전용 풀이다. `elapsed_ns / operations`로 비교한다. [동시성 테스트](../tests/local_pool_test.cpp)는 별도 스레드 4개가 반납하는 동안의 재대여와 소유자 종료를 확인한다.
+
+## 여러 작업자가 동시에 반환할 때
+
+[교차 스레드 시험](../tests/pool_scaling_bench.cpp)은 할당 스레드 하나가 작업자마다 같은 수의 프레임을 미리 채워 건넨다. 작업자는 프레임의 주소와 전체 내용을 검사한 뒤 동시에 반환한다. 할당 스레드가 모든 풀의 반환 목록을 비운 시점에 한 묶음이 끝난다.
+
+```bash
+cmake --build build-pool --target axon_pool_scaling_bench
+build-pool/axon_pool_scaling_bench --check
+build-pool/axon_pool_scaling_bench --iterations 1000 --samples pool-samples.csv > pool.csv
+python3 tools/check_pool_scaling.py pool.csv pool-samples.csv
+```
+
+- `shared`는 풀 하나를 공유하고 프레임별로 참조를 해제한다.
+- `dedicated`는 할당 스레드가 작업자별로 `Pool::local`을 만들어 프레임을 대여하고, 각 작업자가 프레임별로 참조를 해제한다.
+- `batched`는 같은 전용 풀 구성에서 `release_frames`로 최대 32개씩 한 번에 반환한다.
+
+프레임 크기는 1·8 KiB, 작업자당 동시 보유 수는 1·8·64개다. 세 방식의 전체 예약량은 같다. 일반 실행에서는 각 조건을 8회 예열한 후 지정한 횟수만큼 측정한다. 첫 예열에서 풀마다 한 번 한도를 넘는 요청을 보내 `status::busy`를 확인하고 이 요청을 측정치에서 제외한다. `--check`는 예열 1회와 본 실행 4회로 입출력과 카운터를 확인하는 기능 시험이다.
+
+기본 작업자 수는 사용 가능한 범위에서 1·2·4개와 할당 스레드를 뺀 최대 코어 수다. 특정 수만 시험하려면 `--workers N`을 쓴다. 현재 CPU 허용 목록에서 물리 패키지와 코어 번호가 같은 SMT 형제 중 하나씩 선택한다. CPU 하나만 허용된 경우 할당 스레드와 작업자가 그 CPU를 공유한다. `cpus` 맨 앞은 할당 스레드, 나머지는 작업자 순서다. `topology_known=0`이면 논리 CPU 번호만 사용한다. `distinct_cpus=0`이거나 VM에서 호스트의 코어 대응을 확인할 수 없으면 코어별 성능 정책의 근거로 사용하지 않는다.
+
+| 열 | 측정 범위 |
+|---|---|
+| `setup_ns` | 풀 생성과 작업자 시작 및 고정 |
+| `total_ns` | 한 묶음의 `fill_ns + wait_ns + drain_ns` |
+| `fill_ns` | 풀에서 대여하고 전체 페이로드를 채워 읽기 전용 프레임으로 전환 |
+| `wait_ns` | 인계 장벽에서 모든 작업자의 검사와 반환이 끝날 때까지 |
+| `release_ns` | 작업자별 반환 시간 중 최댓값. `wait_ns`에 포함 |
+| `drain_ns` | 할당 스레드의 풀별 `stats()` 호출과 반환 개수 확인 |
+| `pending`, `publishes` | 수거 직전 대기한 블록 수와 반환 목록에 게시한 횟수. 공유 풀은 직접 회수하므로 둘 다 0 |
+| `drains` | 예열을 제외한 전체 측정 동안 반환 목록을 비운 총횟수 |
+| `reserved_bytes`, `peak_bytes` | 프레임 페이로드의 전체 예약량과 최대 동시 사용량. 풀 메타데이터 제외 |
+| `handoff_copy_bytes` | 프레임 인계 중 페이로드 복사량. 쓰기 버퍼와 읽기 프레임의 주소가 다르면 시험 실패 |
+| `misses`, `growths` | 풀 고갈과 확장 횟수. 측정 중 발생하면 시험 실패 |
+
+[검증 도구](../tools/check_pool_scaling.py)는 기록된 작업자 수마다 세 방식과 모든 크기 조합을 확인한다. 묶음별 순서와 시간 합계를 검증하고 정렬된 n개 표본 중 ⌈0.99 × n⌉번째 값을 p99로 사용해 요약의 p50·p99·최댓값을 재계산한다. 각 시간은 전체 작업자가 처리한 한 묶음 기준이다. CPU 배치와 예약량은 요약에 기록된 값의 일관성을 검사한다. 원자료만으로 호스트 코어 매핑을 입증할 수 없다.

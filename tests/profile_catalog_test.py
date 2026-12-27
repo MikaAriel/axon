@@ -14,6 +14,52 @@ import profile_catalog as index
 
 
 class ProfileCatalogTest(unittest.TestCase):
+    def test_published_markdown_lists_every_source_once(self):
+        records = index.catalog()
+        text = (index.ROOT / "PROFILES.md").read_text(encoding="utf-8")
+        self.assertEqual(text, index.markdown_index(records))
+        self.assertNotIn(str(index.ROOT), text)
+        for record in records:
+            proof = record["evidence"]
+            self.assertEqual(text.count(f"[{proof['target']}]({proof['path']})"), 1)
+        self.assertIn("| historical | Unrecorded |", text)
+        self.assertEqual(index.recorded_time("20261227T071856Z"), "2026-12-27 07:18:56")
+        self.assertEqual(index.recorded_time("2026-12-27T16:18:56+09:00"), "2026-12-27 07:18:56")
+
+    def test_markdown_cli_drift_and_incompatible_options(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cli = [sys.executable, "-B", str(ROOT / "tools/profile_catalog.py"), tmp]
+            path = root / "PROFILES.md"
+            source = Path(index.catalog(kind="device")[0]["evidence"]["path"])
+            (root / source).parent.mkdir(parents=True)
+            (root / source).write_bytes((index.ROOT / source).read_bytes())
+
+            def reject(*args):
+                result = subprocess.run(cli + list(args), capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("error:", result.stderr)
+
+            reject("--check-index")
+            self.assertFalse(path.exists())
+            subprocess.check_output(cli + ["--write-index"])
+            subprocess.check_output(cli + ["--check-index"])
+            original = path.read_bytes()
+            path.write_bytes(b"stale")
+            reject("--check-index")
+            for mode in ("--check-index", "--write-index"):
+                reject(mode, "--target", "raspberry-pi-zero-w")
+                reject(mode, "--kind", "device")
+                reject(mode, "--json")
+            reject("--write-index", "--check-index")
+            self.assertEqual(path.read_bytes(), b"stale")
+            path.write_bytes(original)
+            # A valid record can change without changing its target, status or date.
+            with (root / source).open("ab") as stream:
+                stream.write(b"\n")
+            reject("--check-index")
+            self.assertEqual(path.read_bytes(), original)
+
     def test_checked_in_records_and_cli(self):
         rows = index.catalog()
         self.assertGreaterEqual(len(rows), 4)

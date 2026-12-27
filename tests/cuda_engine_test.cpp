@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstring>
 #include <iostream>
+#include <future>
 #include <source_location>
 #include <stdexcept>
 #include <string>
@@ -224,7 +225,27 @@ void device_selection() {
     auto output=ctx.borrow({y.data(),sizeof(y),2,1,1,32,0,-1,1});
     auto o=numeric_options(AXON_NUMERIC_MATMUL,32,1);
     o.m=o.k=2;
-    ctx.tune(o,first,input,output,false,0,3);
+    std::array<std::future<ArrayPlan>,4> pending;
+    for (auto& plan : pending)
+        plan=std::async(std::launch::async,[&] {
+            return ctx.prepare_tuned(o,first,input,output,false,0,3);
+        });
+    unsigned calibrated=0;
+    for (auto& plan : pending) {
+        auto bound=plan.get();
+        calibrated+=!bound.calibration_reused();
+        expect(bound.diagnostics().find("\"calibration_revision\":1")!=std::string::npos);
+    }
+    expect(calibrated==1);
+    // An unprofitable search must not discard an existing validated choice.
+    const TuningCosts expensive{100,90,2000,0};
+    auto reused=ctx.prepare_tuned(o,first,input,output,expensive,false,0,3);
+    expect(reused.calibration_reused());
+    expect(reused.diagnostics().find("\"calibration_revision\":1")!=std::string::npos);
+    // Different sampling conditions cannot borrow this comparison.
+    auto skipped=ctx.prepare_tuned(o,first,input,output,expensive,false,0,5);
+    expect(!skipped.calibration_reused() && skipped.device()==-1);
+    expect(skipped.diagnostics().find("cost_unprofitable")!=std::string::npos);
     auto measured=ctx.prepare_gemv(first,input,output);
     expect(measured.diagnostics().find("\"calibration_revision\":1")!=std::string::npos);
     expect(output.generation()==0 && y[0]==-1 && y[1]==-1);

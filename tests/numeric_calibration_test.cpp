@@ -41,6 +41,52 @@ Shape matrix() {
     return s;
 }
 
+void tuning_costs() {
+    TuningCosts cost{100, 40, 1000, 8, 2};
+    auto tie = tuning_decision(cost, 20, false, 1);
+    check(std::string_view(tie.skipped) == "cost_unprofitable");
+    check(tie.estimated_net_ns == 0 && tie.break_even_calls == 21);
+    auto accepted = tuning_decision(cost, 21, true, 1);
+    check(!accepted.skipped && accepted.estimated_net_ns == 50);
+    cost.fixed_ns = 1001;
+    check(std::string_view(tuning_decision(cost, 21, false, 1).skipped) == "cost_budget");
+    check(!tuning_decision(cost, 21, false, UINT64_MAX).skipped);
+    check(tuning_decision(cost, 1, false, 1).estimated_net_ns == -951);
+    check(tuning_decision({1, 3, 4}, 2, false, 0).estimated_net_ns == -8);
+    check(tuning_decision({2, 1, 0}, 1, false, 0).break_even_calls == 1);
+    check(!tuning_decision({2, 1, UINT64_MAX}, UINT64_MAX, false, 0).break_even_calls);
+    auto large = tuning_decision({3, 1, UINT64_MAX}, UINT64_MAX / 2 + 1, false, 0);
+    check(!large.skipped && large.estimated_net_ns == 1);
+    check(tuning_decision({4, UINT64_MAX, 0, 2}, 1, true, 0).skipped);
+    check(!tuning_decision({UINT64_MAX, 1, 0}, UINT64_MAX, false, 0).skipped);
+
+    Runtime runtime({.tune_kernels = true, .numeric_only = true});
+    runtime.initialize();
+    auto s = numeric_options(AXON_NUMERIC_MATMUL, 32, 3);
+    s.m = 3;
+    s.k = 65;
+    auto skipped = runtime.prepare_numeric(s, {}, 20, cost);
+    const auto& text = skipped.diagnostics();
+    check(skipped.provider() == AXON_NUMERIC_AXON);
+    check(text.contains(R"("reason":"cost_unprofitable")"));
+    check(text.contains(R"("estimated_net_ns":-1,"break_even_calls":21)"));
+    check(text.contains(R"("calibration_peak_bytes":0)") && !text.contains("kernel_trials"));
+    check(runtime.prepare_numeric(s, {}, 0, cost).diagnostics().contains("cost_unknown"));
+    check(runtime.prepare_numeric(s, {}, 21, cost).diagnostics().contains(R"("tuning_decision":"eligible")"));
+    try {
+        (void)runtime.prepare_numeric(s, {}, 30, TuningCosts{10, 0, 1});
+        check(false);
+    } catch (const NumericError& e) { check(e.status == AXON_BAD_LAYOUT); }
+    s.provider = AXON_NUMERIC_AXON;
+    check(!runtime.prepare_numeric(s, {}, 20, cost).diagnostics().contains("tuning_decision"));
+    s.provider = AXON_NUMERIC_AUTO;
+    s.m = 0;
+    try {
+        (void)runtime.prepare_numeric(s, {}, 20, cost);
+        check(false);
+    } catch (const NumericError& e) { check(e.status == AXON_BAD_LAYOUT); }
+}
+
 void budgets() {
     RuntimeOptions o;
     RuntimePlan p;
@@ -347,6 +393,11 @@ void scalar_plans() {
     options.prepare_budget_us = 0;
     auto measured = prepare();
     check(measured.diagnostics().contains(R"("kernel_cache":"written")"));
+    Runtime cached(options);
+    cached.initialize();
+    auto gated = cached.prepare_numeric(s, {}, 50, TuningCosts{10, 20, 0});
+    check(gated.diagnostics().contains(R"("kernel_cache":"hit")"));
+    check(gated.diagnostics().contains(R"("calibration_peak_bytes":0)"));
     check(measured.diagnostics().contains("scalar_hoist") && measured.diagnostics().contains("scalar_2x2"));
     check(measured.diagnostics().contains(std::string("\"kernel\":\"") + measured.kernel_name() + "\""));
     options.cache_only = true;
@@ -371,6 +422,46 @@ void scalar_plans() {
     check(!explicit_axon.diagnostics().contains("kernel_trials"));
 }
 
+void wide_plans() {
+    Temp directory;
+    RuntimeOptions options{.cache_directory = directory.path, .backend = Parallel::serial,
+                           .numeric_only = true};
+    auto s = numeric_options(AXON_NUMERIC_MATMUL, 32, 32);
+    s.m = s.lda = s.ldb = s.k = 32;
+    s.axon_only = true;
+    auto prepare = [&] {
+        Runtime runtime(options);
+        runtime.initialize();
+        return runtime.prepare_numeric(s);
+    };
+    const char* why = nullptr;
+    const auto wide = avx512_kernel(s, 4, &why);
+    const auto control = prepare();
+    check(control.diagnostics().contains(R"("avx512_candidates":"not_requested")"));
+    check(!control.diagnostics().contains("avx512_4_fma"));
+    check(std::string_view(control.kernel_name()) == bind_numeric_kernel(s).name);
+    options.tune_kernels = true;
+    auto measured = prepare();
+    check(measured.diagnostics().contains(std::string(R"("avx512_candidates":")") + why + '"'));
+    for (const char* name : {"avx512_4_fma", "avx512_6_fma", "avx512_8_fma"})
+        check(measured.diagnostics().contains(std::string("\"") + name + "\":{") == bool(wide.run));
+    check(measured.diagnostics().contains(R"("kernel_cache":"written")"));
+    options.cache_only = true;
+    options.calibration_budget_bytes = 0;
+    auto replay = prepare();
+    check(replay.diagnostics().contains(R"("kernel_cache":"hit")"));
+    check(std::string_view(measured.kernel_name()) == replay.kernel_name());
+    std::array<float, 32 * 32> a{}, b{}, out{};
+    a.fill(2);
+    b.fill(-3);
+    check(replay.execute(a.data(), a.size(), b.data(), b.size(), out.data(), out.size()) == AXON_OK);
+    check(std::ranges::all_of(out, [](float v) { return v == -192; }));
+    s.kernel = AXON_MATH_KERNEL_BASELINE;
+    auto forced = prepare();
+    check(std::string_view(forced.kernel_name()) == "baseline");
+    check(!forced.diagnostics().contains("kernel_trials"));
+}
+
 void transforms() {
     Transform fixture;
     auto& s = fixture.s;
@@ -393,6 +484,7 @@ void transforms() {
 }  // namespace
 
 int main() {
+    tuning_costs();
     budgets();
     moved_cpu();
     aligned_trials();
@@ -401,5 +493,6 @@ int main() {
     cached(Profile::embedded);
     cached(Profile::throughput);
     scalar_plans();
+    wide_plans();
     transforms();
 }

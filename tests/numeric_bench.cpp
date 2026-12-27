@@ -216,6 +216,48 @@ void scalar_suite(bool large) {
 }
 
 template<Real T>
+bool wide_matrices(size_t m, size_t n, size_t k) {
+    auto shape = axon::numeric_options(AXON_NUMERIC_MATMUL, 8 * sizeof(T), n);
+    shape.m = m;
+    shape.k = shape.lda = k;
+    shape.ldb = n;
+    const auto control = axon::detail::bind_numeric_kernel(shape);
+    const char* why;
+    if (!axon::detail::avx512_kernel(shape, 4, &why).run) {
+        std::cerr << "AVX-512F GEMM unavailable: " << why << '\n';
+        return false;
+    }
+    if (std::string_view(control.name) != "avx2_fma")
+        throw std::runtime_error("missing AVX2 FMA control");
+    // These dyadic products and their partial sums are exact for both
+    // precisions. Include masked tails without a tolerance advantage.
+    std::minstd_rand random(114);
+    std::vector<T> a(m * k), b(k * n), out(m * n), reference(m * n);
+    auto sample = [&] { return (int(random() % 17) - 8) / T(8); };
+    std::ranges::generate(a, sample);
+    std::ranges::generate(b, sample);
+    for (size_t i = 0; i < m; ++i)
+        for (size_t p = 0; p < k; ++p)
+            for (size_t j = 0; j < n; ++j)
+                reference[i*n + j] += a[i*k + p] * b[p*n + j];
+    for (unsigned rows : {4, 6, 8}) {
+        const auto trial = axon::detail::avx512_kernel(shape, rows);
+        if (!trial.run) throw std::runtime_error("missing wide GEMM trial");
+        pairs([&] { std::ranges::fill(out, std::numeric_limits<T>::quiet_NaN()); },
+              [&](int mode) {
+                  (mode ? trial : control).run(shape, nullptr, a.data(), b.data(), out.data());
+                  return AXON_OK;
+              },
+              [&] { if (out != reference) throw std::runtime_error("wide GEMM result mismatch"); },
+              [&](int mode) {
+                  std::cout << "matmul," << shape.precision << ',' << m << ',' << n << ',' << k
+                            << ',' << trial.name << ',' << (mode ? trial : control).name;
+              }, "trial");
+    }
+    return true;
+}
+
+template<Real T>
 void run() {
     for (size_t n : {8, 32, 64, 128, 256}) matrices<T>(n, n, n);
     matrices<T>(37, 67, 113);
@@ -229,8 +271,17 @@ void run() {
 int main(int argc, char** argv) {
     if (argc != 1) {
         const std::string_view mode = argv[1];
+        if (argc == 2 && mode == "--wide") {
+            std::cout << "op,bits,m,n,k,comparison,path,pair,mode,ns\n";
+            for (size_t n : {63, 64, 65, 127, 128, 129}) {
+                const size_t side = n < 100 ? 64 : 128;
+                if (!wide_matrices<float>(side, n, side) || !wide_matrices<double>(side, n, side))
+                    return 77;
+            }
+            return wide_matrices<float>(37, 67, 113) && wide_matrices<double>(37, 67, 113) ? 0 : 77;
+        }
         if (argc != 2 || (mode != "--scalar" && mode != "--scalar-large")) {
-            std::cerr << "usage: axon_numeric_bench [--scalar|--scalar-large]\n";
+            std::cerr << "usage: axon_numeric_bench [--scalar|--scalar-large|--wide]\n";
             return 2;
         }
         std::cout << "op,bits,m,n,k,comparison,path,pair,mode,ns\n";

@@ -4,6 +4,7 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include <vector>
 
 namespace axon::detail {
 // Saved within one Runtime, only when disk caching was requested. The
@@ -28,6 +29,7 @@ struct NumericModule {
     NumericModule& operator=(const NumericModule&) = delete;
     ~NumericModule();
     std::string load(unsigned provider);
+    void dependencies(std::vector<std::string>& paths) const;
     [[nodiscard]] std::string fingerprint(NumericFiles&) const;
 };
 } // namespace axon::detail

@@ -2,6 +2,10 @@
 
 [프로파일 생성 방법](../../docs/python.ko.md#python-프로파일) · [공유 설정](../../profiles/python/) · [통합 조회](../../tools/profile_catalog.py)
 
+[5개 환경의 Python 및 GPU 재측정 자료](../python-fleet-20261227/)에서 정밀도별 원본, 프로파일 재생 결과, 첫 사용과 반복 사용의 총시간을 확인할 수 있다.
+
+## 초기 수집 환경
+
 2026-12-27에 Xeon E5-2696 v4 KVM 게스트의 논리 CPU 4–7과 Tesla V100-SXM2-16GB에서 수집했다. CPython 3.12.3, NumPy 2.5.1과 Release 빌드를 사용했다. 측정 시작 시 NumPy의 OpenBLAS 스레드는 1개였다. 네 파일은 모두 같은 부팅에서 수집했다. 별도의 부팅과 실기기에서 재현성을 확인하기 전까지 공유 설정으로 사용하지 않는다.
 
 ## [전체 수집](xeon-e5-2696-v4-kvm-v100/20261227T051611Z.json)

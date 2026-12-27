@@ -5,7 +5,7 @@
 #include <vector>
 
 namespace axon {
-namespace detail { struct ArrayState; struct ArrayStorage; struct ArrayOperation; struct ArrayBatch; }
+namespace detail { struct ArrayState; struct ArrayStorage; struct ArrayOperation; struct ArrayBatch; struct Comparison; }
 enum class ArrayGraphMode { staged, chained, replay };
 
 struct ArrayOptions {
@@ -41,6 +41,7 @@ public:
 // The optional allocation owner outlives every slice. Raw views are synchronous.
 class Array {
     friend class ArrayContext;
+    friend class OperatorChain;
     friend struct detail::ArrayOperation;
     friend struct detail::ArrayBatch;
     std::shared_ptr<detail::ArrayStorage> storage_;
@@ -74,15 +75,33 @@ public:
     void validate(const Array& a,const Array& b,const Array& out) const;
     void execute(const Array& a, const Array& b, Array& out) const;
     [[nodiscard]] int device() const;
+    [[nodiscard]] bool calibration_reused() const noexcept;
     [[nodiscard]] const char* provider_name() const noexcept;
     [[nodiscard]] const char* kernel_name() const noexcept;
     [[nodiscard]] std::string diagnostics() const;
 };
 
+using OperatorNode = axon_operator_node;
+
+// Prepared CUDA operators with fixed input and output addresses. Copies
+// share one execution slot. A new plan owns its own private intermediates.
+class OperatorChain {
+    friend class ArrayContext;
+    struct Storage;
+    std::shared_ptr<Storage> storage_;
+    explicit OperatorChain(std::shared_ptr<Storage> storage) : storage_(std::move(storage)) {}
+public:
+    void execute() const;
+    [[nodiscard]] std::string diagnostics() const;
+};
+
 class ArrayContext {
+    friend class OperatorChain;
     std::shared_ptr<detail::ArrayState> state_;
-    void compare_devices(NumericOptions, const Array&, const Array&, const Array&,
-                         bool bulk, int ordinal, unsigned rounds, bool refresh) const;
+    enum class ComparisonRequest { force, missing, refresh };
+    detail::Comparison compare_devices(NumericOptions, const Array&, const Array&, const Array&,
+                         bool bulk, int ordinal, unsigned rounds, ComparisonRequest,
+                         const TuningCosts* = nullptr) const;
 public:
     explicit ArrayContext(const Runtime&, ArrayOptions = {});
     [[nodiscard]] int preferred_device() const noexcept;
@@ -92,6 +111,10 @@ public:
     [[nodiscard]] Array empty(ArrayDescriptor, bool pinned = false) const;
     [[nodiscard]] Array constant(const Array&) const;
     void copy(const Array& from, Array& to) const;
+    void cuda_operator(unsigned op, const Array& a, const Array& b, const Array& c,
+                       Array& out, unsigned batches=1, double epsilon=1e-5, double scale=1) const;
+    [[nodiscard]] OperatorChain prepare_operators(std::span<const OperatorNode> nodes,
+        std::span<const Array> inputs, Array& out, bool replay=false) const;
     void to_host(const Array& from, Array& to) const;
     [[nodiscard]] ArrayPlan prepare(NumericOptions, const Array& a, const Array& b,
                                     const Array& out, bool bulk = false) const;
@@ -100,6 +123,17 @@ public:
     // never switch devices. Explicit devices, resident data and RT are excluded.
     void tune(NumericOptions, const Array& a, const Array& b, const Array& out,
               bool bulk = false, int ordinal = 0, unsigned rounds = 7) const;
+    // Compare on first use of this layout. Reuse the result until the
+    // existing feedback policy calls for a refresh during preparation.
+    [[nodiscard]] ArrayPlan prepare_tuned(NumericOptions, const Array& a, const Array& b,
+                                          const Array& out, bool bulk = false) const;
+    [[nodiscard]] ArrayPlan prepare_tuned(NumericOptions, const Array& a, const Array& b,
+                                          const Array& out, bool bulk, int ordinal, unsigned rounds,
+                                          bool force = false) const;
+    // Uses RuntimeOptions::expected_calls. Missing transfer costs skip a new comparison.
+    [[nodiscard]] ArrayPlan prepare_tuned(NumericOptions, const Array& a, const Array& b,
+                                          const Array& out, const TuningCosts&, bool bulk = false,
+                                          int ordinal = 0, unsigned rounds = 7) const;
     [[nodiscard]] ArrayPlan prepare_gemv(const Array&, const Array&, const Array&) const;
     [[nodiscard]] ArrayPlan prepare_matmul(const Array&, const Array&, const Array&) const;
     [[nodiscard]] Array matmul(const Array&, const Array&) const;

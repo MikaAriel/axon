@@ -1,0 +1,3 @@
+mode,trials,selected_group_calls,expected_calls,baseline_ns,candidate_ns,fixed_ns,estimated_net_ns,first_profitable_call,source_fingerprint
+replan,112,1000,1000,92581,82809,85751456,-75979456,8776,af5eec68009e6ab65c3147343d210ec6514b9a24cdf30cb4523ce5eb0dc4215a
+held,88,500,1000,91726,81482,86105959,-75861959,8406,76b85847bea922b9873330967961c8509bd0605594bacb2adc5e3f1b13a87123

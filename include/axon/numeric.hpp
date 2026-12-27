@@ -9,11 +9,20 @@
 #include <stdexcept>
 #include <string>
 #include <type_traits>
+#include <vector>
 
 namespace axon {
 struct RuntimeOptions;
 struct RuntimePlan;
-namespace detail { struct NumericFiles; }
+namespace detail { struct NumericFiles; struct TuningDecision; }
+
+// Per-layout estimates for a single preparation. fixed_ns includes the search.
+// transfer_ns and repack_ns are extra costs per call, outside candidate_ns.
+struct TuningCosts {
+    std::optional<std::uint64_t> baseline_ns{}, candidate_ns{}, fixed_ns{};
+    std::optional<std::uint64_t> transfer_ns{}; // required for CPU/CUDA comparisons
+    std::uint64_t repack_ns{};
+};
 
 using NumericOptions = axon_numeric_options;
 [[nodiscard]] constexpr NumericOptions numeric_options(std::uint32_t op,
@@ -45,6 +54,14 @@ struct NumericRequirements {
     std::size_t execution_scratch_bytes{}, calibration_bytes{}, table_bytes{};
 };
 
+// Optional preparation metadata for applications caching unbound plans.
+// Recheck these dependencies before reuse, including non-winning providers.
+// The caller also needs matching CPU, FP environment and layout.
+struct NumericSelection {
+    bool reusable{};
+    std::vector<std::string> dependencies;
+};
+
 // Copies share an immutable selection and precommitted FFT slots. The plan
 // outlives its Runtime. Caller-supplied twiddles must outlive every copy.
 class NumericPlan {
@@ -54,7 +71,7 @@ class NumericPlan {
     [[nodiscard]] bool belongs_to(const RuntimePlan&) const noexcept;
     [[nodiscard]] std::string batch_fingerprint(detail::NumericFiles&) const;
     NumericPlan(const RuntimeOptions&, const RuntimePlan&, NumericOptions, detail::NumericFiles*,
-                NumericAlignment = {});
+                NumericAlignment = {}, NumericSelection* = nullptr, const detail::TuningDecision* = nullptr);
 public:
     [[nodiscard]] std::uint32_t provider() const noexcept;
     [[nodiscard]] const char* kernel_name() const noexcept;

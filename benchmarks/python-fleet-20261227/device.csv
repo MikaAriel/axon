@@ -1,0 +1,73 @@
+host,target,gpu,bits,path,device,p50_ns,p99_ns,setup_to_first_host_ns
+v100,xeon-e5-2696-v4-kvm-v100,Tesla V100-SXM2-16GB,32,auto,cuda,205212,270609,239730856
+v100,xeon-e5-2696-v4-kvm-v100,Tesla V100-SXM2-16GB,32,cpu,cpu,1226946,1428879,1325621
+v100,xeon-e5-2696-v4-kvm-v100,Tesla V100-SXM2-16GB,32,ctypes_pageable,cuda,211699,320857,4877795
+v100,xeon-e5-2696-v4-kvm-v100,Tesla V100-SXM2-16GB,32,ctypes_pinned,cuda,172402,254318,2433499
+v100,xeon-e5-2696-v4-kvm-v100,Tesla V100-SXM2-16GB,32,ctypes_resident,cuda,83077,167367,2936440
+v100,xeon-e5-2696-v4-kvm-v100,Tesla V100-SXM2-16GB,32,cuda_pageable,cuda,205663,279679,253531518
+v100,xeon-e5-2696-v4-kvm-v100,Tesla V100-SXM2-16GB,64,cpu,cpu,2632623,4105476,2989425
+v100,xeon-e5-2696-v4-kvm-v100,Tesla V100-SXM2-16GB,64,cuda_pageable,cuda,366767,410395,231271962
+v100,xeon-e5-2696-v4-kvm-v100,Tesla V100-SXM2-16GB,64,auto,cuda,360055,455138,37047482
+v100,xeon-e5-2696-v4-kvm-v100,Tesla V100-SXM2-16GB,64,ctypes_pageable,cuda,376016,429001,4349377
+v100,xeon-e5-2696-v4-kvm-v100,Tesla V100-SXM2-16GB,64,ctypes_pinned,cuda,254141,320657,2800993
+v100,xeon-e5-2696-v4-kvm-v100,Tesla V100-SXM2-16GB,64,ctypes_resident,cuda,81341,204225,8644015
+xeon,xeon-w3-2423-a4000-0,NVIDIA RTX A4000,32,auto,cuda,138002,160030,97358419
+xeon,xeon-w3-2423-a4000-0,NVIDIA RTX A4000,32,cpu,cpu,451398,567375,2229173
+xeon,xeon-w3-2423-a4000-0,NVIDIA RTX A4000,32,ctypes_pageable,cuda,135621,154252,2188896
+xeon,xeon-w3-2423-a4000-0,NVIDIA RTX A4000,32,ctypes_pinned,cuda,87702,92994,1334623
+xeon,xeon-w3-2423-a4000-0,NVIDIA RTX A4000,32,ctypes_resident,cuda,40016,98444,1330861
+xeon,xeon-w3-2423-a4000-0,NVIDIA RTX A4000,32,cuda_pageable,cuda,139332,160356,304033150
+xeon,xeon-w3-2423-a4000-0,NVIDIA RTX A4000,64,cpu,cpu,961348,1372953,1399507
+xeon,xeon-w3-2423-a4000-0,NVIDIA RTX A4000,64,cuda_pageable,cuda,362428,496426,227392288
+xeon,xeon-w3-2423-a4000-0,NVIDIA RTX A4000,64,auto,cuda,371128,401815,19495296
+xeon,xeon-w3-2423-a4000-0,NVIDIA RTX A4000,64,ctypes_pageable,cuda,365200,486012,2244484
+xeon,xeon-w3-2423-a4000-0,NVIDIA RTX A4000,64,ctypes_pinned,cuda,277691,315667,1490378
+xeon,xeon-w3-2423-a4000-0,NVIDIA RTX A4000,64,ctypes_resident,cuda,200995,238352,3677401
+xeon,xeon-w3-2423-a4000-2,NVIDIA RTX A4000,32,auto,cuda,175411,203862,97759831
+xeon,xeon-w3-2423-a4000-2,NVIDIA RTX A4000,32,cpu,cpu,447919,562692,1097136
+xeon,xeon-w3-2423-a4000-2,NVIDIA RTX A4000,32,ctypes_pageable,cuda,176843,197586,2775605
+xeon,xeon-w3-2423-a4000-2,NVIDIA RTX A4000,32,ctypes_pinned,cuda,112554,118540,1808608
+xeon,xeon-w3-2423-a4000-2,NVIDIA RTX A4000,32,ctypes_resident,cuda,40347,51452,2658832
+xeon,xeon-w3-2423-a4000-2,NVIDIA RTX A4000,32,cuda_pageable,cuda,175324,192023,291156868
+xeon,xeon-w3-2423-a4000-2,NVIDIA RTX A4000,64,cpu,cpu,962583,1207841,1084034
+xeon,xeon-w3-2423-a4000-2,NVIDIA RTX A4000,64,cuda_pageable,cuda,365731,488782,196462297
+xeon,xeon-w3-2423-a4000-2,NVIDIA RTX A4000,64,auto,cuda,413305,566509,19813481
+xeon,xeon-w3-2423-a4000-2,NVIDIA RTX A4000,64,ctypes_pageable,cuda,417543,633870,2189997
+xeon,xeon-w3-2423-a4000-2,NVIDIA RTX A4000,64,ctypes_pinned,cuda,321875,372336,1555582
+xeon,xeon-w3-2423-a4000-2,NVIDIA RTX A4000,64,ctypes_resident,cuda,196087,234484,4186502
+xeon,xeon-w3-2423-blackwell-1,NVIDIA RTX PRO 4000 Blackwell,32,auto,cuda,123530,127513,98966795
+xeon,xeon-w3-2423-blackwell-1,NVIDIA RTX PRO 4000 Blackwell,32,cpu,cpu,451309,605635,910981
+xeon,xeon-w3-2423-blackwell-1,NVIDIA RTX PRO 4000 Blackwell,32,ctypes_pageable,cuda,125056,156731,1961930
+xeon,xeon-w3-2423-blackwell-1,NVIDIA RTX PRO 4000 Blackwell,32,ctypes_pinned,cuda,72605,79460,1152341
+xeon,xeon-w3-2423-blackwell-1,NVIDIA RTX PRO 4000 Blackwell,32,ctypes_resident,cuda,40401,59969,1151694
+xeon,xeon-w3-2423-blackwell-1,NVIDIA RTX PRO 4000 Blackwell,32,cuda_pageable,cuda,125455,192186,531989365
+xeon,xeon-w3-2423-blackwell-1,NVIDIA RTX PRO 4000 Blackwell,64,cpu,cpu,961689,1375852,1474065
+xeon,xeon-w3-2423-blackwell-1,NVIDIA RTX PRO 4000 Blackwell,64,cuda_pageable,cuda,227564,296255,378986869
+xeon,xeon-w3-2423-blackwell-1,NVIDIA RTX PRO 4000 Blackwell,64,auto,cuda,224790,276562,19597839
+xeon,xeon-w3-2423-blackwell-1,NVIDIA RTX PRO 4000 Blackwell,64,ctypes_pageable,cuda,214454,296889,2030610
+xeon,xeon-w3-2423-blackwell-1,NVIDIA RTX PRO 4000 Blackwell,64,ctypes_pinned,cuda,147562,158221,1522204
+xeon,xeon-w3-2423-blackwell-1,NVIDIA RTX PRO 4000 Blackwell,64,ctypes_resident,cuda,100397,137848,4278389
+spark,dgx-spark-gb10,NVIDIA GB10,32,auto,cpu,366288,370208,9551441
+spark,dgx-spark-gb10,NVIDIA GB10,32,cpu,cpu,362881,370433,405104
+spark,dgx-spark-gb10,NVIDIA GB10,32,ctypes_pageable,cuda,188560,924514,1321586
+spark,dgx-spark-gb10,NVIDIA GB10,32,ctypes_pinned,cuda,141552,936850,2339588
+spark,dgx-spark-gb10,NVIDIA GB10,32,ctypes_resident,cuda,47072,509841,2295844
+spark,dgx-spark-gb10,NVIDIA GB10,32,cuda_pageable,cuda,236656,905217,414424699
+spark,dgx-spark-gb10,NVIDIA GB10,64,cpu,cpu,809425,819458,866514
+spark,dgx-spark-gb10,NVIDIA GB10,64,cuda_pageable,cuda,713201,1572435,360181013
+spark,dgx-spark-gb10,NVIDIA GB10,64,auto,cuda,698161,1539555,17848384
+spark,dgx-spark-gb10,NVIDIA GB10,64,ctypes_pageable,cuda,753105,1619939,2537364
+spark,dgx-spark-gb10,NVIDIA GB10,64,ctypes_pinned,cuda,618818,1405859,1668099
+spark,dgx-spark-gb10,NVIDIA GB10,64,ctypes_resident,cuda,549121,1486963,5476585
+rtx2080ti,xeon-e5-2696-v4-kvm-2080ti,NVIDIA GeForce RTX 2080 Ti,32,auto,cuda,202075,242050,224500123
+rtx2080ti,xeon-e5-2696-v4-kvm-2080ti,NVIDIA GeForce RTX 2080 Ti,32,cpu,cpu,1013368,1317142,1119279
+rtx2080ti,xeon-e5-2696-v4-kvm-2080ti,NVIDIA GeForce RTX 2080 Ti,32,ctypes_pageable,cuda,210018,279345,3745694
+rtx2080ti,xeon-e5-2696-v4-kvm-2080ti,NVIDIA GeForce RTX 2080 Ti,32,ctypes_pinned,cuda,162869,198625,1893841
+rtx2080ti,xeon-e5-2696-v4-kvm-2080ti,NVIDIA GeForce RTX 2080 Ti,32,ctypes_resident,cuda,68916,106976,2229301
+rtx2080ti,xeon-e5-2696-v4-kvm-2080ti,NVIDIA GeForce RTX 2080 Ti,32,cuda_pageable,cuda,201947,252211,334384767
+rtx2080ti,xeon-e5-2696-v4-kvm-2080ti,NVIDIA GeForce RTX 2080 Ti,64,cpu,cpu,2538750,2873231,2661543
+rtx2080ti,xeon-e5-2696-v4-kvm-2080ti,NVIDIA GeForce RTX 2080 Ti,64,cuda_pageable,cuda,437780,568207,276910830
+rtx2080ti,xeon-e5-2696-v4-kvm-2080ti,NVIDIA GeForce RTX 2080 Ti,64,auto,cuda,427631,592333,35527917
+rtx2080ti,xeon-e5-2696-v4-kvm-2080ti,NVIDIA GeForce RTX 2080 Ti,64,ctypes_pageable,cuda,435012,525361,3544187
+rtx2080ti,xeon-e5-2696-v4-kvm-2080ti,NVIDIA GeForce RTX 2080 Ti,64,ctypes_pinned,cuda,327667,454649,2267178
+rtx2080ti,xeon-e5-2696-v4-kvm-2080ti,NVIDIA GeForce RTX 2080 Ti,64,ctypes_resident,cuda,191766,248315,8150440

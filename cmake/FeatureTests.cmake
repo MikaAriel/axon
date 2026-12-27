@@ -15,6 +15,13 @@ endfunction()
 
 axon_feature_cases(runtime pool_lock_rollback pool_remote_reuse slot_close_drain slot_budget_recovery)
 axon_feature_cases(numeric array_lease array_matmul array_spectrum array_graph)
+add_executable(axon_pool_scaling_bench tests/pool_scaling_bench.cpp)
+target_link_libraries(axon_pool_scaling_bench PRIVATE axon::memory axon::hardware)
+target_compile_options(axon_pool_scaling_bench PRIVATE -Wall -Wextra -Wpedantic)
+add_test(NAME pool_scaling COMMAND axon_pool_scaling_bench --check)
+add_test(NAME pool_scaling_invalid COMMAND axon_pool_scaling_bench --iterations 0)
+set_tests_properties(pool_scaling PROPERTIES TIMEOUT 30)
+set_tests_properties(pool_scaling_invalid PROPERTIES WILL_FAIL TRUE)
 add_executable(axon_first_result_test tests/first_result_test.cpp)
 target_link_libraries(axon_first_result_test PRIVATE axon_task)
 add_test(NAME first_result COMMAND axon_first_result_test)
@@ -47,6 +54,8 @@ set_tests_properties(periodic_invalid_guard periodic_expired_origin PROPERTIES W
 set_tests_properties(periodic_inline PROPERTIES TIMEOUT 20)
 find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
+    add_test(NAME batch_regression COMMAND ${Python3_EXECUTABLE} -B
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/batch_regression_test.py)
     add_test(NAME profile_catalog COMMAND ${Python3_EXECUTABLE} -B
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/profile_catalog_test.py)
     add_test(NAME rt_network COMMAND ${Python3_EXECUTABLE} -B
@@ -82,15 +91,16 @@ function(axon_label label)
     endforeach()
 endfunction()
 
-axon_label(memory memory memory_io pool pool_allocations budget local_pool pool_lock_rollback pool_remote_reuse)
+axon_label(memory memory memory_io pool pool_allocations budget local_pool pool_lock_rollback pool_remote_reuse
+    pool_scaling pool_scaling_invalid)
 axon_label(task channel completion thread_affinity slot_worker slot_close_drain slot_budget_recovery
     realtime periodic periodic_inline periodic_slot periodic_invalid_guard periodic_expired_origin first_result
     periodic_gemm_f32 periodic_gemm_f64 periodic_gemm_invalid
     periodic_recovery periodic_backup_only periodic_recovery_budget local_peer pipeline numeric_worker)
-axon_label(runtime runtime runtime_config managed_runtime runtime_allocations resources batch network_policy)
+axon_label(runtime runtime runtime_config managed_runtime runtime_allocations resources batch batch_regression network_policy)
 axon_label(profile profile profile_catalog rt_network rt_vm rt_scaling rt_scaling_profiles
     profile_numeric profile_required profile_invalid_shape profile_mixed
-    profile_example hardware counters counters_cli calibration numeric_calibration)
+    profile_example hardware counters counters_cli counters_chase counters_gemm counters_gemv calibration numeric_calibration)
 axon_label(math math matmul fft numeric numeric_runtime numeric_loader kernel)
 axon_label(array array graph array_lease array_matmul array_spectrum array_graph)
 axon_label(transport config protocol request_pool request_allocations integration bulk_network parallel_peer
@@ -109,7 +119,7 @@ if(TARGET axon_python)
         add_dependencies(axon_benchmarks axon_runtime_c)
     endif()
 endif()
-foreach(name pool local_pool memory slot_worker batch array numeric numeric_provider realtime periodic periodic_recovery
+foreach(name pool local_pool pool_scaling memory slot_worker batch array numeric numeric_provider realtime periodic periodic_recovery
         pool_peer bulk_network cuda_mixed)
     if(TARGET axon_${name}_bench)
         add_dependencies(axon_benchmarks axon_${name}_bench)

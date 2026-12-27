@@ -1,0 +1,207 @@
+current libaxon_math.so SHA256 2e7e86096096d8466e7a7ce4ea949f11ab0fbfe2a4c05e08ce21b2d2da8829d3
+0000000000011110 <void (anonymous namespace)::avx512::blocked<double, 8ul>((anonymous namespace)::Product<double> const&)+0x290>:
+   11110:	vmovupd (%rdx),%zmm1
+   11116:	vmovupd 0x40(%rdx),%zmm0
+   1111d:	add    %r12,%rdx
+   11120:	vbroadcastsd (%rax,%rsi,1),%zmm4
+   11127:	vfmadd231pd %zmm1,%zmm4,%zmm20
+   1112d:	vfmadd231pd %zmm0,%zmm4,%zmm19
+   11133:	vbroadcastsd (%rax),%zmm4
+   11139:	vfmadd231pd %zmm1,%zmm4,%zmm18
+   1113f:	vfmadd231pd %zmm0,%zmm4,%zmm17
+   11145:	vbroadcastsd (%rax,%rcx,8),%zmm4
+   1114c:	add    $0x8,%rax
+   11150:	vfmadd231pd %zmm1,%zmm4,%zmm16
+   11156:	vfmadd231pd %zmm0,%zmm4,%zmm15
+   1115c:	vbroadcastsd -0x8(%rax,%r10,1),%zmm4
+   11164:	vfmadd231pd %zmm1,%zmm4,%zmm14
+   1116a:	vfmadd231pd %zmm0,%zmm4,%zmm13
+   11170:	vbroadcastsd -0x8(%rax,%r13,1),%zmm4
+   11178:	vfmadd231pd %zmm1,%zmm4,%zmm12
+   1117e:	vfmadd231pd %zmm0,%zmm4,%zmm11
+   11184:	vbroadcastsd -0x8(%rax,%r9,1),%zmm4
+   1118c:	vfmadd231pd %zmm1,%zmm4,%zmm10
+   11192:	vfmadd231pd %zmm0,%zmm4,%zmm9
+   11198:	vbroadcastsd -0x8(%rax,%r8,1),%zmm4
+   111a0:	vfmadd231pd %zmm1,%zmm4,%zmm8
+   111a6:	vfmadd231pd %zmm0,%zmm4,%zmm7
+   111ac:	vbroadcastsd -0x8(%rax,%rdi,1),%zmm4
+   111b4:	vfmadd231pd %zmm1,%zmm4,%zmm6
+   111ba:	vfmadd231pd %zmm0,%zmm4,%zmm5
+   111c0:	cmp    %rax,%rbx
+   111c3:	jne    11110 <void (anonymous namespace)::avx512::blocked<double, 8ul>((anonymous namespace)::Product<double> const&)+0x290>
+
+current libaxon_math.so SHA256 2e7e86096096d8466e7a7ce4ea949f11ab0fbfe2a4c05e08ce21b2d2da8829d3
+000000000002d1b8 <void (anonymous namespace)::avx2_fma::stages<false, double>(double*, double const*, unsigned long)+0x98>:
+   2d1b8:	vmovupd (%rax),%ymm6
+   2d1bc:	vperm2f128 $0x31,0x20(%rax),%ymm6,%ymm1
+   2d1c3:	add    $0x40,%rax
+   2d1c7:	vinsertf128 $0x1,-0x20(%rax),%ymm6,%ymm0
+   2d1ce:	vsubpd %ymm1,%ymm0,%ymm2
+   2d1d2:	vaddpd %ymm1,%ymm0,%ymm0
+   2d1d6:	vinsertf128 $0x1,%xmm2,%ymm0,%ymm1
+   2d1dc:	vperm2f128 $0x31,%ymm2,%ymm0,%ymm0
+   2d1e2:	vpermilpd $0x6,%ymm0,%ymm0
+   2d1e8:	vxorpd %ymm5,%ymm0,%ymm0
+   2d1ec:	vaddpd %ymm0,%ymm1,%ymm2
+   2d1f0:	vsubpd %ymm0,%ymm1,%ymm1
+   2d1f4:	vmovupd %ymm2,-0x40(%rax)
+   2d1f9:	vmovupd %ymm1,-0x20(%rax)
+   2d1fe:	cmp    %r9,%rax
+   2d201:	jne    2d1b8 <void (anonymous namespace)::avx2_fma::stages<false, double>(double*, double const*, unsigned long)+0x98>
+   2d203:	vpermilpd $0xf,0x20(%r10),%ymm6
+   2d20a:	vmovddup 0x20(%r10),%ymm7
+   2d210:	lea    (%rdi,%r15,1),%r9
+   2d214:	mov    %r15,%rax
+   2d217:	vxorpd %ymm4,%ymm7,%ymm8
+   2d21b:	nopl   0x0(%rax,%rax,1)
+   2d220:	vpermilpd $0x5,0x40(%rax),%ymm0
+   2d227:	vmovupd (%rax),%ymm3
+   2d22b:	sub    $0xffffffffffffff80,%rax
+   2d22f:	vmovupd -0x60(%rax),%ymm2
+   2d234:	vmulpd %ymm0,%ymm6,%ymm0
+   2d238:	vfmaddsub231pd -0x40(%rax),%ymm7,%ymm0
+   2d23e:	vmovapd %ymm0,%ymm1
+   2d242:	vpermilpd $0x5,-0x20(%rax),%ymm0
+   2d249:	vaddpd %ymm1,%ymm3,%ymm9
+   2d24d:	vsubpd %ymm1,%ymm3,%ymm3
+   2d251:	vmulpd %ymm0,%ymm8,%ymm0
+   2d255:	vfmaddsub231pd -0x20(%rax),%ymm6,%ymm0
+   2d25b:	vmovupd %ymm9,-0x80(%rax)
+   2d260:	vmovupd %ymm3,-0x40(%rax)
+   2d265:	vaddpd %ymm0,%ymm2,%ymm1
+   2d269:	vsubpd %ymm0,%ymm2,%ymm2
+   2d26d:	vmovupd %ymm1,-0x60(%rax)
+   2d272:	vmovupd %ymm2,-0x20(%rax)
+   2d277:	cmp    %r9,%rax
+   2d27a:	jne    2d220 <void (anonymous namespace)::avx2_fma::stages<false, double>(double*, double const*, unsigned long)+0x100>
+
+cortex-a7 libaxon_math.so SHA256 c78e8ddbec95b9a1d15b976ada6de09a6f6338dd56b740b666a1c03f45cfaaef
+00003612 <void (anonymous namespace)::neon::panels<float, 6u>(axon_numeric_options_v1 const&, void const*, void const*, void const*, void*)+0x256>:
+    3612:	ldr.w	lr, [r0], #4
+    3616:	adds	r2, #1
+    3618:	vld1.64	{d18-d19}, [sp :64]
+    361c:	vmov.32	d14[0], lr
+    3620:	vmov.32	d15[0], lr
+    3624:	ldr.w	lr, [r4], #4
+    3628:	cmp	r2, sl
+    362a:	vmov.32	d5[0], lr
+    362e:	vmov.32	d4[0], lr
+    3632:	ldr.w	lr, [r5], #4
+    3636:	vmov.32	d3[0], lr
+    363a:	vmov.32	d2[0], lr
+    363e:	ldr.w	lr, [r6], #4
+    3642:	vmov.32	d8[0], lr
+    3646:	vmov.32	d9[0], lr
+    364a:	ldr.w	lr, [r7], #4
+    364e:	vmov.32	d10[0], lr
+    3652:	vmov.32	d11[0], lr
+    3656:	ldr.w	lr, [ip], #4
+    365a:	vmov.32	d12[0], lr
+    365e:	vmov.32	d13[0], lr
+    3662:	mov	lr, r1
+    3664:	add	r1, r9
+    3666:	vld1.32	{d16-d17}, [lr]!
+    366a:	vmla.f32	q9, q8, d14[0]
+    366e:	vmla.f32	q3, q8, d3[0]
+    3672:	vmla.f32	q14, q8, d8[0]
+    3676:	vmla.f32	q12, q8, d10[0]
+    367a:	vmla.f32	q10, q8, d12[0]
+    367e:	vst1.64	{d18-d19}, [sp :64]
+    3682:	vldr	d18, [sp, #32]
+    3686:	vldr	d19, [sp, #40]	@ 0x28
+    368a:	vmla.f32	q9, q8, d5[0]
+    368e:	vld1.32	{d16-d17}, [lr]
+    3692:	vmla.f32	q0, q8, d4[0]
+    3696:	vmla.f32	q15, q8, d2[0]
+    369a:	vmla.f32	q13, q8, d9[0]
+    369e:	vstr	d18, [sp, #32]
+    36a2:	vstr	d19, [sp, #40]	@ 0x28
+    36a6:	vldr	d18, [sp, #16]
+    36aa:	vldr	d19, [sp, #24]
+    36ae:	vmla.f32	q11, q8, d11[0]
+    36b2:	vmla.f32	q9, q8, d15[0]
+    36b6:	vstr	d18, [sp, #16]
+    36ba:	vstr	d19, [sp, #24]
+    36be:	vldr	d18, [sp, #48]	@ 0x30
+    36c2:	vldr	d19, [sp, #56]	@ 0x38
+    36c6:	vmla.f32	q9, q8, d13[0]
+    36ca:	vstr	d18, [sp, #48]	@ 0x30
+    36ce:	vstr	d19, [sp, #56]	@ 0x38
+    36d2:	bne.n	3612 <void (anonymous namespace)::neon::panels<float, 6u>(axon_numeric_options_v1 const&, void const*, void const*, void const*, void*)+0x256>
+
+cortex-a7 libaxon_math.so SHA256 c78e8ddbec95b9a1d15b976ada6de09a6f6338dd56b740b666a1c03f45cfaaef
+00005f58 <void (anonymous namespace)::neon::panels<float, 4u>(axon_numeric_options_v1 const&, void const*, void const*, void const*, void*)+0x1c8>:
+    5f58:	ldr.w	ip, [r0], #4
+    5f5c:	adds	r2, #1
+    5f5e:	cmp	r2, lr
+    5f60:	vmov.32	d8[0], ip
+    5f64:	vmov.32	d9[0], ip
+    5f68:	ldr.w	ip, [r4], #4
+    5f6c:	vmov.32	d10[0], ip
+    5f70:	vmov.32	d11[0], ip
+    5f74:	ldr.w	ip, [r5], #4
+    5f78:	vmov.32	d12[0], ip
+    5f7c:	vmov.32	d13[0], ip
+    5f80:	ldr.w	ip, [r6], #4
+    5f84:	vmov.32	d14[0], ip
+    5f88:	vmov.32	d15[0], ip
+    5f8c:	mov	ip, r1
+    5f8e:	add	r1, r9
+    5f90:	vld1.32	{d16-d17}, [ip]!
+    5f94:	vmla.f32	q3, q8, d8[0]
+    5f98:	vmla.f32	q14, q8, d10[0]
+    5f9c:	vmla.f32	q12, q8, d12[0]
+    5fa0:	vmla.f32	q10, q8, d14[0]
+    5fa4:	vld1.32	{d16-d17}, [ip]
+    5fa8:	vmla.f32	q15, q8, d9[0]
+    5fac:	vmla.f32	q13, q8, d11[0]
+    5fb0:	vmla.f32	q11, q8, d13[0]
+    5fb4:	vmla.f32	q9, q8, d15[0]
+    5fb8:	bne.n	5f58 <void (anonymous namespace)::neon::panels<float, 4u>(axon_numeric_options_v1 const&, void const*, void const*, void const*, void*)+0x1c8>
+
+cortex-a53 libaxon_math.so SHA256 7e72df9499bde2d5706cf00c0e892be0085f5a8d9f0b6629fdb8de7ee455f2c9
+00000000000069e0 <void (anonymous namespace)::neon::panels<float, 6ul>(axon_numeric_options_v1 const&, void const*, void const*, void const*, void*)+0x210>:
+    69e0:	ldp	q1, q0, [x10]
+    69e4:	add	x10, x10, x2
+    69e8:	ldr	s6, [x5, x19, lsl #2]
+    69ec:	ldr	s5, [x5, x9]
+    69f0:	ldr	s4, [x5, x7]
+    69f4:	ldr	s3, [x5, x8]
+    69f8:	ldr	s2, [x5, x11]
+    69fc:	fmla	v25.4s, v1.4s, v6.s[0]
+    6a00:	ld1r	{v7.4s}, [x5]
+    6a04:	fmla	v23.4s, v1.4s, v5.s[0]
+    6a08:	add	x5, x5, #0x4
+    6a0c:	fmla	v21.4s, v1.4s, v4.s[0]
+    6a10:	cmp	x5, x12
+    6a14:	fmla	v27.4s, v1.4s, v7.4s
+    6a18:	fmla	v19.4s, v1.4s, v3.s[0]
+    6a1c:	fmla	v17.4s, v1.4s, v2.s[0]
+    6a20:	fmla	v26.4s, v0.4s, v7.4s
+    6a24:	fmla	v24.4s, v0.4s, v6.s[0]
+    6a28:	fmla	v22.4s, v0.4s, v5.s[0]
+    6a2c:	fmla	v20.4s, v0.4s, v4.s[0]
+    6a30:	fmla	v18.4s, v0.4s, v3.s[0]
+    6a34:	fmla	v16.4s, v0.4s, v2.s[0]
+    6a38:	b.ne	69e0 <void (anonymous namespace)::neon::panels<float, 6ul>(axon_numeric_options_v1 const&, void const*, void const*, void const*, void*)+0x210>  // b.any
+
+cortex-a53 libaxon_math.so SHA256 7e72df9499bde2d5706cf00c0e892be0085f5a8d9f0b6629fdb8de7ee455f2c9
+0000000000003fb8 <void (anonymous namespace)::neon::short_gemv<3ul>((anonymous namespace)::Product<float> const&)+0x18>:
+    3fb8:	ldp	x2, x1, [x0, #40]
+    3fbc:	mov	x6, x3
+    3fc0:	ldr	x7, [x0, #56]
+    3fc4:	add	x3, x3, #0x4
+    3fc8:	add	x2, x2, x4
+    3fcc:	ld1r	{v0.4s}, [x1]
+    3fd0:	ldp	s5, s4, [x1, #4]
+    3fd4:	add	x4, x4, #0x30
+    3fd8:	ld3	{v1.4s-v3.4s}, [x2]
+    3fdc:	fmul	v0.4s, v0.4s, v1.4s
+    3fe0:	fmla	v0.4s, v2.4s, v5.s[0]
+    3fe4:	fmla	v0.4s, v3.4s, v4.s[0]
+    3fe8:	str	q0, [x7, x5]
+    3fec:	add	x5, x5, #0x10
+    3ff0:	ldr	x1, [x0]
+    3ff4:	cmp	x1, x3
+    3ff8:	b.cs	3fb8 <void (anonymous namespace)::neon::short_gemv<3ul>((anonymous namespace)::Product<float> const&)+0x18>  // b.hs, b.nlast

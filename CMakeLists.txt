@@ -126,7 +126,7 @@ foreach(config DEBUG RELEASE RELWITHDEBINFO MINSIZEREL)
     string(APPEND runtime_build "|${CMAKE_CXX_FLAGS_${config}}")
 endforeach()
 set(math_build "${runtime_build}|${CMAKE_CXX_COMPILER_TARGET}|${CMAKE_SYSTEM_NAME}")
-foreach(input ${math_sources} src/c_alias.hpp include/axon/abi/math.h include/axon/abi/numeric.h src/numeric_kernel.hpp src/matmul_simd.inc src/fft_avx.inc
+foreach(input ${math_sources} src/c_alias.hpp include/axon/abi/math.h include/axon/abi/numeric.h src/numeric_kernel.hpp src/numeric_panels.hpp src/matmul_panels.inc src/matmul_simd.inc src/fft_avx.inc
               src/fft_stages.inc src/fft_neon.inc include/axon/numeric.h
               cmake/CPU.cmake src/numeric_validation.hpp include/axon/math.h include/axon/math.hpp
               include/axon/math/kernel.hpp include/axon/math/numeric.hpp)
@@ -140,11 +140,16 @@ if(TARGET axon_runtime_c)
     target_compile_definitions(axon_runtime_c PRIVATE AXON_MATH_BUILD_ID="${math_id}-$<CONFIG>")
 endif()
 string(APPEND runtime_build "|${math_id}|${AXON_WITH_TBB}|${TBB_VERSION}|${AXON_WITH_LOCAL}|${AXON_ONEMKL_THREADED}")
-string(APPEND runtime_build "|${AXON_WITH_CUDA}")
+string(APPEND runtime_build "|${AXON_WITH_CUDA}|${AXON_WITH_CUDA_OPS}")
+if(AXON_WITH_CUDA_OPS)
+    file(SHA256 "${AXON_NVRTC}" nvrtc_id)
+    string(APPEND runtime_build "|${nvrtc_id}")
+endif()
 if(AXON_WITH_CUDA)
     string(APPEND runtime_build "|${AXON_CUDA_EVENT_POLLS}")
 endif()
-foreach(input CMakeLists.txt cmake/Atomic.cmake src/math_origin.hpp src/device.cpp src/device_rules.hpp include/axon/device.hpp include/axon/abi/runtime.h include/axon/abi/array.h src/array.cpp src/array_graph.cpp src/array_calibration.inc src/cuda_engine.hpp include/axon/array.h include/axon/array.hpp
+foreach(input CMakeLists.txt cmake/Atomic.cmake src/math_origin.hpp src/device.cpp src/device_rules.hpp include/axon/device.hpp include/axon/abi/runtime.h include/axon/abi/array.h src/array.cpp src/array_graph.cpp src/array_calibration.inc src/numeric_reuse.hpp src/cuda_engine.hpp include/axon/array.h include/axon/array.hpp
+              include/axon/abi/operators.h src/cuda_ops.cu src/cuda_ops.inc src/array_operators.inc tools/compile_cuda_ops.py
               cmake/CudaEngine.cmake src/cuda_engine.cpp src/array_selection.hpp src/array_batch.hpp src/array_c.cpp src/isolation.cpp
               include/axon/task/isolation.hpp include/axon/task/slot_worker.hpp
               src/placement.hpp src/resources.cpp include/axon/resources.hpp include/axon/task/realtime.hpp include/axon/task/in_flight.hpp
@@ -242,7 +247,8 @@ if(BUILD_TESTING AND CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
         target_link_libraries(axon_runtime_c_test PRIVATE axon_runtime_c axon_math)
         add_test(NAME runtime_c COMMAND axon_runtime_c_test)
     endif()
-    add_test(NAME counters_cli COMMAND axon_counters --iterations 4)
+    add_test(NAME counters_cli COMMAND axon_counters --iterations 4 --no-pmu)
+    add_test(NAME counters_chase COMMAND axon_counters --workload chase --iterations 1024 --no-pmu)
     add_test(NAME counters_gemm COMMAND axon_counters --workload gemm --iterations 2 --columns 16 --no-pmu)
     add_test(NAME counters_gemv COMMAND axon_counters --workload gemv --precision 64 --iterations 2 --columns 16 --no-pmu)
     add_executable(axon_arm_math_bench EXCLUDE_FROM_ALL tests/arm_math_bench.cpp)
@@ -320,6 +326,9 @@ if(BUILD_TESTING AND CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
         set_tests_properties(${name} PROPERTIES TIMEOUT 60)
     endforeach()
     target_link_libraries(axon_numeric_test PRIVATE axon::memory)
+    if(AXON_WITH_ARMV6_TILES)
+        target_compile_definitions(axon_matmul_test PRIVATE AXON_ARMV6_TILES=1)
+    endif()
     add_executable(axon_numeric_provider_bench EXCLUDE_FROM_ALL tests/numeric_provider_bench.cpp)
     target_link_libraries(axon_numeric_provider_bench PRIVATE axon_runtime ${CMAKE_DL_LIBS})
     target_compile_options(axon_numeric_provider_bench PRIVATE -Wall -Wextra -Wpedantic)

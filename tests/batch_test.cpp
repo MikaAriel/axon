@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
+#include <random>
 #include <source_location>
 #include <stdexcept>
 #include <thread>
@@ -253,6 +254,199 @@ void numeric_batches() {
     auto slow = timed.prepare_numeric_batch(timed.prepare_numeric(shape), 8, 5ms);
     check(slow.threads() == 1 && !slow.samples()[0].pairs);
 }
+
+NumericPlan small_product(const Runtime& runtime) {
+    auto op = numeric_options(AXON_NUMERIC_MATMUL, 32, 1);
+    op.m = 2;
+    op.k = 1;
+    op.axon_only = 1;
+    return runtime.prepare_numeric(op);
+}
+
+void validation_paths() {
+    using detail::BatchPath;
+    RuntimeOptions options{.optimization = Optimization::manual, .backend = Parallel::serial};
+    Runtime rt(options);
+    rt.initialize();
+    auto op = small_product(rt);
+    std::mt19937 random(5721);
+    const float in[]{2, 3}, weight = 2;
+    for (unsigned n : {2, 31, 32, 33, 63, 64, 65, 127, 128, 129, 4095, 4096, 4097, 8192}) {
+        auto plan = rt.prepare_numeric_batch(op, n);
+        check(plan.validation_bytes() == (n > 128 ? n * sizeof(std::uint32_t) : 0));
+        std::vector<float> output(n * 3, -1.f);
+        std::vector<NumericJob> jobs;
+        for (unsigned i = 0; i < n; ++i)
+            jobs.push_back({in, 2, &weight, 1, output.data()+2*i, 2});
+        auto expect = [&](BatchPath path) {
+            const auto preflight = detail::check_numeric_batch(op, jobs, options, nullptr);
+            check(preflight.status == AXON_OK && preflight.path == path);
+        };
+        expect(BatchPath::ordered);
+        std::swap(jobs[0], jobs[1]);
+        expect(BatchPath::bitmap);
+        std::shuffle(jobs.begin(), jobs.end(), random);
+        if (jobs.front().output == output.data()) std::swap(jobs.front(), jobs.back());
+        expect(BatchPath::bitmap);
+        check(rt.run_numeric_batch(plan, jobs).status == AXON_OK);
+        for (unsigned i = 0; i < n; ++i) check(output[2*i] == 4 && output[2*i+1] == 6);
+
+        // Each input touches, but does not overlap, a neighboring output.
+        std::fill(output.begin(), output.end(), -1.f);
+        for (unsigned i = 0; i < n; ++i) {
+            output[3*i+2] = 2;
+            jobs[i].output = output.data() + 3*i;
+            jobs[i].b = output.data() + 3*((i+1)%n)+2;
+        }
+        std::reverse(jobs.begin(), jobs.end());
+        expect(BatchPath::indexed);
+        const auto before = output;
+        const auto original = jobs.back();
+        auto reject = [&](int code) {
+            check(rt.run_numeric_batch(plan, jobs).status == code && output == before);
+            jobs.back() = original;
+        };
+        jobs.back().b = output.data()+4;
+        reject(AXON_ALIAS);
+        jobs.back().a = output.data()+2;
+        reject(AXON_ALIAS);
+        jobs.back().output = output.data()+2;
+        reject(AXON_ALIAS);
+        jobs.back().output = reinterpret_cast<float*>(UINTPTR_MAX - 3);
+        reject(AXON_OVERFLOW);
+        jobs.back().output = &jobs.front();
+        reject(AXON_ALIAS);
+        check(rt.run_numeric_batch(op, jobs).status == AXON_OK);
+        std::copy(before.begin(), before.end(), output.begin());
+        check(rt.run_numeric_batch(plan, jobs).status == AXON_OK);
+        for (unsigned i = 0; i < n; ++i)
+            check(output[3*i] == 4 && output[3*i+1] == 6 && output[3*i+2] == 2);
+    }
+}
+
+// Independent oracle for overlap checks. Mark individual scalar cells, not
+// intervals, including duplicate reads, shuffled writes and partial aliases.
+void differential() {
+    Runtime rt({.optimization = Optimization::manual, .numeric_only = true});
+    rt.initialize();
+    auto op = small_product(rt);
+    std::mt19937 gen(8675309);
+    std::array<float, 128> values;
+    for (int t = 0; t < 1000; ++t) {
+        std::fill(values.begin(), values.end(), 2.f);
+        auto reference = values;
+        std::array<bool, 128> written{};
+        std::array<NumericJob, 12> jobs;
+        bool invalid = false;
+        for (unsigned i = 0; i < jobs.size(); ++i) {
+            const auto w = t % 3 ? 2*i : gen() % 127;
+            const auto a = t % 2 ? 32 + gen() % 95 : gen() % 127;
+            const auto b = t % 2 ? 32 + gen() % 96 : gen() % 128;
+            invalid |= written[w] || written[w+1];
+            written[w] = written[w+1] = true;
+            reference[w] = reference[w+1] = 4.f;
+            jobs[i] = {&values[a], 2, &values[b], 1, &values[w], 2};
+        }
+        for (const auto& job : jobs) {
+            const auto a = static_cast<const float*>(job.a) - values.data();
+            const auto b = static_cast<const float*>(job.b) - values.data();
+            invalid |= written[a] || written[a+1] || written[b];
+        }
+        std::shuffle(jobs.begin(), jobs.end(), gen);
+        const auto before = values;
+        check(rt.run_numeric_batch(op, jobs).status == (invalid ? AXON_ALIAS : AXON_OK));
+        check(values == (invalid ? before : reference));
+    }
+}
+
+void integer_paths() {
+    using detail::BatchPath;
+    constexpr std::size_t n = 4097;
+    RuntimeOptions options{.optimization = Optimization::manual, .numeric_only = true};
+    Runtime rt(options);
+    rt.initialize();
+    const std::int64_t values[]{-1, 2}, seed[]{7, 8};
+    std::vector<std::int64_t> out(3*n, -1);
+    const math::I64View view{sizeof(view), 1, values, sizeof(values), 1, 2, 16, 8};
+    std::vector<MathJob> jobs;
+    for (std::size_t i = 0; i < n; ++i) jobs.push_back({view, seed, 2, out.data()+2*i, 2});
+    check(detail::check_math_batch(jobs, options, nullptr).path == BatchPath::ordered);
+    std::reverse(jobs.begin(), jobs.end());
+    check(detail::check_math_batch(jobs, options, nullptr).path == BatchPath::bitmap);
+    check(rt.run_batch(jobs).status == AXON_OK);
+    for (std::size_t i = 0; i < n; ++i) check(out[2*i] == 7 && out[2*i+1] == 2);
+    for (std::size_t i = 0; i < n; ++i) {
+        auto& job = jobs[i];
+        job.output = out.data() + 3*(n-1-i);
+        if (i % 2) job.input.cols = job.seed_count = job.output_count = 1;
+    }
+    check(detail::check_math_batch(jobs, options, nullptr).path == BatchPath::indexed);
+    std::fill(out.begin(), out.end(), -1);
+    const auto before = out;
+    jobs.front().seed = out.data()+1;
+    check(rt.run_batch(jobs).status == AXON_ALIAS && out == before);
+    jobs.front().seed = seed;
+    jobs.front().input.data = out.data()+2;
+    check(rt.run_batch(jobs).status == AXON_ALIAS && out == before);
+    jobs.front().input.data = values;
+    check(rt.run_batch(jobs).status == AXON_OK);
+    for (std::size_t i = 0; i < n; ++i) {
+        check(out[3*i] == 7 && out[3*i+1] == (i % 2 ? -1 : 2) && out[3*i+2] == -1);
+    }
+}
+
+void workspace_limits() {
+    constexpr unsigned n = 513;
+    auto budget = std::make_shared<memory::MemoryBudget>(1 << 20);
+    RuntimeOptions o{.optimization = Optimization::manual, .managed_budget = budget,
+                     .numeric_only = true, .batch_capacity = n, .batch_slots = 2};
+    const float a[]{2, 3}, b = 2;
+    {
+        Runtime rt(o);
+        rt.initialize();
+        const auto op = small_product(rt);
+        const auto reserved = budget->stats().reserved_bytes;
+        const auto batch = rt.prepare_numeric_batch(op, n);
+        check(batch.validation_bytes() == 2*n*sizeof(std::uint32_t));
+        check(reserved >= batch.validation_bytes() && budget->stats().reserved_bytes == reserved);
+        try { (void)rt.prepare_numeric_batch(op, n+1); check(false); }
+        catch (const std::invalid_argument&) {}
+        auto work = [&] {
+            std::vector<float> output(3*n, -1);
+            std::vector<NumericJob> jobs;
+            for (unsigned i = 0; i < n; ++i) jobs.push_back({a,2,&b,1,output.data()+3*i,2});
+            jobs.push_back(jobs.back());
+            check(rt.run_numeric_batch(op, jobs).status == AXON_POOL_EXHAUSTED);
+            jobs.pop_back();
+            for (unsigned round = 0; round < 10; ++round) {
+                std::rotate(jobs.begin(), jobs.begin()+17, jobs.end());
+                std::fill(output.begin(), output.end(), -1.f);
+                const auto status = rt.run_numeric_batch(batch, jobs).status;
+                check(status == AXON_OK || status == AXON_NUMERIC_BUSY);
+                for (unsigned i = 0; i < n; ++i)
+                    check(output[3*i] == (status ? -1.f : 4.f) &&
+                          output[3*i+1] == (status ? -1.f : 6.f) && output[3*i+2] == -1.f);
+            }
+        };
+        auto copy = batch;
+        std::thread other(work);
+        work();
+        other.join();
+        check(copy.validation_bytes() == batch.validation_bytes());
+        check(budget->stats().reserved_bytes == reserved);
+    }
+    check(budget->stats().reserved_bytes == 0);
+    o.managed_budget = std::make_shared<memory::MemoryBudget>(256);
+    try { Runtime(o).initialize(); check(false); } catch (const std::bad_alloc&) {}
+    check(!o.managed_budget->stats().reserved_bytes && o.managed_budget->stats().failures == 1);
+    o.batch_slots = 0;
+    try { Runtime(o).initialize(); check(false); } catch (const std::invalid_argument&) {}
+    o.batch_slots = 33;
+    try { Runtime(o).initialize(); check(false); } catch (const std::invalid_argument&) {}
+    o.batch_slots = 1;
+    o.batch_capacity = SIZE_MAX;
+    try { Runtime(o).initialize(); check(false); } catch (const std::invalid_argument&) {}
+}
 } // namespace
 
 int main() {
@@ -260,5 +454,9 @@ int main() {
     shapes();
     parallel();
     numeric_batches();
+    validation_paths();
+    differential();
+    integer_paths();
+    workspace_limits();
     std::cout << "PASS batch preflight, cache, backend selection, idle fallback and lifespan\n";
 }

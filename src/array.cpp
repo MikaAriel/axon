@@ -1,6 +1,10 @@
 #include <axon/array.hpp>
 #include "array_batch.hpp"
+#include <axon/abi/operators.h>
 #include "array_selection.hpp"
+#include "numeric_reuse.hpp"
+#include "numeric_calibration.hpp"
+#include <cfenv>
 #include "cuda_engine.hpp"
 #include "numeric_validation.hpp"
 
@@ -13,6 +17,7 @@
 #include <map>
 #include <cstring>
 #include <mutex>
+#include <sched.h>
 #include <sstream>
 #include <unistd.h>
 
@@ -69,6 +74,22 @@ struct Comparison {
     int device = -1, ordinal = -1;
     unsigned rounds{};
     std::uint64_t revision{}, calls{};
+    std::uint64_t calibration_ns{};
+    const char* action = "none";
+    std::optional<TuningDecision> cost;
+    // A scratch-free GEMM plan only holds the immutable kernel selection.
+    // Never share FFT descriptors or mutable packing buffers across bindings.
+    std::optional<NumericPlan> product;
+    std::shared_ptr<const std::vector<NumericFileStamp>> dependencies;
+    bool current() const {
+        return !dependencies || std::ranges::all_of(*dependencies, &NumericFileStamp::current);
+    }
+    Comparison reused() const {
+        auto copy = *this;
+        copy.calibration_ns = 0;
+        copy.action = "reused";
+        return copy;
+    }
     DeviceTiming cpu, gpu;
     std::shared_ptr<DeviceFeedback> feedback;
     DeviceFeedback::Clock::time_point last_attempt{};
@@ -86,6 +107,9 @@ struct ArrayState {
     bool realtime{};
     std::shared_ptr<RuntimeResources> resources;
     std::mutex tuning, comparing;
+#ifdef AXON_HAS_CUDA_OPS
+    Allocation blas_workspace;
+#endif
     std::map<std::string, Comparison> choices;
     std::shared_ptr<CudaEngine> engine;
     int ordinal = -1;
@@ -93,10 +117,11 @@ struct ArrayState {
     Traffic traffic;
     ArrayState(const Runtime& r, ArrayOptions c, bool required)
         : runtime(r), config(c), host(r.managed_budget()), strict(required) {}
-    CudaEngine& cuda(int id) {
-        require(id >= 0 && (config.device == -2 || config.device == id), "CUDA device mismatch");
+    CudaEngine& cuda(int id, bool pin = false) {
         require(!strict, "required pool excludes CUDA providers", AXON_NUMERIC_UNAVAILABLE);
         std::lock_guard lock(init);
+        if (pin && config.device == -2) id = engine ? ordinal : 0;
+        require(id >= 0 && (config.device == -2 || config.device == id), "CUDA device mismatch");
         if (!engine) {
 #ifdef AXON_HAS_CUDA
             if (resources) device=resources->region(id,config.device_bytes);
@@ -295,7 +320,7 @@ Array ArrayContext::empty(Desc d, bool pin) const {
     auto p = std::allocate_shared<detail::ArrayStorage>(memory::BudgetAllocator<detail::ArrayStorage>{state_->host},state_);
     p->full_bytes = d.bytes;
     if (d.device >= 0 || pin) {
-        state_->cuda(pin ? (state_->config.device == -2 ? 0 : state_->config.device) : d.device);
+        state_->cuda(pin ? state_->config.device : d.device, pin);
         p->gpu = state_->allocate(d.bytes, pin);
         d.data = p->gpu.data.get();
         p->pinned = pin;
@@ -340,6 +365,7 @@ void ArrayContext::copy(const Array& src, Array& dst) const {
     }
     write.publish();
 }
+#include "array_operators.inc"
 void ArrayContext::to_host(const Array& src, Array& out) const {
     require(out.desc_.device < 0, "host result required");
     copy(src, out);
@@ -415,7 +441,8 @@ struct ArrayOperation {
 
     ArrayOperation(std::shared_ptr<ArrayState> s, NumericOptions options, const Array& a,
                    const Array& b, const Array& out, bool background, Comparison selected = {},
-                   const Runtime* calibration_runtime = nullptr)
+                   const Runtime* calibration_runtime = nullptr,
+                   NumericSelection* selection = nullptr, std::uint64_t expected = 0)
         : choice(selected), state(std::move(s)), spec(options),
           device(choice.device >= 0 ? choice.device : device_for(*state,a.desc_,b.desc_,out.desc_)),
           bulk(background), layout{a.desc_,b.desc_,out.desc_}, pinned{a.pinned(),b.pinned(),out.pinned()},
@@ -450,7 +477,10 @@ struct ArrayOperation {
         if (device < 0) {
             auto mod=[](const Desc& d) { return d.data ? unsigned(reinterpret_cast<uintptr_t>(d.data)%64) : 64U; };
             const auto& rt=calibration_runtime ? *calibration_runtime : state->runtime;
-            cpu.emplace(rt.prepare_numeric(o, {mod(x),mod(y),mod(z)}));
+            NumericAlignment offsets{mod(x),mod(y),mod(z)};
+            if (choice.product) cpu = choice.product;
+            else if (selection) cpu.emplace(rt.prepare_numeric(o, offsets, expected, selection));
+            else cpu.emplace(rt.prepare_numeric(o, offsets));
             workspace = cpu->requirements().execution_scratch_bytes;
         } else {
             require(!o.provider && !o.kernel && !o.axon_only && o.vendor_threads == 1,
@@ -751,6 +781,9 @@ void ArrayPlan::execute(const Array& a,const Array& b,Array& out) const {
     auto code=try_execute(a,b,out);
     if (code) throw NumericError(code,code == AXON_NUMERIC_BUSY ? "array plan busy" : "array execution failed");
 }
+bool ArrayPlan::calibration_reused() const noexcept {
+    return op_->choice.rounds && op_->choice.calibration_ns==0;
+}
 std::string ArrayPlan::diagnostics() const {
     auto& p=*op_;
     std::ostringstream s;
@@ -763,12 +796,17 @@ std::string ArrayPlan::diagnostics() const {
         p.state->config.device != -2 ? "explicit" : p.device < 0 ? "host" : "resident")
       << "\",\"calibration_rounds\":" << p.choice.rounds
       << ",\"calibration_revision\":" << p.choice.revision
+      << ",\"calibration_action\":\"" << p.choice.action << "\""
+      << ",\"numeric_plan_reused\":" << (p.choice.product ? "true" : "false")
+      << ",\"calibration_ns\":" << p.choice.calibration_ns
+      << ",\"calibration_ordinal\":" << p.choice.ordinal
       << ",\"calibration_due\":" << (p.choice.due() ? "true" : "false")
       << ",\"expected_calls\":" << p.choice.calls
       << ",\"cpu_ns\":" << p.choice.cpu.steady_ns << ",\"gpu_ns\":" << p.choice.gpu.steady_ns
       << ",\"cpu_first_ns\":" << p.choice.cpu.first_ns << ",\"gpu_first_ns\":" << p.choice.gpu.first_ns
       << ",\"cpu_setup_ns\":" << p.choice.cpu.setup_ns << ",\"gpu_setup_ns\":" << p.choice.gpu.setup_ns
       << ",\"reused_h2d_bytes\":" << p.reused_h2d;
+    if (p.choice.cost) p.choice.cost->report(s);
     if (p.cpu) s << ",\"numeric\":" << p.cpu->diagnostics();
     s << "}";
     return s.str();

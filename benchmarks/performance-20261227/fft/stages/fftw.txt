@@ -1,0 +1,27 @@
+N=256 fftw-3.3.10-sse2-avx
+(rdft2-ct-dit/2
+  (hc2c-direct-2/4/1 "hc2cfdftv_2_sse2"
+    (rdft2-r2hc-direct-2 "r2cf_2")
+    (rdft2-r2hc01-direct-2 "r2cfII_2"))
+  (dft-ct-dit/8
+    (dftw-direct-8/24 "t3fv_8_avx")
+    (dft-direct-16-x8 "n2fv_16_avx")))
+adds 441 mul 236 fma 8
+N=1024 fftw-3.3.10-sse2-avx
+(rdft2-ct-dit/2
+  (hc2c-direct-2/4/1 "hc2cfdftv_2_sse2"
+    (rdft2-r2hc-direct-2 "r2cf_2")
+    (rdft2-r2hc01-direct-2 "r2cfII_2"))
+  (dft-ct-dit/16
+    (dftw-direct-16/32 "t3fv_16_avx")
+    (dft-direct-32-x16 "n2fv_32_avx")))
+adds 2069 mul 1092 fma 96
+N=4096 fftw-3.3.10-sse2-avx
+(rdft2-ct-dit/2
+  (hc2c-direct-2/4/1 "hc2cfdftv_2_sse2"
+    (rdft2-r2hc-direct-2 "r2cf_2")
+    (rdft2-r2hc01-direct-2 "r2cfII_2"))
+  (dft-ct-dit/32
+    (dftw-direct-32/32 "t3fv_32_avx")
+    (dft-direct-64-x32 "n2fv_64_avx")))
+adds 9437 mul 4892 fma 672

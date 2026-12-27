@@ -1,0 +1,42 @@
+[build-system]
+requires = ["scikit-build-core>=1.0,<2", "numpy>=2.0,<3"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "axon-runtime"
+version = "0.6.0"
+description = "AXON CPU runtime for reusable NumPy matrix and FFT plans on Linux"
+readme = "README.en.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+dependencies = ["numpy>=2.0,<3"]
+classifiers = [
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: Implementation :: CPython",
+    "Programming Language :: C++",
+]
+
+[tool.scikit-build]
+minimum-version = "build-system.requires"
+wheel.packages = []
+build.targets = ["axon_python"]
+install.components = ["python"]
+sdist.inclusion-mode = "explicit"
+sdist.include = [
+    "pyproject.toml", "CMakeLists.txt", "LICENSE", "README.en.md",
+    "cmake/*.cmake", "include/axon/**", "src/**", "python/*.py",
+    "tools/*.cpp", "tools/compile_cuda_ops.py", "tests/*_bench.cpp",
+]
+
+[tool.scikit-build.cmake.define]
+BUILD_TESTING = "OFF"
+AXON_WITH_PYTHON = "ON"
+AXON_WITH_LOCAL = "ON"
+AXON_WITH_BULK = "OFF"
+AXON_WITH_RUNTIME_C = "OFF"
+AXON_WITH_OPENBLAS = "OFF"
+AXON_WITH_ONEMKL = "OFF"
+AXON_WITH_TBB = "OFF"
+AXON_WITH_CUDA = "OFF"
+AXON_WITH_CUDA_OPS = "OFF"

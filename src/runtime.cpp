@@ -292,6 +292,7 @@ const RuntimePlan& Runtime::initialize() {
     if (!p.execution_cpus.empty()) p.cpu_limit = std::min(p.cpu_limit, p.execution_cpus.size());
     if (o.max_threads) p.cpu_limit = std::min(p.cpu_limit, o.max_threads);
     p.cpu_slots = std::make_shared<detail::CpuSlots>(p.cpu_limit);
+    auto batch_workspace = detail::prepare_batch_workspace(o, o.batch_capacity);
     p.kernel = math::preferred();
     const bool automatic = o.optimization == Optimization::automatic;
     if (automatic && !o.numeric_only) p.candidate = candidate();
@@ -422,6 +423,7 @@ const RuntimePlan& Runtime::initialize() {
     p.reserved_payload_bytes = sum(p.pool ? product(p.pool->limit, p.pool->bytes) : 0,
                                    product(p.request_slots, bulk::detail::request_bytes));
     pool_ = std::move(pool);
+    batch_workspace_ = std::move(batch_workspace);
     executor_ = std::move(executor);
     p.timings.total_ns = elapsed(start);
     return plan_.emplace(std::move(p));

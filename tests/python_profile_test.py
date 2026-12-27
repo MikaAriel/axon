@@ -25,6 +25,49 @@ def seal(doc):
 
 
 class RuntimeTests(unittest.TestCase):
+    def test_search_costs_and_threshold(self):
+        a = np.eye(8, dtype="f")
+        out = np.empty_like(a)
+        rt = axon.Runtime(profile="off", calibrate=True)
+        costs = dict(baseline_ns=100, candidate_ns=40, repack_ns=10, fixed_ns=1000)
+        def bind(calls, estimate=costs, **options):
+            p = rt.prepare_matmul(a, a, out, expected_calls=calls, tuning_costs=estimate, **options)
+            np.testing.assert_array_equal(p.execute(), a)
+            return rt.last_selection
+        self.assertEqual(bind(19)["reason"], "unmeasured")
+        exact = bind(20)
+        self.assertEqual(exact["reason"], "cost_unprofitable")
+        self.assertEqual((exact["break_even_calls"], exact["estimated_net_ns"]), (21, 0))
+        search = bind(21)
+        self.assertEqual((search["reason"], search["estimated_net_ns"]), ("calibration", 50))
+        self.assertEqual(bind(21, {})["reason"], "cost_unknown")
+        self.assertEqual(bind(21, dict(costs, candidate_ns=110))["break_even_calls"], None)
+        self.assertEqual(bind(20, provider="axon")["reason"], "explicit")
+        self.assertEqual(bind(19, provider="auto")["reason"], "explicit")
+        rt = axon.Runtime(profile="off", prepare_budget_us=1)
+        self.assertEqual(bind(100, dict(costs, fixed_ns=1001))["reason"], "cost_budget")
+        rt = axon.Runtime(profile="off", cache_only=True)
+        self.assertEqual(bind(100)["reason"], "cache_only")
+        rt = axon.Runtime(realtime=True)
+        self.assertEqual(bind(100)["reason"], "realtime")
+
+    def test_device_cost_gate_does_not_open_cuda(self):
+        a = np.eye(4, dtype="f")
+        rt = axon.Runtime(profile="off", device="auto")
+        hint = dict(baseline_ns=100, candidate_ns=20, fixed_ns=1)
+        with patch.object(rt, "_device", side_effect=AssertionError("unexpected probe")):
+            for costs, reason in ((hint, "cost_unknown"),
+                                  (dict(hint, transfer_ns=80), "cost_unprofitable")):
+                p = rt.prepare_matmul(a, a, expected_calls=500, tuning_costs=costs)
+                self.assertEqual((p.device, p.provider), ("cpu", "axon"))
+                self.assertEqual(rt.last_selection["reason"], reason)
+                np.testing.assert_array_equal(p.execute(), a)
+            for invalid in (False, [], dict(hint, fixed_ns=-1), dict(hint, transfer_ns=True),
+                            dict(hint, baseline_ns=0), dict(hint, candidate_ns=1.5),
+                            dict(hint, unexpected=5)):
+                with self.assertRaises(ValueError):
+                    rt.prepare_matmul(a, a, expected_calls=500, tuning_costs=invalid)
+
     def test_bound_direct_and_prepared(self):
         runtime = axon.Runtime(profile="off")
         a = np.ones((2, 4, 3), np.float32)
@@ -78,7 +121,7 @@ class ProfileTests(unittest.TestCase):
         cls.root = Path(cls.folder.name)
         path = cls.root / "benchmark.json"
         raw = subprocess.check_output([sys.executable, "-B", str(TOOLS / "benchmark_python.py"), "--json",
-                                       "--counts", "1", "16", "--pairs", "5", "--samples", "101",
+                                       "--no-counters", "--counts", "1", "16", "--pairs", "5", "--samples", "101",
                                        "--iterations", "2", "--rounds", "5"], timeout=45)
         path.write_bytes(raw)
         cls.actual = profiles.collect(path, "test-machine")
@@ -124,6 +167,25 @@ class ProfileTests(unittest.TestCase):
         seal(report)
         with self.assertRaises(ValueError):
             profiles.check(seal(doc))
+
+    def test_replay_on_measured_machine(self):
+        if not self.actual["conditions"]["hardware_key"] or not self.actual["boot_token"] or not (
+                self.actual["measurements"]["python-f32"]["active_blas"]):
+            self.skipTest("needs identifiable hardware, boot and BLAS")
+        raw, policy = self.root / "data.json", self.root / "replay-policy.json"
+        raw.write_text(json.dumps(self.actual))
+        local = profiles.review([self.actual], local=True)
+        policy.write_text(json.dumps(local))
+        command = [sys.executable, "-B", str(TOOLS / "replay_python_profile.py"),
+                   "--local", "--policy", str(policy), str(raw)]
+        replay = json.loads(subprocess.check_output(command, timeout=30))
+        self.assertEqual(replay["fingerprint"], fingerprint(replay))
+        self.assertEqual(replay["policy_sha256"], local["fingerprint"])
+        self.assertEqual([c["verified_outputs"] for c in replay["rules"][0]["cases"]], [3, 3])
+        policy.write_text(json.dumps(seal(dict(local, target="another-target"))))
+        result = subprocess.run(command, capture_output=True, timeout=30)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"policy differs", result.stderr)
 
     def test_local_policy_restricted_to_same_boot(self):
         local = profiles.review(self.docs[:1], local=True)

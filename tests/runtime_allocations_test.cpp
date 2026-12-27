@@ -141,6 +141,48 @@ void planned_numeric() {
     check(allocations.load() == before && r.budget_stats()->reserved_bytes == reserved);
 }
 
+void batch_workspace() {
+    constexpr std::size_t n = 4097;
+    RuntimeOptions options{.optimization=Optimization::manual, .memory_budget=1024,
+        .pool_policy=PoolPolicy::required, .calibration_budget_bytes=0,
+        .managed_budget=std::make_shared<memory::MemoryBudget>(1 << 20), .numeric_only=true};
+    Runtime r(options);
+    r.initialize();
+    auto o = numeric_options(AXON_NUMERIC_MATMUL, 32, 1);
+    o.m = o.k = 1;
+    o.axon_only = 1;
+    const auto op = r.prepare_numeric(o);
+    const auto batch = r.prepare_numeric_batch(op, n);
+    options.batch_capacity = n;
+    Runtime fixed(options);
+    fixed.initialize();
+    const auto fixed_op = fixed.prepare_numeric(o);
+    std::vector<float> out(n*2, -1.f);
+    std::vector<std::int64_t> ints(n*2, -1);
+    std::vector<NumericJob> dense(n), gapped(n);
+    std::vector<MathJob> math(n);
+    const float a = 3, b = 2;
+    const std::int64_t input = 13;
+    const axon_i64_view view{sizeof(view), 1, &input, sizeof(input), 1, 1, 8, 8};
+    for (std::size_t i = 0; i < n; ++i) {
+        dense[n-i-1] = {&a,1,&b,1,out.data()+i,1};
+        gapped[n-i-1] = {&a,1,&b,1,out.data()+2*i,1};
+        math[n-i-1] = {view,nullptr,0,ints.data()+2*i,1};
+    }
+    const auto reserved = r.budget_stats()->reserved_bytes;
+    const auto before = allocations.load();
+    check(r.run_numeric_batch(op, gapped).status == AXON_POOL_EXHAUSTED);
+    check(r.run_batch(math).status == AXON_POOL_EXHAUSTED);
+    check(out[0] == -1 && ints[0] == -1);
+    for (int repeat = 0; repeat < 3; ++repeat) {
+        check(!r.run_numeric_batch(batch, dense).status && out[n-1] == 6);
+        check(!r.run_numeric_batch(batch, gapped).status && out[2*n-2] == 6);
+        check(!fixed.run_numeric_batch(fixed_op, gapped).status);
+        check(!fixed.run_batch(math).status && ints[2*n-2] == 13);
+    }
+    check(allocations.load() == before && r.budget_stats()->reserved_bytes == reserved);
+}
+
 void frames() {
     Runtime r({.optimization = Optimization::manual, .memory_budget = 256,
                .frame_bytes = 65, .simultaneous = 2, .pool_policy = PoolPolicy::required});
@@ -225,6 +267,7 @@ void peer() {
 
 int main() {
     planned_numeric();
+    batch_workspace();
 #ifdef AXON_HAS_LOCAL
     local_pipeline();
 #endif

@@ -1,0 +1,147 @@
+{
+  "date_utc": "2026-12-27",
+  "environment": {
+    "cpu_model": "Intel Xeon E5-2696 v4",
+    "virtualization": "KVM",
+    "kernel_release": "6.8.0-155-generic",
+    "exclusive_physical_core_verified": false
+  },
+  "scope": "One run per guard, same boot with varying background load. Prior to the final automatic GPU plan reuse change. No RT qualification or controlled guard comparison.",
+  "math_library_sha256": "d8afa8279f4c770c66083574fcbc39856787a1497fdac72aed1cc299b8decfab",
+  "runs": [
+    {
+      "executable_sha256": "b3757c1344c9ad40645e11662e3c56a24f5b6e253d772f57ac8979c3af170e19",
+      "result": {
+        "dispatch": "inline",
+        "operation": "gemm",
+        "precision": 32,
+        "size": 64,
+        "cpp_allocations": 0,
+        "provider": "axon",
+        "kernel": "avx2_fma",
+        "cpu": 22,
+        "worker_cpu": -1,
+        "rt_kernel": false,
+        "fifo_priority": 0,
+        "lock_current": false,
+        "period_ns": 1000000,
+        "guard_us": 0,
+        "iterations": 100000,
+        "skipped_releases": 4949,
+        "expired_before_submission": 10,
+        "accepted_slots": 0,
+        "returned_slots": 0,
+        "expired_before_dispatch": 0,
+        "verified": 95041,
+        "completed_late": 90,
+        "on_time_verified": 94951,
+        "deadline_misses": 5049,
+        "elapsed_ns": 99999143995,
+        "origin_mono_ns": 1203973164284597,
+        "measured_end_mono_ns": 1204073163428592,
+        "pinned_cpu": 22,
+        "process_cpu_us": 6293684,
+        "voluntary_switches": 94800,
+        "involuntary_switches": 726,
+        "minor_faults": 8,
+        "major_faults": 0,
+        "resume_delay_ns": {
+          "count": 95051,
+          "p50": 74789,
+          "p99": 2709172,
+          "p999": 3027961,
+          "max": 6928352
+        },
+        "release_delay_ns": {
+          "count": 95051,
+          "p50": 74789,
+          "p99": 2709172,
+          "p999": 3027961,
+          "max": 6928352
+        },
+        "queue_ns": null,
+        "service_ns": {
+          "count": 95041,
+          "p50": 13996,
+          "p99": 58889,
+          "p999": 123862,
+          "max": 3706940
+        },
+        "scheduled_to_completion_ns": {
+          "count": 95041,
+          "p50": 91848,
+          "p99": 794737,
+          "p999": 998611,
+          "max": 3778285
+        }
+      }
+    },
+    {
+      "executable_sha256": "695b1b4b672d2c7d6ebc9198703e2abb434383e84fc1f6bce81f4a5441d59b42",
+      "result": {
+        "dispatch": "inline",
+        "operation": "gemm",
+        "precision": 32,
+        "size": 64,
+        "cpp_allocations": 0,
+        "provider": "axon",
+        "kernel": "avx2_fma",
+        "cpu": 22,
+        "worker_cpu": -1,
+        "rt_kernel": false,
+        "fifo_priority": 0,
+        "lock_current": false,
+        "period_ns": 1000000,
+        "guard_us": 150,
+        "iterations": 100000,
+        "skipped_releases": 13120,
+        "expired_before_submission": 31,
+        "accepted_slots": 0,
+        "returned_slots": 0,
+        "expired_before_dispatch": 0,
+        "verified": 86849,
+        "completed_late": 244,
+        "on_time_verified": 86605,
+        "deadline_misses": 13395,
+        "elapsed_ns": 99999058899,
+        "origin_mono_ns": 1204216148636741,
+        "measured_end_mono_ns": 1204316147695640,
+        "pinned_cpu": 22,
+        "process_cpu_us": 11549874,
+        "voluntary_switches": 85166,
+        "involuntary_switches": 2133,
+        "minor_faults": 5,
+        "major_faults": 0,
+        "resume_delay_ns": {
+          "count": 86880,
+          "p50": 71445,
+          "p99": 3053396,
+          "p999": 4159976,
+          "max": 634425325
+        },
+        "release_delay_ns": {
+          "count": 86880,
+          "p50": 31,
+          "p99": 3052281,
+          "p999": 4009976,
+          "max": 634275325
+        },
+        "queue_ns": null,
+        "service_ns": {
+          "count": 86849,
+          "p50": 13777,
+          "p99": 62127,
+          "p999": 282241,
+          "max": 29421926
+        },
+        "scheduled_to_completion_ns": {
+          "count": 86849,
+          "p50": 15412,
+          "p99": 911470,
+          "p999": 1033146,
+          "max": 29423474
+        }
+      }
+    }
+  ]
+}

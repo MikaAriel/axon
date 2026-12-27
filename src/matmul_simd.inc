@@ -1,44 +1,204 @@
 // Included under each ISA namespace in matmul.cpp. Every helper in the
 // call chain must have the same target for always_inline intrinsics.
-// Hold up to eight independent accumulators while sharing B across four
-// output rows and broadcasting each element of A across two packets. memcpy
-// permits unaligned packet accesses without violating scalar type aliasing.
+// A tile contains up to eight output rows, each one or two packets wide.
+// Use individual vector loads and named accumulators. Copying arrays of
+// packets via memcpy made GCC write the entire tile to the stack at every K.
+template<class T, size_t packets>
+struct Row {
+    using Vec [[gnu::vector_size(packet_bytes)]] = T;
+    static constexpr size_t lanes = packet_bytes / sizeof(T);
+    Vec lo{}, hi{};
+
+    AXON_MM_TARGET [[gnu::always_inline]] static inline Vec read(const T* p) noexcept {
+#ifdef AXON_MM_ZMM
+        if constexpr (std::is_same_v<T, float>) return _mm512_loadu_ps(p);
+        else return _mm512_loadu_pd(p);
+#elif defined(AXON_MM_AVX2)
+        if constexpr (std::is_same_v<T, float>) return _mm256_loadu_ps(p);
+        else return _mm256_loadu_pd(p);
+#elif defined(__aarch64__)
+        if constexpr (std::is_same_v<T, double>) return vld1q_f64(p);
+        else return vld1q_f32(p);
+#else
+        return vld1q_f32(p);
+#endif
+    }
+    AXON_MM_TARGET [[gnu::always_inline]] static inline void write(T* p, Vec v) noexcept {
+#ifdef AXON_MM_ZMM
+        if constexpr (std::is_same_v<T, float>) _mm512_storeu_ps(p, v);
+        else _mm512_storeu_pd(p, v);
+#elif defined(AXON_MM_AVX2)
+        if constexpr (std::is_same_v<T, float>) _mm256_storeu_ps(p, v);
+        else _mm256_storeu_pd(p, v);
+#elif defined(__aarch64__)
+        if constexpr (std::is_same_v<T, double>) vst1q_f64(p, v);
+        else vst1q_f32(p, v);
+#else
+        vst1q_f32(p, v);
+#endif
+    }
+    AXON_MM_TARGET [[gnu::always_inline]] static inline Vec madd(Vec sum, T a, Vec b) noexcept {
+#ifdef AXON_MM_ZMM
+        if constexpr (std::is_same_v<T, float>) return _mm512_fmadd_ps(_mm512_set1_ps(a), b, sum);
+        else return _mm512_fmadd_pd(_mm512_set1_pd(a), b, sum);
+#elif defined(AXON_MM_AVX2)
+        if constexpr (!fused) return sum + a * b;
+        else if constexpr (std::is_same_v<T, float>) return _mm256_fmadd_ps(_mm256_set1_ps(a), b, sum);
+        else return _mm256_fmadd_pd(_mm256_set1_pd(a), b, sum);
+#elif defined(__aarch64__)
+        if constexpr (std::is_same_v<T, float>) return vfmaq_n_f32(sum, b, a);
+        else return vfmaq_n_f64(sum, b, a);
+#else
+        return vmlaq_n_f32(sum, b, a);
+#endif
+    }
+    AXON_MM_TARGET [[gnu::always_inline]] inline void load(const T* p) noexcept {
+        lo = read(p);
+        if constexpr (packets == 2) hi = read(p + lanes);
+    }
+    AXON_MM_TARGET [[gnu::always_inline]] inline void store(T* p) const noexcept {
+        write(p, lo);
+        if constexpr (packets == 2) write(p + lanes, hi);
+    }
+    AXON_MM_TARGET [[gnu::always_inline]] inline void update(T a, const Row& b) noexcept {
+        lo = madd(lo, a, b.lo);
+        if constexpr (packets == 2) hi = madd(hi, a, b.hi);
+    }
+};
+
 template<size_t rows, size_t packets, class T>
 AXON_MM_TARGET [[gnu::always_inline]] inline void tile(const Product<T>& x, size_t i, size_t j,
                                         size_t first, size_t last) noexcept {
-    using Vec [[gnu::vector_size(packet_bytes)]] = T;
-    Vec sums[rows][packets]{};
+    static_assert(rows == 1 || rows == 4 || rows == 6 || rows == 8);
+    Row<T, packets> c0, c1, c2, c3, c4, c5, c6, c7;
     T* dest = x.c + i * x.n + j;
     if (first) {
-        for (size_t r = 0; r < rows; ++r)
-            std::memcpy(sums[r], dest + r * x.n, sizeof(sums[r]));
-    }
-    for (size_t p = first; p < last; ++p) {
-        Vec right[packets];
-        std::memcpy(right, x.b + p * x.bs + j, sizeof(right));
-        for (size_t r = 0; r < rows; ++r) {
-            const T left = x.a[(i + r) * x.as + p];
-            for (size_t q = 0; q < packets; ++q) {
-#ifdef AXON_MM_AVX2
-                if constexpr (!fused) sums[r][q] += left * right[q];
-                else if constexpr (std::is_same_v<T, float>)
-                    sums[r][q] = _mm256_fmadd_ps(_mm256_set1_ps(left), right[q], sums[r][q]);
-                else
-                    sums[r][q] = _mm256_fmadd_pd(_mm256_set1_pd(left), right[q], sums[r][q]);
-#elif defined(__aarch64__)
-                if constexpr (std::is_same_v<T, float>)
-                    sums[r][q] = vfmaq_n_f32(sums[r][q], right[q], left);
-                else
-                    sums[r][q] = vfmaq_n_f64(sums[r][q], right[q], left);
-#else
-                sums[r][q] = vmlaq_n_f32(sums[r][q], right[q], left);
-#endif
-            }
+        c0.load(dest);
+        if constexpr (rows >= 4) {
+            c1.load(dest + x.n);
+            c2.load(dest + 2 * x.n);
+            c3.load(dest + 3 * x.n);
+        }
+        if constexpr (rows >= 6) {
+            c4.load(dest + 4 * x.n);
+            c5.load(dest + 5 * x.n);
+        }
+        if constexpr (rows == 8) {
+            c6.load(dest + 6 * x.n);
+            c7.load(dest + 7 * x.n);
         }
     }
-    for (size_t r = 0; r < rows; ++r)
-        std::memcpy(dest + r * x.n, sums[r], sizeof(sums[r]));
+    const T* a = x.a + i * x.as;
+    for (size_t p = first; p < last; ++p) {
+        Row<T, packets> b;
+        b.load(x.b + p * x.bs + j);
+        c0.update(a[p], b);
+        if constexpr (rows >= 4) {
+            c1.update(a[x.as + p], b);
+            c2.update(a[2 * x.as + p], b);
+            c3.update(a[3 * x.as + p], b);
+        }
+        if constexpr (rows >= 6) {
+            c4.update(a[4 * x.as + p], b);
+            c5.update(a[5 * x.as + p], b);
+        }
+        if constexpr (rows == 8) {
+            c6.update(a[6 * x.as + p], b);
+            c7.update(a[7 * x.as + p], b);
+        }
+    }
+    c0.store(dest);
+    if constexpr (rows >= 4) {
+        c1.store(dest + x.n);
+        c2.store(dest + 2 * x.n);
+        c3.store(dest + 3 * x.n);
+    }
+    if constexpr (rows >= 6) {
+        c4.store(dest + 4 * x.n);
+        c5.store(dest + 5 * x.n);
+    }
+    if constexpr (rows == 8) {
+        c6.store(dest + 6 * x.n);
+        c7.store(dest + 7 * x.n);
+    }
 }
+
+#ifdef AXON_MM_AVX2
+template<size_t rows, class T>
+AXON_MM_TARGET [[gnu::always_inline]] inline void masked_tail(const Product<T>& x, size_t i,
+                                      size_t j, size_t end, size_t first, size_t last) noexcept {
+    // End the packet at the final valid column, even on emulators that
+    // read the whole packet before masking. Only the high lanes are live.
+    constexpr size_t lanes = packet_bytes / sizeof(T);
+    const size_t start = end - lanes;
+    // Preserve the original scalar tail's separate multiply and add.
+    // Mask A as well: multiplying infinity by a masked-off B zero would
+    // otherwise raise FE_INVALID even for entirely valid products.
+    using Vec = typename Row<T, 1>::Vec;
+    constexpr bool single = std::is_same_v<T, float>;
+    const auto left = static_cast<int>(end - j);
+#ifdef AXON_MM_ZMM
+    // Mask the FMA as well as the load and store: an inactive zero times
+    // infinity must not raise FE_INVALID. All active lanes use fused math.
+    const auto mask = static_cast<std::conditional_t<single, __mmask16, __mmask8>>(
+        ((1u << left) - 1) << (lanes - left));
+    auto* dest = x.c + i * x.n + start;
+    Vec sum[rows]{};
+    if (first) {
+        for (size_t r = 0; r < rows; ++r) {
+            if constexpr (single) sum[r] = _mm512_maskz_loadu_ps(mask, dest + r * x.n);
+            else sum[r] = _mm512_maskz_loadu_pd(mask, dest + r * x.n);
+        }
+    }
+    for (size_t p = first; p < last; ++p) {
+        const T* b = x.b + p * x.bs + start;
+        Vec right;
+        if constexpr (single) right = _mm512_maskz_loadu_ps(mask, b);
+        else right = _mm512_maskz_loadu_pd(mask, b);
+        for (size_t r = 0; r < rows; ++r) {
+            const T a = x.a[(i + r) * x.as + p];
+            if constexpr (single) sum[r] = _mm512_mask3_fmadd_ps(_mm512_set1_ps(a), right, sum[r], mask);
+            else sum[r] = _mm512_mask3_fmadd_pd(_mm512_set1_pd(a), right, sum[r], mask);
+        }
+    }
+    for (size_t r = 0; r < rows; ++r) {
+        if constexpr (single) _mm512_mask_storeu_ps(dest + r * x.n, mask, sum[r]);
+        else _mm512_mask_storeu_pd(dest + r * x.n, mask, sum[r]);
+    }
+#else
+    const auto mask = single ?
+        _mm256_cmpgt_epi32(_mm256_set1_epi32(left), _mm256_set_epi32(0,1,2,3,4,5,6,7)) :
+        _mm256_cmpgt_epi64(_mm256_set1_epi64x(left), _mm256_set_epi64x(0,1,2,3));
+    auto* dest = x.c + i * x.n + start;
+    Vec sum[rows]{};
+    if (first) {
+        for (size_t r = 0; r < rows; ++r) {
+            if constexpr (single) sum[r] = _mm256_maskload_ps(dest + r * x.n, mask);
+            else sum[r] = _mm256_maskload_pd(dest + r * x.n, mask);
+        }
+    }
+    for (size_t p = first; p < last; ++p) {
+        const T* b = x.b + p * x.bs + start;
+        Vec right;
+        if constexpr (single) right = _mm256_maskload_ps(b, mask);
+        else right = _mm256_maskload_pd(b, mask);
+        for (size_t r = 0; r < rows; ++r) {
+            const T a = x.a[(i + r) * x.as + p];
+            Vec active;
+            if constexpr (single)
+                active = _mm256_and_ps(_mm256_set1_ps(a), _mm256_castsi256_ps(mask));
+            else
+                active = _mm256_and_pd(_mm256_set1_pd(a), _mm256_castsi256_pd(mask));
+            sum[r] += active * right;
+        }
+    }
+    for (size_t r = 0; r < rows; ++r) {
+        if constexpr (single) _mm256_maskstore_ps(dest + r * x.n, mask, sum[r]);
+        else _mm256_maskstore_pd(dest + r * x.n, mask, sum[r]);
+    }
+#endif
+}
+#endif
 
 template<size_t rows, class T>
 AXON_MM_TARGET [[gnu::always_inline]] inline void row_tiles(const Product<T>& x, size_t i,
@@ -50,6 +210,10 @@ AXON_MM_TARGET [[gnu::always_inline]] inline void row_tiles(const Product<T>& x,
         tile<rows, 1>(x, i, j, first, last);
         j += lanes;
     }
+#ifdef AXON_MM_AVX2
+    if (j == end) return;
+    if (end >= lanes) return masked_tail<rows>(x, i, j, end, first, last);
+#endif
     // Never overread a short final row, even if earlier rows have padding.
     for (; j < end; ++j) {
         for (size_t r = 0; r < rows; ++r) {
@@ -62,7 +226,7 @@ AXON_MM_TARGET [[gnu::always_inline]] inline void row_tiles(const Product<T>& x,
     }
 }
 
-template<class T>
+template<class T, size_t rows = 4>
 AXON_MM_TARGET [[gnu::noinline]] void blocked(const Product<T>& x) noexcept {
     // Reuse up to 16 KiB of B across rows, without packing. Reduce the
     // panel depth when successive rows are at least one 4 KiB page apart.
@@ -73,11 +237,19 @@ AXON_MM_TARGET [[gnu::noinline]] void blocked(const Product<T>& x) noexcept {
         for (size_t p = 0; p < x.k; p += depth) {
             const size_t last = std::min(x.k, p + depth);
             size_t i = 0;
-            for (; i + 4 <= x.m; i += 4) row_tiles<4>(x, i, j, end, p, last);
+            for (; i + rows <= x.m; i += rows) row_tiles<rows>(x, i, j, end, p, last);
+            if constexpr (rows > 4)
+                if (i + 4 <= x.m) {
+                    row_tiles<4>(x, i, j, end, p, last);
+                    i += 4;
+                }
             for (; i < x.m; ++i) row_tiles<1>(x, i, j, end, p, last);
         }
     }
 }
+
+#ifndef AXON_MM_ZMM
+#include "matmul_panels.inc"
 
 // Dot products vectorize along K. Two rows share the vector load and four
 // independent chains per row let the CPU overlap multiply/add latencies.
@@ -143,10 +315,12 @@ AXON_MM_TARGET [[gnu::always_inline]] inline void dot(const Product<T>& x, size_
 template<size_t width>
 AXON_MM_TARGET inline void fixed_gemv(Product<float> x) noexcept {
     static_assert(width % 16 == 0);
+    // Keep K=32's original four-packet reduction tree.
+    constexpr size_t packets = width == 32 ? 4 : 2;
     x.k = width;
     size_t i = 0;
-    for (; i + 4 <= x.m; i += 4) dot<4, 2>(x, i);
-    for (; i < x.m; ++i) dot<1, 2>(x, i);
+    for (; i + 4 <= x.m; i += 4) dot<4, packets>(x, i);
+    for (; i < x.m; ++i) dot<1, packets>(x, i);
 }
 #endif
 
@@ -154,6 +328,7 @@ template<class T>
 AXON_MM_TARGET [[gnu::noinline]] void gemv(const Product<T>& x) noexcept {
 #ifdef AXON_MM_AVX2
     if constexpr (fused && std::is_same_v<T, float>) {
+        if (x.k == 32) return fixed_gemv<32>(x);
         if (x.k == 64) return fixed_gemv<64>(x);
         if (x.k == 256) return fixed_gemv<256>(x);
     }
@@ -183,6 +358,15 @@ AXON_MM_TARGET [[gnu::always_inline]] inline auto deinterleave(const float* p) n
     else if constexpr (width == 3) return vld3q_f32(p);
     else return vld4q_f32(p);
 }
+#ifdef __aarch64__
+template<size_t width>
+AXON_MM_TARGET [[gnu::always_inline]] inline auto deinterleave(const double* p) noexcept {
+    static_assert(width >= 2 && width <= 4);
+    if constexpr (width == 2) return vld2q_f64(p);
+    else if constexpr (width == 3) return vld3q_f64(p);
+    else return vld4q_f64(p);
+}
+#endif
 #endif
 
 // Short packed FP32 products vectorize across rows. Load the vector once,
@@ -249,14 +433,16 @@ AXON_MM_TARGET [[gnu::noinline]] void short_gemv(const Product<float>& x) noexce
         }
     }
 #else
+    float weights[width];
+    std::memcpy(weights, x.b, sizeof(weights));
     for (; i + 4 <= x.m; i += 4) {
         const auto cols = deinterleave<width>(x.a + i * width);
-        auto sum = vmulq_n_f32(cols.val[0], x.b[0]);
+        auto sum = vmulq_n_f32(cols.val[0], weights[0]);
         for (size_t j = 1; j < width; ++j) {
 #ifdef __aarch64__
-            sum = vfmaq_n_f32(sum, cols.val[j], x.b[j]);
+            sum = vfmaq_n_f32(sum, cols.val[j], weights[j]);
 #else
-            sum = vmlaq_n_f32(sum, cols.val[j], x.b[j]);
+            sum = vmlaq_n_f32(sum, cols.val[j], weights[j]);
 #endif
         }
         vst1q_f32(x.c + i, sum);
@@ -269,3 +455,61 @@ AXON_MM_TARGET [[gnu::noinline]] void short_gemv(const Product<float>& x) noexce
         x.c[i] = sum;
     }
 }
+
+#if defined(AXON_MM_AVX2) || defined(__aarch64__)
+// Lay out each column of a small packed FP64 matrix tile in a register.
+// This avoids a horizontal reduction (and a new load of B) for every row.
+template<size_t width>
+AXON_MM_TARGET [[gnu::noinline]] void short_gemv(const Product<double>& x) noexcept {
+    static_assert(width >= 2 && width <= 4);
+    constexpr size_t rows = packet_bytes / sizeof(double);
+    using Packet = Row<double, 1>;
+    size_t i = 0;
+    for (; i + rows <= x.m; i += rows) {
+        const auto* a = x.a + i * width;
+#ifdef AXON_MM_AVX2
+        __m256d cols[width];
+        const auto p = _mm256_loadu_pd(a), q = _mm256_loadu_pd(a + 4);
+        if constexpr (width == 2) {
+            cols[0] = _mm256_unpacklo_pd(p, q);
+            cols[1] = _mm256_unpackhi_pd(p, q);
+        } else if constexpr (width == 3) {
+            // Put [a0 b0 c0 a1 b1 c1] and [a2 b2 c2 a3 b3 c3] in
+            // corresponding 128-bit halves, then shuffle within each half.
+            const auto r = _mm256_loadu_pd(a + 8);
+            const auto ab = _mm256_permute2f128_pd(p, q, 0x30);
+            const auto ca = _mm256_permute2f128_pd(p, r, 0x21);
+            const auto bc = _mm256_permute2f128_pd(q, r, 0x30);
+            cols[0] = _mm256_shuffle_pd(ab, ca, 0xa);
+            cols[1] = _mm256_shuffle_pd(ab, bc, 0x5);
+            cols[2] = _mm256_shuffle_pd(ca, bc, 0xa);
+        } else {
+            const auto r = _mm256_loadu_pd(a + 8), s = _mm256_loadu_pd(a + 12);
+            const auto lo0 = _mm256_unpacklo_pd(p, q), lo1 = _mm256_unpacklo_pd(r, s);
+            const auto hi0 = _mm256_unpackhi_pd(p, q), hi1 = _mm256_unpackhi_pd(r, s);
+            cols[0] = _mm256_permute2f128_pd(lo0, lo1, 0x20);
+            cols[1] = _mm256_permute2f128_pd(hi0, hi1, 0x20);
+            cols[2] = _mm256_permute2f128_pd(lo0, lo1, 0x31);
+            cols[3] = _mm256_permute2f128_pd(hi0, hi1, 0x31);
+        }
+#else
+        const auto columns = deinterleave<width>(a);
+        const auto& cols = columns.val;
+#endif
+        Packet::Vec sum{};
+        for (size_t j = 0; j < width; ++j) sum = Packet::madd(sum, x.b[j], cols[j]);
+#ifdef AXON_MM_AVX2
+        if constexpr (width == 2)
+            sum = _mm256_permute4x64_pd(sum, _MM_SHUFFLE(3, 1, 2, 0));
+#endif
+        Packet::write(x.c + i, sum);
+    }
+    for (; i < x.m; ++i) {
+        double sum{};
+        for (size_t j = 0; j < width; ++j) sum += x.a[i * width + j] * x.b[j];
+        x.c[i] = sum;
+    }
+}
+#endif
+
+#endif  // !AXON_MM_ZMM

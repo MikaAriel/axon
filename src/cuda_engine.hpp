@@ -28,7 +28,10 @@ struct CudaReplay {
     virtual void launch() = 0;
 };
 
+inline constexpr std::size_t operator_workspace_bytes = 4*1024*1024;
 struct CudaEngine {
+    virtual void apply(unsigned, const void*, const void*, const void*, void*, unsigned,
+                       int,int,int,int,double,double,void*) { throw NumericError(AXON_NUMERIC_UNAVAILABLE, "operators disabled"); }
     virtual ~CudaEngine() = default;
     virtual std::shared_ptr<void> allocate(std::size_t bytes, bool pinned) = 0;
     virtual std::unique_ptr<CudaKernel> prepare(const NumericOptions&, bool bulk) = 0;
@@ -36,6 +39,7 @@ struct CudaEngine {
     virtual void synchronize(bool bulk) = 0;
     virtual std::uintptr_t stream(bool bulk) const = 0;
     virtual std::string diagnostics() const = 0;
+    virtual const std::string& uuid_bytes() const noexcept = 0;
     virtual bool owns(const void* p, std::size_t bytes) const = 0;
     virtual bool mapped_io() const noexcept = 0;
     // Capture only submits to a recording stream. A null result means no

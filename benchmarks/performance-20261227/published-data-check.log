@@ -1,0 +1,14 @@
+100% tests passed, 0 tests failed out of 91
+
+Label Time Summary:
+array      =   0.61 sec*proc (6 tests)
+cuda       =   1.50 sec*proc (3 tests)
+math       =   7.34 sec*proc (7 tests)
+memory     =   0.12 sec*proc (10 tests)
+profile    =   2.40 sec*proc (18 tests)
+python     =  50.45 sec*proc (11 tests)
+runtime    =   0.87 sec*proc (6 tests)
+sdk        =  10.46 sec*proc (4 tests)
+task       =   1.53 sec*proc (22 tests)
+
+Total Test time (real) =  25.39 sec

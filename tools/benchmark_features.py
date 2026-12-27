@@ -24,10 +24,11 @@ def python_extension(build):
     return None
 
 
-def python_instruments(quick=False, cuda=False):
+def python_instruments(quick=False, cuda=False, no_counters=False):
     flags = ["--json"] + (["--quick"] if quick else [])
+    matrix_flags = flags + (["--no-counters"] if no_counters else [])
     for precision in ("32", "64"):
-        yield "python", f"python-f{precision}.json", "benchmark_python.py", "--precision", precision, *flags
+        yield "python", f"python-f{precision}.json", "benchmark_python.py", "--precision", precision, *matrix_flags
     for name in ("workloads", "fft"):
         yield "python", f"python-{name}.json", f"benchmark_python_{name}.py", *flags
     if cuda:
@@ -183,11 +184,15 @@ def main():
                                             "channels", "python"],
                         action="append", help="repeat to select suites, channels (1/2/4/8) is opt-in")
     parser.add_argument("--quick", action="store_true", help="use short Python smoke protocols")
+    parser.add_argument("--no-counters", action="store_true",
+                        help="disable PMU access for --suite python")
     parser.add_argument("--cuda", action="store_true", help="include the Python device suite with --suite python")
     args = parser.parse_args()
     build = args.build.resolve(strict=True)
     extension = python_extension(build)
     want_python = "python" in (args.suite or ())
+    if args.no_counters and set(args.suite or ()) != {"python"}:
+        parser.error("--no-counters requires --suite python only")
     if args.cuda and not want_python:
         parser.error("--cuda requires --suite python")
     if want_python and not extension:
@@ -205,7 +210,7 @@ def main():
     save()
     jobs = list(instruments(build, {"axon"}, "channels" in (args.suite or ())))
     if want_python or (not args.suite and extension):
-        jobs.extend(python_instruments(args.quick, args.cuda))
+        jobs.extend(python_instruments(args.quick, args.cuda, args.no_counters))
     for suite, name, exe, *params in jobs:
         if args.suite and suite not in args.suite:
             continue
@@ -226,7 +231,7 @@ def main():
             entry["tool_sha256"] = hashlib.sha256(tool.read_bytes()).hexdigest()
             entry["extension"] = binary.name
             cmd = [sys.executable, "-B", str(tool), *params]
-            env = dict(os.environ, PYTHONPATH=str(binary.parent))
+            env = dict(os.environ, PYTHONPATH=os.pathsep.join(filter(None, (str(binary.parent), os.getenv("PYTHONPATH")))))
         if exe in ("integration", "axon_bulk_network_bench"):
             cmd = ["bash", str(SOURCE / "tests/run.sh"), str(binary), str(SOURCE / "bulk.example.yaml"), *params]
         print(suite, name, flush=True)

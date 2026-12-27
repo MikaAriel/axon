@@ -70,7 +70,14 @@ struct RuntimeOptions {
     bool lock_frame_pool{};  // standalone frames, fixed capacity only
     ThreadEndpoint thread_endpoint = ThreadEndpoint::automatic;
     std::optional<std::size_t> queue_slots{}; // thread only, defaults to simultaneous
+    // Reserve validation scratch for both integer and numeric batches. Nonzero
+    // capacity is also a hard batch limit. Prepared numeric plans otherwise
+    // reserve their own scratch. Slots are independent of execution workers.
+    std::size_t batch_capacity{};
+    unsigned batch_slots{1}; // 1..32 simultaneous unordered validations
 };
+
+namespace detail { class BatchWorkspace; }
 
 // One call of a prepared out-of-place plan. Counts are real scalar elements.
 struct NumericJob {
@@ -96,6 +103,7 @@ class NumericBatchPlan {
     unsigned threads_ = 1;
     CacheStatus cache_{};
     std::array<benchmark::Samples, 4> samples_{}; // serial vs 2, 4, 8 and 16 partitions
+    std::shared_ptr<detail::BatchWorkspace> workspace_;
     NumericBatchPlan(const NumericPlan& op, std::size_t count, std::chrono::microseconds idle)
         : operation_(op), count_(count), idle_(idle) {}
 public:
@@ -104,6 +112,8 @@ public:
     [[nodiscard]] unsigned threads() const noexcept { return threads_; }
     [[nodiscard]] CacheStatus cache() const noexcept { return cache_; }
     [[nodiscard]] auto samples() const noexcept { return samples_; }
+    // Index storage for all validator slots. Can be shared with other plans.
+    [[nodiscard]] std::size_t validation_bytes() const noexcept;
 };
 
 inline constexpr std::array<unsigned, 5> positive_percent{0, 5, 50, 85, 100};
@@ -175,11 +185,15 @@ struct ArrayOptions;
 class Runtime {
     friend class ArrayContext;
     RuntimeOptions options_;
+    NumericPlan prepare_numeric_impl(NumericOptions, NumericAlignment, std::uint64_t,
+                                     NumericSelection*, const TuningCosts*) const;
     std::optional<RuntimePlan> plan_;
     std::optional<memory::Pool> pool_;
     std::shared_ptr<detail::Executor> executor_;
     std::shared_ptr<detail::NumericFiles> numeric_files_;
-    BatchResult dispatch_numeric(const NumericPlan&, std::span<const NumericJob>, std::size_t) const;
+    std::shared_ptr<detail::BatchWorkspace> batch_workspace_;
+    BatchResult dispatch_numeric(const NumericPlan&, std::span<const NumericJob>, std::size_t,
+                                 detail::BatchWorkspace*) const;
 public:
     explicit Runtime(RuntimeOptions options = {});
     const RuntimePlan& initialize();
@@ -191,6 +205,12 @@ public:
     // Override only the preparation cost horizon, without changing other plans.
     [[nodiscard]] NumericPlan prepare_numeric(NumericOptions, NumericAlignment,
                                                std::uint64_t expected_calls) const;
+    [[nodiscard]] NumericPlan prepare_numeric(NumericOptions, NumericAlignment,
+                                               std::uint64_t expected_calls, NumericSelection*) const;
+    // Gate automatic trials on the estimated net saving for this call count.
+    [[nodiscard]] NumericPlan prepare_numeric(NumericOptions, NumericAlignment,
+                                               std::uint64_t expected_calls, const TuningCosts&,
+                                               NumericSelection* = nullptr) const;
     // Inspect the array layout and alignment without retaining pointers or
     // reading user data. All calibration uses independent synthetic buffers.
     template<math::Real T>

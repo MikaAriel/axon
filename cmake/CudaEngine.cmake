@@ -1,6 +1,10 @@
 # This module uses host C++ and vendor libraries. No CUDA language compiler
 # or toolkit discovery runs for CPU-only consumers.
 option(AXON_WITH_CUDA "Build the CUDA Driver, cuBLAS and cuFFT engine" OFF)
+option(AXON_WITH_CUDA_OPS "Embed CUDA row operators using build-time NVRTC" OFF)
+if(AXON_WITH_CUDA_OPS AND NOT AXON_WITH_CUDA)
+    message(FATAL_ERROR "AXON_WITH_CUDA_OPS requires AXON_WITH_CUDA")
+endif()
 if(NOT AXON_WITH_CUDA)
     return()
 endif()
@@ -42,6 +46,27 @@ function(axon_cuda_engine)
     # The driver comes from the machine, not the toolkit's stubs directory.
     find_library(_axon_cuda_driver NAMES cuda libcuda.so.1 REQUIRED)
     target_sources(axon_runtime PRIVATE src/cuda_engine.cpp)
+    if(AXON_WITH_CUDA_OPS)
+        find_package(Python3 REQUIRED COMPONENTS Interpreter)
+        if(NOT AXON_NVRTC)
+            unset(_axon_cuda_nvrtc CACHE)
+            find_library(_axon_cuda_nvrtc NAMES nvrtc libnvrtc.so.12 libnvrtc.so.13
+                         ${paths} PATH_SUFFIXES lib64 lib cuda_nvrtc/lib REQUIRED)
+            set(AXON_NVRTC "${_axon_cuda_nvrtc}")
+        endif()
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${AXON_NVRTC}")
+        set(AXON_NVRTC "${AXON_NVRTC}" PARENT_SCOPE)
+        set(ptx "${CMAKE_CURRENT_BINARY_DIR}/axon_cuda_ops.inc")
+        add_custom_command(OUTPUT "${ptx}"
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/compile_cuda_ops.py"
+                "${AXON_NVRTC}" "${CMAKE_CURRENT_SOURCE_DIR}/include/axon/abi/operators.h"
+                "${CMAKE_CURRENT_SOURCE_DIR}/src/cuda_ops.cu" "${ptx}"
+            DEPENDS tools/compile_cuda_ops.py src/cuda_ops.cu include/axon/abi/operators.h "${AXON_NVRTC}"
+            VERBATIM)
+        target_sources(axon_runtime PRIVATE "${ptx}")
+        target_include_directories(axon_runtime PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+        target_compile_definitions(axon_runtime PRIVATE AXON_HAS_CUDA_OPS=1)
+    endif()
     target_compile_definitions(axon_runtime PRIVATE AXON_HAS_CUDA=1
         AXON_CUDA_EVENT_POLLS=${AXON_CUDA_EVENT_POLLS})
     target_include_directories(axon_runtime SYSTEM PRIVATE
@@ -61,6 +86,9 @@ function(axon_cuda_engine)
         target_link_libraries(axon_array_graph_cuda_test PRIVATE axon_runtime)
         target_include_directories(axon_array_graph_cuda_test SYSTEM PRIVATE "${_axon_cuda_runtime}")
         target_compile_options(axon_array_graph_cuda_test PRIVATE -Wall -Wextra -Wpedantic)
+        if(AXON_WITH_CUDA_OPS)
+            target_compile_definitions(axon_array_graph_cuda_test PRIVATE AXON_HAS_CUDA_OPS=1)
+        endif()
         add_test(NAME array_graph_cuda COMMAND axon_array_graph_cuda_test)
         set_tests_properties(cuda_engine cuda_green array_graph_cuda PROPERTIES
             SKIP_RETURN_CODE 77 RESOURCE_LOCK axon_cuda TIMEOUT 60)

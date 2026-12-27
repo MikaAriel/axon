@@ -1,0 +1,7 @@
+6.8.0-155-generic x86_64
+13.3.0
+ef5951c244961c554da52555fdb2a2a0240b927e9682a453b61f7dfa82fbf544
+size=32K
+number_of_sets=64
+ways_of_associativity=8
+coherency_line_size=64

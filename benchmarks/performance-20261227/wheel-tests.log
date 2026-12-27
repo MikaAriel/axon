@@ -1,0 +1,98 @@
+Looking in links: <temporary>/offline
+Processing <temporary>/offline/threadpoolctl-3.8.0-py3-none-any.whl
+Installing collected packages: threadpoolctl
+Successfully installed threadpoolctl-3.8.0
+No broken requirements found.
+=== tests/wheel_smoke.py
+test_modules_are_from_this_distribution (__main__.InstalledWheel.test_modules_are_from_this_distribution) ... ok
+test_reused_cpu_buffers (__main__.InstalledWheel.test_reused_cpu_buffers) ... ok
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.043s
+
+OK
+=== tests/python_test.py
+test_bad_inputs (__main__.PythonMathTest.test_bad_inputs) ... ok
+test_cross_batch_alias (__main__.PythonMathTest.test_cross_batch_alias) ... ok
+test_graph_dependencies_and_preflight (__main__.PythonMathTest.test_graph_dependencies_and_preflight) ... ok
+test_graph_owns_plans_and_pool_leases (__main__.PythonMathTest.test_graph_owns_plans_and_pool_leases) ... ok
+test_metadata_checked_again (__main__.PythonMathTest.test_metadata_checked_again) ... ok
+test_readme (__main__.PythonMathTest.test_readme) ... ok
+test_separate_outputs_across_threads (__main__.PythonMathTest.test_separate_outputs_across_threads) ... ok
+test_shapes (__main__.PythonMathTest.test_shapes) ... ok
+
+----------------------------------------------------------------------
+Ran 8 tests in 0.111s
+
+OK
+=== tests/python_pool_test.py
+test_fixed_capacity_and_zeroed_reuse (__main__.BufferPoolTest.test_fixed_capacity_and_zeroed_reuse) ... ok
+test_invalid_requests_do_not_consume_slots (__main__.BufferPoolTest.test_invalid_requests_do_not_consume_slots) ... ok
+test_last_export_controls_release (__main__.BufferPoolTest.test_last_export_controls_release) ... ok
+test_limits (__main__.BufferPoolTest.test_limits) ... ok
+test_remote_return (__main__.BufferPoolTest.test_remote_return) ... ok
+test_supported_layouts (__main__.BufferPoolTest.test_supported_layouts) ... ok
+test_view_outlives_pool (__main__.BufferPoolTest.test_view_outlives_pool) ... ok
+
+----------------------------------------------------------------------
+Ran 7 tests in 0.048s
+
+OK
+=== tests/python_fft_test.py
+test_benchmark (__main__.FFTTest.test_benchmark) ... ok
+test_fft_graph_type_identity_and_repeated_plan (__main__.FFTTest.test_fft_graph_type_identity_and_repeated_plan) ... ok
+test_guard_bound_buffers (__main__.FFTTest.test_guard_bound_buffers) ... ok
+test_invalid_formats (__main__.FFTTest.test_invalid_formats) ... ok
+test_mixed_graph_reuses_pool_and_preflights_all_buffers (__main__.FFTTest.test_mixed_graph_reuses_pool_and_preflights_all_buffers) ... ok
+test_numpy_parity (__main__.FFTTest.test_numpy_parity) ... ok
+test_pool_round_trip_and_lifetime (__main__.FFTTest.test_pool_round_trip_and_lifetime) ... ok
+test_reject_alias_and_invalid_output (__main__.FFTTest.test_reject_alias_and_invalid_output) ... ok
+test_signal_frame (__main__.FFTTest.test_signal_frame) ... ok
+test_threads (__main__.FFTTest.test_threads) ... ok
+
+----------------------------------------------------------------------
+Ran 10 tests in 0.961s
+
+OK
+=== tests/python_plans_test.py
+test_chain_fixed_capacity_and_early_rejection (__main__.RuntimeTests.test_chain_fixed_capacity_and_early_rejection) ... ok
+test_default_does_not_calibrate_or_retain_leases (__main__.RuntimeTests.test_default_does_not_calibrate_or_retain_leases) ... ok
+test_disk_only_and_budget (__main__.RuntimeTests.test_disk_only_and_budget) ... ok
+test_lru_affinity_and_runtime_isolation (__main__.RuntimeTests.test_lru_affinity_and_runtime_isolation) ... ok
+test_packing_contracts (__main__.RuntimeTests.test_packing_contracts) ... ok
+test_packing_current_vs_snapshot (__main__.RuntimeTests.test_packing_current_vs_snapshot) ... ok
+test_packing_fits_actual_stripe (__main__.RuntimeTests.test_packing_fits_actual_stripe) ... ok
+
+----------------------------------------------------------------------
+Ran 7 tests in 0.118s
+
+OK
+=== tests/python_profile_test.py
+test_bad_manifest (__main__.ProfileTests.test_bad_manifest) ... ok
+test_local_policy_restricted_to_same_boot (__main__.ProfileTests.test_local_policy_restricted_to_same_boot) ... ok
+test_replay_on_measured_machine (__main__.ProfileTests.test_replay_on_measured_machine) ... ok
+test_review_gates (__main__.ProfileTests.test_review_gates) ... ok
+test_selection_by_environment_calls_and_layout (__main__.ProfileTests.test_selection_by_environment_calls_and_layout) ... ok
+test_bound_direct_and_prepared (__main__.RuntimeTests.test_bound_direct_and_prepared) ... ok
+test_device_cost_gate_does_not_open_cuda (__main__.RuntimeTests.test_device_cost_gate_does_not_open_cuda) ... ok
+test_fixed_pool_and_rt (__main__.RuntimeTests.test_fixed_pool_and_rt) ... ok
+test_search_costs_and_threshold (__main__.RuntimeTests.test_search_costs_and_threshold) ... ok
+
+----------------------------------------------------------------------
+Ran 9 tests in 7.554s
+
+OK
+=== tests/python_total_test.py
+test_bad_reports_even_after_resealing (__main__.PythonTotalTests.test_bad_reports_even_after_resealing) ... ok
+test_batch_vector_and_file (__main__.PythonTotalTests.test_batch_vector_and_file) ... ok
+test_held_lifetime_and_measured_gate (__main__.PythonTotalTests.test_held_lifetime_and_measured_gate) ... ok
+test_legacy_no_tuning_switch (__main__.PythonTotalTests.test_legacy_no_tuning_switch) ... ok
+test_opt_in_kernel_trials (__main__.PythonTotalTests.test_opt_in_kernel_trials) ... ok
+test_packing_accounting_without_requiring_simd (__main__.PythonTotalTests.test_packing_accounting_without_requiring_simd) ... ok
+test_phases_and_cache (__main__.PythonTotalTests.test_phases_and_cache) ... ok
+test_schedule_reverses_pairs (__main__.PythonTotalTests.test_schedule_reverses_pairs) ... ok
+
+----------------------------------------------------------------------
+Ran 8 tests in 15.275s
+
+OK

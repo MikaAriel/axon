@@ -1,0 +1,3 @@
+workload,kernel,iterations,operations,columns,frame_bytes,simultaneous,elapsed_ns,checksum,event,status,errno,raw,enabled_ns,running_ns,scaled,group,scope,semantics,hint
+gemv_f32,gemv_avx2_fma,20000,20000,32,0,0,1973980,640000,cycles,denied,13,,,,,cpu,user_thread,cpu_specific,
+gemv_f32,gemv_avx2_fma,20000,20000,32,0,0,1973980,640000,instructions,denied,13,,,,,cpu,user_thread,cpu_specific,
