@@ -166,6 +166,23 @@ Set `AXON_PYTHON_PROFILE` to the path of a reviewed [Python policy](profiles/pyt
 
 [Usage and buffer lifetime (Korean)](docs/python.ko.md) · [Compare against NumPy and ctypes](tools/benchmark_python.py)
 
+### Prepare a chain of matrix products
+
+`prepare` binds left-associated 2D matrix products as one plan. `constants=(1,)` snapshots the second argument. Omit it to pass both inputs on each call. CPU is the default. In a CUDA build, `device="auto"` compares CPU and GPU when the expected call count and preparation budget allow. The plan reuses the result array. Pass `out=` to retain separate results.
+
+```python
+import axon
+import numpy as np
+
+X = np.ones((128, 128), dtype=np.float32)
+W = np.eye(128, dtype=X.dtype)
+rt = axon.Runtime(device="auto")
+plan = rt.prepare(lambda x, w: (x @ w) @ w, X, W,
+                  constants=(1,), expected_calls=1000)
+result = plan(X)
+print(plan.selection["device"])
+```
+
 ## Modules
 
 | Module | Main APIs | Features |
@@ -204,6 +221,8 @@ By default, `runtime.arrays()` follows the input device. For host inputs, `Array
 
 Pass [`TuningCosts` in C++](docs/tuning-costs.ko.md) or [`tuning_costs` in Python](docs/benchmark-python-total.ko.md) to limit automatic tuning to cases where the expected calls can repay setup, transfer and repacking costs.
 
+[Python CUDA plans](docs/gpu-policy.ko.md) can reserve transfer buffers for fixed-weight batches and apply a transposed weight and per-column bias to resident inputs. [GPU profile installation and rollback](docs/gpu-admission.ko.md) manage rules verified for each device and build.
+
 ### Databases
 
 Enable a driver to build `axon::db`. Each `db::Pool` uses one driver and one database. Connection leasing, `:name` parameter binding, transactions and batch writes share an API. SQL syntax follows the selected database.
@@ -236,7 +255,7 @@ add_subdirectory(axon)
 | `AXON_WITH_ARMV6_TILES` | `OFF` | Tiled kernels for packed square GEMM on ARMv6 (16³, 32³, 64³) |
 | `AXON_WITH_AVX512` | `ON` | Include AVX-512F GEMM kernels and tuning candidates on x86-64 |
 | `AXON_WITH_CUDA` | `OFF` | Enable the [CUDA driver, cuBLAS and cuFFT](docs/cuda-engine.ko.md) |
-| `AXON_WITH_CUDA_OPS` | `OFF` | Compile [17 row and batched matrix operations](include/axon/abi/operators.h) with NVRTC in CUDA builds |
+| `AXON_WITH_CUDA_OPS` | `OFF` | Compile [18 row and batched matrix operations](include/axon/abi/operators.h) with NVRTC in CUDA builds |
 | `AXON_WITH_LOCAL`, `AXON_WITH_SHM_SLOTS` | `OFF` | Enable local workers and shared slots independently. Link `axon::shm_slots` separately for shared slots |
 | `AXON_WITH_BULK` | `ON` | Enable gRPC and Protobuf transport and load [runtime settings](runtime.example.yaml) with yaml-cpp |
 | `AXON_WITH_MDNS` | Detected | Enabled by default when Bulk finds `avahi-core` |

@@ -5,6 +5,8 @@
 #include <cuda.h>
 #include <cublas_v2.h>
 #include <cufft.h>
+#include "cuda_lt.hpp"
+#include "cuda_l2.hpp"
 
 #include <algorithm>
 #include <array>
@@ -128,6 +130,7 @@ struct alignas(64) Lane {
 struct Engine final : CudaEngine, std::enable_shared_from_this<Engine> {
     struct Allocation { size_t bytes; bool pinned; };
     CudaConfig config;
+    CudaL2 l2;
     bool mapped{};
     CUdevice device{};
     CUcontext primary{};
@@ -186,6 +189,7 @@ struct Engine final : CudaEngine, std::enable_shared_from_this<Engine> {
             if (ch && (ch < ' ' || ch == '"' || ch == '\\')) ch = '_';
         check(cuDevicePrimaryCtxRetain(&primary, device), "cuDevicePrimaryCtxRetain");
         Current current(primary);
+        l2.init(device, c.latency_sms != 0);
         check(cuStreamCreate(&setup, CU_STREAM_NON_BLOCKING), "cuStreamCreate");
         if (c.chunk_bytes)
             check(cuEventCreate(&latency_transfer, CU_EVENT_DISABLE_TIMING), "cuEventCreate");
@@ -209,7 +213,10 @@ struct Engine final : CudaEngine, std::enable_shared_from_this<Engine> {
                 lane.create(device, nullptr);
             }
         }
-        info = "{\"device\":" + std::to_string(c.device) + ",\"name\":\"" + name + "\"" +
+        // Keep raw hardware identifiers out of published diagnostics.
+        std::uint64_t tag = 14695981039346656037ULL;
+        for (unsigned char v : uuid) tag = (tag ^ v) * 1099511628211ULL;
+        info = "{\"device_key\":\"" + std::to_string(tag) + "\",\"device\":" + std::to_string(c.device) + ",\"name\":\"" + name + "\"" +
             ",\"driver_api\":" + std::to_string(version) + ",\"build_api\":" + std::to_string(CUDA_VERSION) +
             ",\"major\":" + std::to_string(major) + ",\"minor\":" + std::to_string(minor) +
             ",\"total_sms\":" + std::to_string(sms) +
@@ -256,7 +263,7 @@ struct Engine final : CudaEngine, std::enable_shared_from_this<Engine> {
     }
     const std::string& uuid_bytes() const noexcept override { return uuid; }
     std::string diagnostics() const override {
-        return info + ",\"latency_chunks\":" + std::to_string(lanes[0].chunks.load()) +
+        return info + l2.diagnostics() + ",\"latency_chunks\":" + std::to_string(lanes[0].chunks.load()) +
             ",\"bulk_chunks\":" + std::to_string(lanes[1].chunks.load()) +
             ",\"latency_query_hits\":" + std::to_string(lanes[0].query_hits.load()) +
             ",\"bulk_query_hits\":" + std::to_string(lanes[1].query_hits.load()) +
@@ -289,6 +296,14 @@ struct Engine final : CudaEngine, std::enable_shared_from_this<Engine> {
         }
     }
     void synchronize(bool bulk) override { submit(bulk, [](Lane& lane) { lane.wait(); }, true); }
+    void finish_exchange(bool bulk) override {
+        // A blocking event forces a sleep and wakeup even for a short round
+        // trip. Leave explicit polling and partitioned streams unchanged.
+        if (bulk || config.latency_sms || lanes[0].polls) return synchronize(bulk);
+        submit(false, [](Lane& lane) {
+            check(cuStreamSynchronize(lane.stream), "wait for CUDA host exchange");
+        }, true);
+    }
     bool mapped_io() const noexcept override { return mapped; }
     std::unique_ptr<CudaReplay> capture(bool bulk, void (*enqueue)(void*), void* arg) override;
 
@@ -430,7 +445,8 @@ struct Engine final : CudaEngine, std::enable_shared_from_this<Engine> {
             }
         });
     }
-    std::unique_ptr<CudaKernel> prepare(const NumericOptions&, bool bulk) override;
+    std::unique_ptr<CudaKernel> prepare(const NumericOptions&, bool bulk, unsigned flags) override;
+    std::unique_ptr<CudaKernel> prepare_linear(const NumericOptions&, const void*) override;
 };
 
 struct Replay final : CudaReplay {
@@ -494,6 +510,8 @@ struct Kernel final : CudaKernel {
     NumericOptions op;
     bool bulk;
     cublasHandle_t blas{};
+    LtGemm lt;
+    unsigned flags{};
     cufftHandle fft{};
     size_t a_bytes{}, b_bytes{}, out_bytes{}, scratch{}, preserve{};
     unsigned a_alignment{}, out_alignment{};
@@ -503,6 +521,7 @@ struct Kernel final : CudaKernel {
     ~Kernel() override {
         Current current(engine->primary, false);
         if (!current) return;
+        lt.destroy();
         if (fft) cufftDestroy(fft);
         if (blas) cublasDestroy(blas);
     }
@@ -548,16 +567,35 @@ struct Kernel final : CudaKernel {
             scratch = std::max(scratch, required);
         }
         if (!fft || op.op == AXON_NUMERIC_IRFFT || op.op == AXON_NUMERIC_IFFT) {
-            check(cublasCreate(&blas), "cublasCreate");
-            check(cublasSetStream(blas, lane.stream), "cublasSetStream");
-            check(cublasSetMathMode(blas, CUBLAS_PEDANTIC_MATH), "cublasSetMathMode");
             scratch = std::max(scratch, blas_bytes);
+            if (!fft && op.n > 1 && (flags & 4u)) {
+                constexpr size_t mib[] = {4, 0, 1, 4, 16, 32};
+                const unsigned slot = (flags >> 8) & 255u, budget = (flags >> 16) & 15u;
+                const unsigned shift = flags >> 20;
+                require(slot <= 8 && budget < std::size(mib) && shift <= 8, "invalid cuBLASLt candidate");
+                const unsigned alignment = shift ? 1u << shift : sizeof(T);
+                require(alignment >= sizeof(T) && op.lda * sizeof(T) % alignment == 0 &&
+                        op.ldb * sizeof(T) % alignment == 0 && op.n * sizeof(T) % alignment == 0,
+                        "invalid cuBLASLt row alignment");
+                lt.prepare(op, mib[budget] * 1024 * 1024, alignment, slot);
+                // Keep the legacy allocation for the default path. Indexed
+                // plans reserve only what the validated candidate needs.
+                if (lt.ready() && (slot || budget)) scratch = lt.workspace();
+            }
+            if (!lt.ready()) {
+                check(cublasCreate(&blas), "cublasCreate");
+                check(cublasSetStream(blas, lane.stream), "cublasSetStream");
+                check(cublasSetMathMode(blas, CUBLAS_PEDANTIC_MATH), "cublasSetMathMode");
+            }
         }
         require(scratch <= PTRDIFF_MAX - preserve, "CUDA workspace overflow");
     }
     size_t workspace_bytes() const override { return scratch + preserve; }
+    std::string optimization() const override {
+        return !fft && op.n > 1 ? lt.diagnostics() : "{}";
+    }
 
-    template<class T> void product(const T* a, const T* b, T* out) {
+    template<class T> void product(const T* a, const T* b, T* out, void* workspace) {
         const T one{1}, zero{};
         // Row-major C = A B is column-major C.T = B.T A.T. A single
         // column of B can be strided, including a padded vector view.
@@ -568,6 +606,8 @@ struct Kernel final : CudaKernel {
                 else return &cublasDgemv;
             }();
             check(gemv(blas, CUBLAS_OP_T, k, m, &one, a, lda, b, ldb, &zero, out, 1), "cublasGemv");
+        } else if (lt.ready()) {
+            check(lt.multiply(a, b, out, workspace, engine->lanes[bulk].stream), "cublasLtMatmul");
         } else {
             constexpr auto gemm = [] {
                 if constexpr (sizeof(T) == 4) return &cublasSgemm;
@@ -610,6 +650,12 @@ struct Kernel final : CudaKernel {
 
     void execute(const void* a, const void* b, void* out, void* workspace,
                  unsigned mapped_mask) override {
+        if (lt.ready()) {
+            // Rebinding a row view may invalidate the measured alignment.
+            // Reject it before entering the stream and before any write.
+            require(!((address(a) | address(b) | address(out)) % lt.alignment()),
+                    "cuBLASLt binding alignment changed");
+        }
         engine->submit(bulk, [&](Lane& lane) {
             const auto bytes = workspace_bytes();
             require(!mapped_mask || (engine->mapped && mapped_mask<8 &&
@@ -629,21 +675,48 @@ struct Kernel final : CudaKernel {
             auto* work = reinterpret_cast<void*>(address(workspace) + preserve);
             if (blas) check(cublasSetWorkspace(blas, work, scratch), "cublasSetWorkspace");
             if (fft && scratch) check(cufftSetWorkArea(fft, work), "cufftSetWorkArea");
-            if (op.precision == 32) {
-                if (fft) transform<float>(a, static_cast<float*>(out), workspace, lane.stream);
-                else product(static_cast<const float*>(a), static_cast<const float*>(b), static_cast<float*>(out));
-            } else {
-                if (fft) transform<double>(a, static_cast<double*>(out), workspace, lane.stream);
-                else product(static_cast<const double*>(a), static_cast<const double*>(b), static_cast<double*>(out));
-            }
+            auto launch = [&] {
+                if (op.precision == 32) {
+                    if (fft) transform<float>(a, static_cast<float*>(out), workspace, lane.stream);
+                    else product(static_cast<const float*>(a), static_cast<const float*>(b), static_cast<float*>(out), work);
+                } else {
+                    if (fft) transform<double>(a, static_cast<double*>(out), workspace, lane.stream);
+                    else product(static_cast<const double*>(a), static_cast<const double*>(b), static_cast<double*>(out), work);
+                }
+            };
+            if (!fft && (flags & 8u))
+                engine->l2.submit(lane.stream, lane.recording, mapped_mask, op.n == 1, a, a_bytes,
+                                  b, b_bytes, engine->poisoned, launch);
+            else launch();
         });
     }
 };
 
-std::unique_ptr<CudaKernel> Engine::prepare(const NumericOptions& op, bool bulk) {
+std::unique_ptr<CudaKernel> Engine::prepare_linear(const NumericOptions& op, const void* bias) {
+    require(op.op==AXON_NUMERIC_MATMUL && (op.precision==32 || op.precision==64) &&
+            op.m && op.k && op.n && op.lda==op.k && op.ldb==op.k &&
+            std::max({op.m,op.k,op.n})<=INT_MAX, "invalid linear layout");
+    const unsigned unit=op.precision/8;
+    if (op.n==1 || address(bias)%16 || !contains(bias,op.n*unit)) return {};
+    Current current(primary);
+    auto kernel=std::make_unique<Kernel>(shared_from_this(),op,false);
+    // The chain validated the extents of all three packed arrays in
+    // operator_shape. Require only scalar alignment for non-square rows.
+    kernel->a_bytes=op.m*op.k*unit;
+    kernel->b_bytes=op.n*op.k*unit;
+    kernel->out_bytes=op.m*op.n*unit;
+    kernel->a_alignment=kernel->out_alignment=unit;
+    kernel->lt.prepare(op,operator_workspace_bytes,unit,0,bias);
+    if (!kernel->lt.ready()) return {};
+    kernel->scratch=kernel->lt.workspace();
+    return kernel;
+}
+
+std::unique_ptr<CudaKernel> Engine::prepare(const NumericOptions& op, bool bulk, unsigned flags) {
     require(op.precision == 32 || op.precision == 64, "invalid CUDA precision");
     Current current(primary);
     auto kernel = std::make_unique<Kernel>(shared_from_this(), op, bulk);
+    kernel->flags = flags == ~0u ? config.optimization_flags : flags;
     if (op.precision == 32) kernel->init<float>();
     else kernel->init<double>();
     return kernel;

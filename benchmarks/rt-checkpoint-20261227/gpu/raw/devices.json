@@ -1,0 +1,67 @@
+[
+  {
+    "device": "v100",
+    "model": "Tesla V100-SXM2-16GB",
+    "driver": "580.196.07",
+    "capability": "7.0",
+    "uuid_sha256": "94019903d03692dc68578f6e47800c5225fe44984fe552f58a8700be5f6d4a87",
+    "fingerprints": [
+      "b8c075db9f1b9b9b0ade14039466609de7b48fa74332b46fafbf67a9927c94a3",
+      "fb6cc666955509b40bcc8a571ec325088d02b5154004a1dbacf509bddf632460",
+      "7b14d75637ef171aab5ca1ba5f145ee0bc7569dd01915b368fb3f2750ae0d47c",
+      "42bf96e2f57431a16c9de6a474cb9cbc9cdb548aa6f0f0374dcda5842ea8a678"
+    ]
+  },
+  {
+    "device": "gb10",
+    "model": "NVIDIA GB10",
+    "driver": "580.196.07",
+    "capability": "12.1",
+    "uuid_sha256": "b6115d86b22332bcd6164962a2763e2f6864818764c8d4bc0b6f4380714ee97f",
+    "fingerprints": [
+      "49a0eb34ccf1444d0bf06dc44319fd7ca08ba66bf6a8317fb4582e668e587626",
+      "186d39f789e9547c61b17edf29194311391c8029aac122c31ded218c29ef5e1d",
+      "19b280bc5d105797532e9f6b193516195dfb5af9608f32133e1849d14a019541",
+      "e69b8ec85b70f2659a8149361234f5cdad6c63f1acd66922ec7b1eb329970f35"
+    ]
+  },
+  {
+    "device": "a4000-0",
+    "model": "NVIDIA RTX A4000",
+    "driver": "620.73.04",
+    "capability": "8.6",
+    "uuid_sha256": "78b7958c3e1be1f5939cd2375ce4ed79b7632e06441522e6c071fa87b2a61a2a",
+    "fingerprints": [
+      "5e57fded48f28184d8f6ee30a1e24ad39b733c83bf9f5abaf60902640c379561",
+      "9b01cefca23998830bc0f4fab085472ff200398c4e3e8ff2b38ffe3c92266c9d",
+      "056b8420c06db7c3603dbd9444cc51f13dcb7da15b1255dc14f967bfa1003572",
+      "618b5d43355071849536d6a7f8266c55158c45aa3f56c0cccff069256793da49"
+    ]
+  },
+  {
+    "device": "blackwell",
+    "model": "NVIDIA RTX PRO 4000 Blackwell",
+    "driver": "620.73.04",
+    "capability": "12.0",
+    "uuid_sha256": "4d02a41dbe7737ec687355962c0b6c660580d70a5c93c8f95814d4e9aa4f91b4",
+    "fingerprints": [
+      "2bf71afb93c96eaef1c9327e3584866af719f89840e93a3a6ec7e20de58fcfb5",
+      "8a3b04d1a4fc3cfa34d454bd394f04aab3439e9b267e68794c38d9641706cc21",
+      "176b661a2b4e6fded3d93e75202f581ecfdf0a18531cf9437fcc7407b4731af7",
+      "2207399d5c5a9c2d014ef80e8c61c12924f11084c0c42f2773c933cfc236303b"
+    ]
+  },
+  {
+    "device": "a4000-2",
+    "model": "NVIDIA RTX A4000",
+    "driver": "620.73.04",
+    "capability": "8.6",
+    "uuid_sha256": "a0344a028bc219085be3e9c1ca1dbdb6b101bb2b25c9df5c134e61efc457bd93",
+    "fingerprints": [
+      "415c1d4ffe6dfe0d64be7c6f851391fd53856be6fb2e78296b0a5da1dff7ec24",
+      "1ad301fdcca553c0e0483d9dc1613fb536ecec4f8d0a5da49da42b2df2b079d0",
+      "21859e0fa6062948f06b4d8eafce5e8ee328625c7d9ba988830f7fe8dda923ca",
+      "dc2de51792e1e410ddb3d20185127b338489072f4cde26c8424a5b7421102f81"
+    ]
+  }
+]

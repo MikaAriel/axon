@@ -1,0 +1,535 @@
+{
+  "fingerprint": "0e4e5c84259a7dcb665622995da223d4e412c2015088c1a7009b43efe28ade48",
+  "seed": 721003,
+  "selected": 8,
+  "checked": [
+    {
+      "key": [
+        "masked_pool",
+        32,
+        8,
+        2945,
+        32,
+        1000
+      ],
+      "expected_calls": 1000,
+      "reason": "gpu_profile"
+    },
+    {
+      "key": [
+        "masked_pool",
+        32,
+        8,
+        2945,
+        32,
+        1000
+      ],
+      "expected_calls": 999,
+      "reason": "resident_inputs"
+    },
+    {
+      "key": [
+        "masked_pool",
+        32,
+        8,
+        1024,
+        64,
+        1000
+      ],
+      "expected_calls": 1000,
+      "reason": "gpu_profile"
+    },
+    {
+      "key": [
+        "masked_pool",
+        32,
+        8,
+        1024,
+        64,
+        1000
+      ],
+      "expected_calls": 999,
+      "reason": "resident_inputs"
+    },
+    {
+      "key": [
+        "masked_pool",
+        32,
+        32,
+        512,
+        32,
+        1000
+      ],
+      "expected_calls": 1000,
+      "reason": "resident_inputs"
+    },
+    {
+      "key": [
+        "masked_pool",
+        32,
+        32,
+        512,
+        32,
+        1000
+      ],
+      "expected_calls": 999,
+      "reason": "resident_inputs"
+    },
+    {
+      "key": [
+        "transpose",
+        32,
+        128,
+        128,
+        128,
+        1000
+      ],
+      "expected_calls": 1000,
+      "reason": "resident_inputs"
+    },
+    {
+      "key": [
+        "transpose",
+        32,
+        128,
+        128,
+        128,
+        1000
+      ],
+      "expected_calls": 999,
+      "reason": "resident_inputs"
+    },
+    {
+      "key": [
+        "transpose",
+        32,
+        1024,
+        1024,
+        1024,
+        1000
+      ],
+      "expected_calls": 1000,
+      "reason": "gpu_profile"
+    },
+    {
+      "key": [
+        "transpose",
+        32,
+        1024,
+        1024,
+        1024,
+        1000
+      ],
+      "expected_calls": 999,
+      "reason": "resident_inputs"
+    },
+    {
+      "key": [
+        "transpose",
+        32,
+        1001,
+        2051,
+        1001,
+        1000
+      ],
+      "expected_calls": 1000,
+      "reason": "gpu_profile"
+    },
+    {
+      "key": [
+        "transpose",
+        32,
+        1001,
+        2051,
+        1001,
+        1000
+      ],
+      "expected_calls": 999,
+      "reason": "resident_inputs"
+    },
+    {
+      "key": [
+        "gemm",
+        32,
+        128,
+        128,
+        128,
+        1000
+      ],
+      "expected_calls": 1000,
+      "reason": "resident_inputs"
+    },
+    {
+      "key": [
+        "gemm",
+        32,
+        128,
+        128,
+        128,
+        1000
+      ],
+      "expected_calls": 999,
+      "reason": "resident_inputs"
+    },
+    {
+      "key": [
+        "gemm",
+        32,
+        256,
+        256,
+        256,
+        1000
+      ],
+      "expected_calls": 1000,
+      "reason": "resident_inputs"
+    },
+    {
+      "key": [
+        "gemm",
+        32,
+        256,
+        256,
+        256,
+        1000
+      ],
+      "expected_calls": 999,
+      "reason": "resident_inputs"
+    },
+    {
+      "key": [
+        "gemm",
+        32,
+        512,
+        512,
+        512,
+        1000
+      ],
+      "expected_calls": 1000,
+      "reason": "resident_inputs"
+    },
+    {
+      "key": [
+        "gemm",
+        32,
+        512,
+        512,
+        512,
+        1000
+      ],
+      "expected_calls": 999,
+      "reason": "resident_inputs"
+    },
+    {
+      "key": [
+        "gemm",
+        32,
+        1024,
+        1024,
+        1024,
+        1000
+      ],
+      "expected_calls": 1000,
+      "reason": "resident_inputs"
+    },
+    {
+      "key": [
+        "gemm",
+        32,
+        1024,
+        1024,
+        1024,
+        1000
+      ],
+      "expected_calls": 999,
+      "reason": "resident_inputs"
+    },
+    {
+      "key": [
+        "gemv",
+        32,
+        1024,
+        1024,
+        1,
+        1000
+      ],
+      "expected_calls": 1000,
+      "reason": "resident_inputs"
+    },
+    {
+      "key": [
+        "gemv",
+        32,
+        1024,
+        1024,
+        1,
+        1000
+      ],
+      "expected_calls": 999,
+      "reason": "resident_inputs"
+    },
+    {
+      "key": [
+        "masked_pool",
+        64,
+        8,
+        2945,
+        32,
+        1000
+      ],
+      "expected_calls": 1000,
+      "reason": "gpu_profile"
+    },
+    {
+      "key": [
+        "masked_pool",
+        64,
+        8,
+        2945,
+        32,
+        1000
+      ],
+      "expected_calls": 999,
+      "reason": "resident_inputs"
+    },
+    {
+      "key": [
+        "masked_pool",
+        64,
+        8,
+        1024,
+        64,
+        1000
+      ],
+      "expected_calls": 1000,
+      "reason": "gpu_profile"
+    },
+    {
+      "key": [
+        "masked_pool",
+        64,
+        8,
+        1024,
+        64,
+        1000
+      ],
+      "expected_calls": 999,
+      "reason": "resident_inputs"
+    },
+    {
+      "key": [
+        "masked_pool",
+        64,
+        32,
+        512,
+        32,
+        1000
+      ],
+      "expected_calls": 1000,
+      "reason": "gpu_profile"
+    },
+    {
+      "key": [
+        "masked_pool",
+        64,
+        32,
+        512,
+        32,
+        1000
+      ],
+      "expected_calls": 999,
+      "reason": "resident_inputs"
+    },
+    {
+      "key": [
+        "transpose",
+        64,
+        128,
+        128,
+        128,
+        1000
+      ],
+      "expected_calls": 1000,
+      "reason": "resident_inputs"
+    },
+    {
+      "key": [
+        "transpose",
+        64,
+        128,
+        128,
+        128,
+        1000
+      ],
+      "expected_calls": 999,
+      "reason": "resident_inputs"
+    },
+    {
+      "key": [
+        "transpose",
+        64,
+        1024,
+        1024,
+        1024,
+        1000
+      ],
+      "expected_calls": 1000,
+      "reason": "gpu_profile"
+    },
+    {
+      "key": [
+        "transpose",
+        64,
+        1024,
+        1024,
+        1024,
+        1000
+      ],
+      "expected_calls": 999,
+      "reason": "resident_inputs"
+    },
+    {
+      "key": [
+        "transpose",
+        64,
+        1001,
+        2051,
+        1001,
+        1000
+      ],
+      "expected_calls": 1000,
+      "reason": "resident_inputs"
+    },
+    {
+      "key": [
+        "transpose",
+        64,
+        1001,
+        2051,
+        1001,
+        1000
+      ],
+      "expected_calls": 999,
+      "reason": "resident_inputs"
+    },
+    {
+      "key": [
+        "gemm",
+        64,
+        128,
+        128,
+        128,
+        1000
+      ],
+      "expected_calls": 1000,
+      "reason": "resident_inputs"
+    },
+    {
+      "key": [
+        "gemm",
+        64,
+        128,
+        128,
+        128,
+        1000
+      ],
+      "expected_calls": 999,
+      "reason": "resident_inputs"
+    },
+    {
+      "key": [
+        "gemm",
+        64,
+        256,
+        256,
+        256,
+        1000
+      ],
+      "expected_calls": 1000,
+      "reason": "resident_inputs"
+    },
+    {
+      "key": [
+        "gemm",
+        64,
+        256,
+        256,
+        256,
+        1000
+      ],
+      "expected_calls": 999,
+      "reason": "resident_inputs"
+    },
+    {
+      "key": [
+        "gemm",
+        64,
+        512,
+        512,
+        512,
+        1000
+      ],
+      "expected_calls": 1000,
+      "reason": "resident_inputs"
+    },
+    {
+      "key": [
+        "gemm",
+        64,
+        512,
+        512,
+        512,
+        1000
+      ],
+      "expected_calls": 999,
+      "reason": "resident_inputs"
+    },
+    {
+      "key": [
+        "gemm",
+        64,
+        1024,
+        1024,
+        1024,
+        1000
+      ],
+      "expected_calls": 1000,
+      "reason": "resident_inputs"
+    },
+    {
+      "key": [
+        "gemm",
+        64,
+        1024,
+        1024,
+        1024,
+        1000
+      ],
+      "expected_calls": 999,
+      "reason": "resident_inputs"
+    },
+    {
+      "key": [
+        "gemv",
+        64,
+        1024,
+        1024,
+        1,
+        1000
+      ],
+      "expected_calls": 1000,
+      "reason": "resident_inputs"
+    },
+    {
+      "key": [
+        "gemv",
+        64,
+        1024,
+        1024,
+        1,
+        1000
+      ],
+      "expected_calls": 999,
+      "reason": "resident_inputs"
+    }
+  ]
+}

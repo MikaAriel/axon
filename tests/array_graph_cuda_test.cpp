@@ -359,6 +359,96 @@ void pageable(const Runtime& rt) {
     check(field(ctx.diagnostics(),"mapped_bytes")==0);
 }
 
+void exchange(const Runtime& rt) {
+    auto ctx=rt.arrays({.device=0,.graph_mode=Mode::replay});
+    auto x=ctx.empty({nullptr,0,2,2,2,32,0,0,1});
+    auto out=ctx.empty(x.descriptor());
+    auto src=ctx.empty({nullptr,0,2,2,2,32,0,-1,1},true);
+    auto dst=ctx.empty(src.descriptor(),true);
+    std::array<float,4> weights{2,0,0,3};
+    auto host=ctx.borrow({weights.data(),sizeof(weights),2,2,2,32,0,-1,0});
+    auto w=ctx.constant(host);
+    const Array inputs[]{x,w};
+    auto op=numeric_options(AXON_NUMERIC_MATMUL,32,2);
+    op.m=op.k=2;
+    const task::ArrayNode nodes[]{{op,V::input(0),V::input(1)}};
+    task::ArrayGraphPlan graph(ctx,nodes,inputs,out);
+    auto reject=[&](const Array& input,Array& output) {
+        try { (void)graph.try_exchange(inputs,out,0,input,output); }
+        catch (const NumericError&) { return; }
+        check(false);
+    };
+    reject(host,dst);
+    reject(src,src);
+    auto other=rt.arrays({.device=0});
+    auto foreign=other.empty(src.descriptor(),true);
+    reject(src,foreign);
+    for (const auto& blocked : {x,out,dst}) {
+        auto lease=blocked.try_read();
+        check(bool(lease));
+        check(graph.try_exchange(inputs,out,0,src,dst)==AXON_NUMERIC_BUSY);
+    }
+    check(out.generation()==0 && dst.generation()==0 && x.generation()==0);
+    check(field(graph.diagnostics(),"host_exchanges")==0);
+    for (unsigned rep=1;rep<=4;++rep) {
+        std::fill_n(data<float>(src),4,float(rep));
+        check(graph.try_exchange(inputs,out,0,src,dst)==AXON_OK);
+        for (unsigned i=0;i<4;++i) check(data<float>(dst)[i]==rep*(2+i%2));
+        check(dst.generation()==rep && x.generation()==rep);
+    }
+    // Reusing the captured graph on device must leave the host endpoints alone.
+    std::fill_n(data<float>(src),4,0.f);
+    std::fill_n(data<float>(dst),4,-1.f);
+    check(graph.try_execute(inputs,out)==AXON_OK);
+    for (unsigned i=0;i<4;++i) check(data<float>(dst)[i]==-1.f);
+    ctx.copy(out,dst);
+    for (unsigned i=0;i<4;++i) check(data<float>(dst)[i]==4*(2+i%2));
+    const auto info=graph.diagnostics();
+    check(field(info,"host_exchanges")==4 && field(info,"upload_bytes")==64 &&
+          field(info,"download_bytes")==64 && field(info,"captures")==1 &&
+          field(info,"replay_calls")==4);
+}
+
+void shared_gemm_workspace(const Runtime& rt, Mode mode) {
+    constexpr unsigned n=32;
+    constexpr std::size_t matrix=n*n*sizeof(float), workspace=4u<<20;
+    // One resident weight, two endpoint staging buffers, one intermediate
+    // and exactly one cuBLAS workspace. Two independent workspaces cannot fit.
+    constexpr auto budget=workspace+4*matrix;
+    auto ctx=rt.arrays({.device=0,.device_bytes=budget,.graph_mode=mode});
+    std::array<float,n*n> diag{};
+    for (unsigned i=0;i<n;++i) diag[i*n+i]=i%2 ? 2.f : -3.f;
+    auto w=ctx.constant(ctx.borrow({diag.data(),matrix,n,n,n,32,0,-1,0}));
+    auto x=ctx.empty({nullptr,0,n,n,n,32,0,-1,1},true);
+    auto y=ctx.empty(x.descriptor(),true);
+    const Array inputs[]{w,x};
+    auto op=numeric_options(AXON_NUMERIC_MATMUL,32,n);
+    op.m=op.k=n;
+    const task::ArrayNode nodes[]{
+        {op,V::input(0),V::input(1)},
+        {op,V::node(0),V::input(0)}};
+    {
+        task::ArrayGraphPlan graph(ctx,nodes,inputs,y);
+        check(graph.intermediate_bytes_per_slot()==matrix);
+        check(field(ctx.diagnostics(),"device_reserved_bytes")==budget);
+        for (unsigned rep=0;rep<4;++rep) {
+            for (unsigned k=0;k<n*n;++k) data<float>(x)[k]=int((k+rep)%13)-6;
+            check(graph.try_execute(inputs,y)==AXON_OK && y.generation()==rep+1);
+            for (unsigned i=0;i<n;++i) for (unsigned j=0;j<n;++j) {
+                const auto k=i*n+j;
+                check(data<float>(y)[k]==diag[i*n+i]*data<float>(x)[k]*diag[j*n+j]);
+            }
+        }
+        const auto info=graph.diagnostics();
+        check(field(info,"shared_workspace_per_slot")==workspace);
+        check(field(info,"capture_failures")==0);
+        check(field(info,"chained_calls")== (mode==Mode::replay ? 1u : 4u));
+        check(field(info,"replay_calls")== (mode==Mode::replay ? 3u : 0u));
+        check(field(ctx.diagnostics(),"device_peak_bytes")==budget);
+    }
+    check(field(ctx.diagnostics(),"device_reserved_bytes")==matrix);
+}
+
 void bulk_chunks(const Runtime& rt) {
     // Two 64 KiB chunks in each direction. Reuse the same resident matrix
     // twice and verify that the second node sees the first node's result.
@@ -491,6 +581,9 @@ int run() {
     real_offset<double>(rt,capable);
     inverse_real(rt,capable);
     pageable(rt);
+    exchange(rt);
+    shared_gemm_workspace(rt,Mode::chained);
+    shared_gemm_workspace(rt,Mode::replay);
     bulk_chunks(rt);
     return 0;
 }

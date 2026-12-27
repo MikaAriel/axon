@@ -1,0 +1,17 @@
+if(NOT BUILD_TESTING OR NOT CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
+    return()
+endif()
+
+add_executable(axon_rt_followup_bench tests/rt_followup_bench.cpp)
+target_link_libraries(axon_rt_followup_bench PRIVATE axon_runtime)
+target_compile_options(axon_rt_followup_bench PRIVATE -Wall -Wextra -Wpedantic)
+if(AXON_WITH_CUDA)
+    target_compile_definitions(axon_rt_followup_bench PRIVATE AXON_RT_CUDA=1)
+endif()
+add_test(NAME rt_followup COMMAND axon_rt_followup_bench --iterations 100)
+set_tests_properties(rt_followup PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 20 LABELS "task;profile")
+if(Python3_Interpreter_FOUND)
+    add_test(NAME rt_followup_protocol COMMAND ${Python3_EXECUTABLE} -B
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/rt_followup_test.py $<TARGET_FILE:axon_rt_followup_bench>)
+    set_tests_properties(rt_followup_protocol PROPERTIES TIMEOUT 40 LABELS "task;profile")
+endif()

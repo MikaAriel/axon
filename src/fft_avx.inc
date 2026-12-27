@@ -84,3 +84,43 @@ AXON_FFT_TARGET inline void eight(double* x, const double* table, size_t n) noex
         _mm256_storeu_pd(x + i + 12, c - d);
     }
 }
+
+// Split the packed half-length complex FFT into real bins. One packet
+// holds four FP32 pairs or two FP64 pairs. The opposite half is visited
+// in reverse pair order, preserving the real and imaginary component order.
+AXON_FFT_TARGET inline auto reverse_pairs(__m256 v) noexcept {
+    return _mm256_castpd_ps(_mm256_permute4x64_pd(_mm256_castps_pd(v), 0x1b));
+}
+AXON_FFT_TARGET inline auto reverse_pairs(__m256d v) noexcept {
+    return _mm256_permute2f128_pd(v, v, 0x01);
+}
+AXON_FFT_TARGET inline auto conjugate(__m256 v) noexcept {
+    return _mm256_xor_ps(v, _mm256_setr_ps(0, -0.f, 0, -0.f, 0, -0.f, 0, -0.f));
+}
+AXON_FFT_TARGET inline auto conjugate(__m256d v) noexcept {
+    return _mm256_xor_pd(v, _mm256_setr_pd(0, -0., 0, -0.));
+}
+// Subtract the imaginary components in their scalar order (im - ei).
+// Conjugating the entire difference would negate a zero result as well.
+AXON_FFT_TARGET inline auto mirror_bin(__m256 e, __m256 z) noexcept {
+    return _mm256_blend_ps(e, z, 0xaa) - _mm256_blend_ps(z, e, 0xaa);
+}
+AXON_FFT_TARGET inline auto mirror_bin(__m256d e, __m256d z) noexcept {
+    return _mm256_blend_pd(e, z, 0xa) - _mm256_blend_pd(z, e, 0xa);
+}
+template<bool inverse, class T>
+AXON_FFT_TARGET void split_middle(const T* in, T* out, const T* table, size_t n) noexcept {
+    constexpr size_t width = 32 / sizeof(T);
+    const size_t h = n / 2;
+    for (size_t j = width; j < h; j += width) {
+        const size_t mirror = n - j - width + 2;
+        const auto a = load(in + j);
+        const auto b = conjugate(reverse_pairs(load(in + mirror)));
+        const auto w = load(table + h + j);
+        const auto e = (a + b) * T{0.5};
+        const auto d = (a - b) * T{0.5};
+        const auto z = product(d, imag(w), inverse ? real(w) : negate(real(w)));
+        store<false>(out + j, e + z, T{});
+        store<false>(out + mirror, reverse_pairs(mirror_bin(e, z)), T{});
+    }
+}

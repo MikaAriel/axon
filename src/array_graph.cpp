@@ -1,5 +1,6 @@
 #include <axon/task/graph.hpp>
 #include "array_batch.hpp"
+#include "array_region.hpp"
 #include <algorithm>
 #include <atomic>
 #include <bit>
@@ -18,7 +19,7 @@ void expect(bool condition) {
     if (!condition) throw std::invalid_argument("invalid AXON array graph");
 }
 struct Region {
-    std::size_t last;
+    std::size_t last, buffer;
     ArrayDescriptor shape;
 };
 struct Step {
@@ -44,7 +45,7 @@ struct FrameSlot {
 struct ArrayGraphPlan::Storage {
     List<Step> steps;
     List<FrameSlot> frames;
-    std::size_t count{}, bytes{};
+    std::size_t count{}, bytes{}, allocations{}, resized_views{}, workspace{};
     std::atomic<std::uint64_t> available{};
     ArrayGraphMode mode;
     bool chain = false;
@@ -103,6 +104,7 @@ struct ArrayGraphPlan::Storage {
         expect(order.size()==nodes.size() && sinks==1);
         frames.reserve(slots);
         for (unsigned i=0;i<slots;++i) frames.emplace_back(budget,count);
+        const bool share=ctx.preferred_device()>=0 && mode!=ArrayGraphMode::staged;
         List<Region> regions{BudgetAllocator<Region>{budget}};
         for (std::size_t i=0;i<order.size();++i) {
             const auto j=order[i];
@@ -116,29 +118,50 @@ struct ArrayGraphPlan::Storage {
                 d.rows=o.op==AXON_NUMERIC_MATMUL ? o.m : o.op==AXON_NUMERIC_RFFT ? o.n/2+1 : o.n;
                 d.columns=d.stride=o.op==AXON_NUMERIC_MATMUL ? o.n : 1;
                 d.complex_data=o.op!=AXON_NUMERIC_MATMUL && o.op!=AXON_NUMERIC_IRFFT;
-                std::size_t k=0;
-                for (;k<regions.size();++k) {
-                    const auto& r=regions[k];
-                    if (r.last<i && r.shape.rows==d.rows && r.shape.columns==d.columns &&
-                        r.shape.precision==d.precision && r.shape.complex_data==d.complex_data) break;
+                auto k=regions.size();
+                for (std::size_t pos=0;pos<regions.size();++pos) {
+                    const auto& r=regions[pos];
+                    if (r.last<i && axon::detail::region_fits(r.shape,d) &&
+                        (k==regions.size() || r.shape.bytes<regions[k].shape.bytes)) k=pos;
                 }
                 if (k==regions.size()) {
+                    dest[j]=frames.front().buffers.size();
                     for (auto& f : frames) f.buffers.push_back(ctx.empty(d));
-                    auto size=frames[0].buffers.back().descriptor().bytes;
-                    expect(size<=SIZE_MAX-bytes);
-                    bytes+=size;
-                    regions.push_back({last[j],d});
-                } else regions[k].last=last[j];
-                dest[j]=k;
+                    auto shape=frames.front().buffers.back().descriptor();
+                    expect(shape.bytes<=SIZE_MAX-bytes);
+                    bytes+=shape.bytes;
+                    ++allocations;
+                    regions.push_back({last[j],dest[j],shape});
+                } else {
+                    auto& r=regions[k];
+                    r.last=last[j];
+                    dest[j]=r.buffer;
+                    if (d.rows!=r.shape.rows || d.columns!=r.shape.columns) {
+                        // Each step retains its own logical descriptor. The frame
+                        // holds a single allocation and non-overlapping lifetimes.
+                        dest[j]=frames.front().buffers.size();
+                        for (auto& f : frames)
+                            f.buffers.push_back(axon::detail::ArrayRegion::view(f.buffers[r.buffer],d));
+                        ++resized_views;
+                    }
+                }
             }
             o.slots=slots;
             const auto& f=frames.front();
-            auto plan=ctx.prepare(o,f.value(a,inputs),f.value(b,inputs),
-                                  dest[j]==none ? output : f.buffers[dest[j]],bulk);
+            const auto& result=dest[j]==none ? output : f.buffers[dest[j]];
+            auto plan=share ? axon::detail::ArrayBatch::prepare(ctx,o,f.value(a,inputs),f.value(b,inputs),result,bulk)
+                            : ctx.prepare(o,f.value(a,inputs),f.value(b,inputs),result,bulk);
             steps.push_back({std::move(plan),a,b,dest[j],j});
         }
         chain = mode!=ArrayGraphMode::staged && target>=0 &&
                 std::ranges::all_of(steps,[target](const Step& s){ return s.plan.device()==target; });
+        if (share) {
+            expect(chain);
+            List<const ArrayPlan*> plans{BudgetAllocator<const ArrayPlan*>{budget}};
+            plans.reserve(steps.size());
+            for (const auto& step:steps) plans.push_back(&step.plan);
+            workspace=axon::detail::ArrayBatch::share_workspace(plans);
+        }
         if (chain) for (auto& f : frames) {
             f.batch.calls.reserve(steps.size());
             if (mode==ArrayGraphMode::replay) f.batch.bindings.resize(count+1);
@@ -166,7 +189,12 @@ std::string ArrayGraphPlan::diagnostics() const {
                              p.mode==ArrayGraphMode::chained ? "chained" : "replay")
       << R"(","slots":)" << p.frames.size()
       << R"(,"intermediate_bytes":)" << p.bytes
-      << R"(,"intermediate_slots":)" << p.frames.front().buffers.size()
+      << R"(,"intermediate_slots":)" << p.allocations
+      << R"(,"intermediate_reshapes":)" << p.resized_views
+      << R"(,"shared_workspace_per_slot":)" << p.workspace
+      << R"(,"host_exchanges":)" << p.counts.exchanges.load()
+      << R"(,"upload_bytes":)" << p.counts.upload_bytes.load()
+      << R"(,"download_bytes":)" << p.counts.download_bytes.load()
       << R"(,"staged_calls":)" << p.counts.staged.load()
       << R"(,"chained_calls":)" << p.counts.chained.load()
       << R"(,"replay_calls":)" << p.counts.replay.load()
@@ -187,6 +215,17 @@ std::string ArrayGraphPlan::diagnostics() const {
 }
 
 int ArrayGraphPlan::try_execute(std::span<const Array> inputs, Array& output) const {
+    return execute_impl(inputs,output,none,nullptr,nullptr);
+}
+
+int ArrayGraphPlan::try_exchange(std::span<const Array> inputs, Array& output, std::size_t index,
+                                 const Array& source, Array& destination) const {
+    expect(state_->chain && index < inputs.size() && source && destination);
+    return execute_impl(inputs,output,index,&source,&destination);
+}
+
+int ArrayGraphPlan::execute_impl(std::span<const Array> inputs, Array& output, std::size_t changing,
+                                 const Array* source, Array* destination) const {
     auto& p=*state_;
     expect(inputs.size()==p.count && output);
     const auto& y=output.descriptor();
@@ -214,6 +253,7 @@ int ArrayGraphPlan::try_execute(std::span<const Array> inputs, Array& output) co
         }
     } unlock{slot};
     for (std::size_t i=0;i<inputs.size();++i) {
+        if (i == changing) continue; // exclusively leased by ArrayBatch
         int status;
         slot.leases[i]=inputs[i].try_read(status);
         if (!slot.leases[i]) return status;
@@ -229,7 +269,7 @@ int ArrayGraphPlan::try_execute(std::span<const Array> inputs, Array& output) co
             }
             else if (auto status=step.plan.try_execute(a,b,out)) return status;
         }
-        if (p.chain) return slot.batch.run(index,inputs,output,p.counts);
+        if (p.chain) return slot.batch.run(index,inputs,output,p.counts,changing,source,destination);
     }
     ++p.counts.staged;
     return AXON_OK;

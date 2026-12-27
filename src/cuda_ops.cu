@@ -23,9 +23,33 @@ template<class T> __device__ T reduce(T v, T *shared, int op = AXON_OP_SUM) {
     return v;
 }
 
+// Both variants reduce in the original order and round the probability
+// before consuming the value. Unmasked NaNs and infinities retain the
+// original softmax semantics. Masked rows never divide by their zero sum.
+template<class T>
+__device__ void softmax_stats(const T *a, const T *mask, int n, T scale, T *tmp,
+                              T &high, T &denom) {
+    T v = -(T)__int_as_float(0x7f800000);
+    for (int j=threadIdx.x; j<n; j+=threads)
+        if (!mask || mask[j]!=0) v = combine(v,a[j]*scale,AXON_OP_MAX);
+    high = reduce(v,tmp,AXON_OP_MAX);
+    v = 0;
+    for (int j=threadIdx.x; j<n; j+=threads)
+        if (!mask || mask[j]!=0) v += exp(a[j]*scale-high);
+    denom = reduce(v,tmp);
+}
+
+// A folded ADD must preserve its original intermediate rounding. The
+// explicit ADD_LAYER_NORM operator has always accumulated the sum in FP64.
+template<class T>
+__device__ double norm_value(const T *a, const T *res, int j, bool round_add) {
+    if (round_add && res) return double(a[j]+res[j]) + 0.;
+    return double(a[j]) + (res ? double(res[j]) : 0.);
+}
+
 template<class T>
 __device__ void rows(int op, const T *a, const T *b, const T *c, T *out,
-                     int m, int n, int width, T eps, T scale) {
+                     int m, int n, int width, T eps, T scale, int round_add) {
     const int row = blockIdx.x, tid = threadIdx.x;
     const long long at = (long long)row*n;
     a += at;
@@ -47,14 +71,8 @@ __device__ void rows(int op, const T *a, const T *b, const T *c, T *out,
     }
     if (op <= AXON_OP_MASKED_POOL) {
         const T *mask = b ? b+at : nullptr;
-        v = -inf;
-        for (int j=tid; j<n; j+=threads)
-            if (!mask || mask[j]!=0) v = combine(v,a[j]*scale,AXON_OP_MAX);
-        const T high = reduce(v,tmp,AXON_OP_MAX);
-        v = 0;
-        for (int j=tid; j<n; j+=threads)
-            if (!mask || mask[j]!=0) v += exp(a[j]*scale-high);
-        const T denom = reduce(v,tmp);
+        T high, denom;
+        softmax_stats(a,mask,n,scale,tmp,high,denom);
         if (op != AXON_OP_MASKED_POOL) {
             for (int j=tid; j<n; j+=threads)
                 y[j] = mask && mask[j]==0 ? T(0) : exp(a[j]*scale-high)/denom;
@@ -88,22 +106,22 @@ __device__ void rows(int op, const T *a, const T *b, const T *c, T *out,
         // is not representable in the input precision. Accumulate in FP64.
         __shared__ double moments[threads/32];
         const T *res = op == AXON_OP_ADD_LAYER_NORM ? b+at : nullptr;
-        const double anchor = op == AXON_OP_RMS_NORM ? 0. : double(a[0]) + (res ? res[0] : 0.);
+        const double anchor = op == AXON_OP_RMS_NORM ? 0. : norm_value(a,res,0,round_add);
         double mean_delta = 0;
         if (op != AXON_OP_RMS_NORM) {
             double sum = 0;
             for (int j=tid; j<n; j+=threads)
-                sum += (double(a[j]) + (res ? res[j] : 0.)) - anchor;
+                sum += norm_value(a,res,j,round_add) - anchor;
             mean_delta = reduce(sum,moments)/n;
         }
         double square = 0;
         for (int j=tid; j<n; j+=threads) {
-            double x = double(a[j]) + (res ? res[j] : 0.) - anchor - mean_delta;
+            double x = norm_value(a,res,j,round_add) - anchor - mean_delta;
             square += x*x;
         }
         double inv = 1./sqrt(reduce(square,moments)/n + eps);
         for (int j=tid; j<n; j+=threads) {
-            double x = (double(a[j]) + (res ? res[j] : 0.) - anchor - mean_delta)*inv;
+            double x = (norm_value(a,res,j,round_add) - anchor - mean_delta)*inv;
             if (!res && b) x *= b[j];
             if (c) x += c[j];
             y[j] = T(x);
@@ -113,12 +131,113 @@ __device__ void rows(int op, const T *a, const T *b, const T *c, T *out,
     for (int j=tid; j<n; j+=threads) {
         T x = a[j];
         if (op==AXON_OP_ADD) y[j] = x+b[at+j];
+        else if (op==AXON_OP_ADD_BIAS) y[j] = x+b[j];
         else if (op==AXON_OP_RELU) y[j] = x < 0 ? T(0) : x;
         else if (op==AXON_OP_SILU) y[j] = x/(1+exp(-x));
         else y[j] = T(0.5)*x*(1+erf(x*T(0.7071067811865475244)));
     }
 }
 #define ROWS(T, F) extern "C" __global__ void F(int op, const T *a, const T *b, const T *c, T *y, \
-    int m, int n, int width, T eps, T scale) {rows(op,a,b,c,y,m,n,width,eps,scale);}
+    int m, int n, int width, T eps, T scale, int round_add) {rows(op,a,b,c,y,m,n,width,eps,scale,round_add);}
 ROWS(float,rows32)
 ROWS(double,rows64)
+
+// Coalesce both reads and writes. Padding the column stride by one
+// avoids a full-warp bank conflict when the tile is read transposed.
+// Flatten the grid so tall and wide inputs are not limited to 65535 tiles.
+template<class T>
+__device__ void transpose_tile(const T *x, T *y, int m, int n) {
+    __shared__ T tile[32][33];
+    const int tx = threadIdx.x, ty = threadIdx.y;
+    const long long across = (n + 31LL) / 32;
+    const long long count = ((m + 31LL) / 32) * across;
+    for (long long k = blockIdx.x; k < count; k += gridDim.x) {
+        const int a = int(k / across) * 32, b = int(k % across) * 32;
+        #pragma unroll
+        for (int j = 0; j < 32; j += 8)
+            if (a + ty + j < m && b + tx < n)
+                tile[ty+j][tx] = x[(long long)(a+ty+j)*n + b+tx];
+        __syncthreads();
+        #pragma unroll
+        for (int j = 0; j < 32; j += 8)
+            if (b + ty + j < n && a + tx < m)
+                y[(long long)(b+ty+j)*m + a+tx] = tile[tx][ty+j];
+        __syncthreads();
+    }
+}
+
+// One warp loads consecutive features of one token at a time. The first
+// pass partitions each row across blocks. The second sums the resulting
+// partial vectors in a fixed order, without atomics. Normalization has
+// already been performed by the same masked softmax as the original path.
+template<class T, bool weighted, bool fused=false>
+__device__ void pool_tile(const T *weights, const T *values, T *out,
+                          int n, int width, int tiles, int tokens,
+                          const T *a=nullptr, const T *mask=nullptr, T scale=T(1)) {
+    __shared__ T sums[threads];
+    const int tid = threadIdx.x;
+    const int d = blockIdx.y * 32 + tid % 32;
+    const int row = weighted ? int(blockIdx.x) / tiles : int(blockIdx.x);
+    const int first = weighted ? int(blockIdx.x % tiles) * tokens : 0;
+    const int last = weighted ? min(n, first + tokens) : tiles;
+    const long long base = (long long)row * (weighted ? n : tiles);
+    __shared__ T tile[threads];
+    if constexpr (fused) {
+        // Each tile owns at most one score per thread. The normalized
+        // weight is shared by all feature lanes instead of going to DRAM.
+        const long long index = base + first + tid;
+        if (first + tid < last)
+            tile[tid] = mask[index] == 0 ? T(0) :
+                exp(a[index]*scale-weights[2*row])/weights[2*row+1];
+        __syncthreads();
+    }
+    T sum = 0;
+    if (d < width) {
+        for (int j = first + tid / 32; j < last; j += threads / 32) {
+            const long long token = base + j;
+            if constexpr (weighted) {
+                const T w = fused ? tile[j-first] : weights[token];
+                // Masked and zero-probability tokens cannot propagate NaN.
+                if (w != 0) sum += w * values[token*width + d];
+            } else {
+                sum += values[token*width + d];
+            }
+        }
+    }
+    sums[tid] = sum;
+    __syncthreads();
+    if (tid < 32 && d < width) {
+        #pragma unroll
+        for (int i = 32; i < threads; i += 32) sum += sums[i+tid];
+        out[(long long)blockIdx.x*width + d] = sum;
+    }
+}
+
+#define TILES(T, TRANSPOSE, PARTIAL, FINISH) \
+extern "C" __global__ void TRANSPOSE(const T *x, T *y, int m, int n) { \
+    transpose_tile(x, y, m, n); \
+} \
+extern "C" __global__ void PARTIAL(const T *weights, const T *values, T *out, \
+                                   int n, int width, int tiles, int tokens) { \
+    pool_tile<T,true>(weights, values, out, n, width, tiles, tokens); \
+} \
+extern "C" __global__ void FINISH(const T *values, T *out, int width, int tiles) { \
+    pool_tile<T,false>(nullptr, values, out, 0, width, tiles, 0); \
+}
+TILES(float,transpose32,partial32,finish32)
+TILES(double,transpose64,partial64,finish64)
+
+#define FUSED(T, STATS, WEIGHTED) \
+extern "C" __global__ void STATS(const T *scores, const T *mask, T *stats, int n, T scale) { \
+    __shared__ T tmp[threads/32]; \
+    const long long offset = (long long)blockIdx.x*n; \
+    T high, denom; \
+    softmax_stats(scores+offset, mask+offset, n, scale, tmp, high, denom); \
+    if (!threadIdx.x) { stats[2*blockIdx.x] = high; stats[2*blockIdx.x+1] = denom; } \
+} \
+extern "C" __global__ void WEIGHTED(const T *stats, const T *values, T *out, \
+    int n, int width, int tiles, int tokens, const T *scores, const T *mask, T scale) { \
+    pool_tile<T,true,true>(stats, values, out, n, width, tiles, tokens, scores, mask, scale); \
+}
+FUSED(float,stats32,weighted32)
+FUSED(double,stats64,weighted64)

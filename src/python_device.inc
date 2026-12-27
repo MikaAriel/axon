@@ -81,6 +81,7 @@ struct Bound {
     Operation plan;
 };
 using Matrix = Bound<ArrayPlan>;
+using Row = Bound<OperatorChain>;
 using Chain = Bound<task::ArrayGraphPlan>;
 
 struct TypeError : std::invalid_argument { using std::invalid_argument::invalid_argument; };
@@ -272,16 +273,101 @@ void disjoint(const std::vector<Native>& inputs, const Native& out) {
             throw std::invalid_argument("device output overlaps input");
 }
 
+// Row plans hold their own native leases, use fixed addresses and never
+// accept replacement buffers. copy_from can change values between calls.
+PyObject* prepare_row(PyObject* obj, PyObject* args, PyObject* kwargs) {
+    const auto& session = explicit_cuda(obj);
+    const char* name;
+    PyObject *a, *mask = Py_None, *values = Py_None, *out = Py_None;
+    int flags = 0, replay = 0;
+    double scale = 1;
+    static const char* names[]{"op", "a", "mask", "values", "out", "scale", "replay", "_flags", nullptr};
+    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "sO|OOOdpi:_prepare_row", const_cast<char**>(names),
+                                     &name, &a, &mask, &values, &out, &scale, &replay, &flags)) return nullptr;
+    std::vector<Native> inputs{resident(session, a)};
+    const auto x = inputs[0].descriptor();
+    auto m = x.columns, n = x.rows;
+    OperatorNode node{AXON_OP_TRANSPOSE, 1, 0, UINT64_MAX, UINT64_MAX, 1e-5, scale};
+    if (std::string_view(name) == "masked_pool") {
+        inputs.push_back(resident(session, mask));
+        inputs.push_back(resident(session, values));
+        node.op = AXON_OP_MASKED_POOL;
+        node.b = 1;
+        node.c = 2;
+        m = x.rows;
+        n = inputs[2].descriptor().columns;
+    } else if (std::string_view(name) != "transpose" || mask != Py_None || values != Py_None || scale != 1) {
+        throw std::invalid_argument("invalid resident row operation");
+    }
+    auto d = layout(m, n, x.precision, session->ordinal);
+    Ref output(out == Py_None ? new_buffer(session, d) : Py_NewRef(out));
+    if (!output) return nullptr;
+    auto& dest = resident(session, output.get());
+    compatible(dest, d);
+    disjoint(inputs, dest);
+    auto plan = session->ctx.prepare_operators({&node, 1}, inputs, dest, replay, unsigned(flags));
+    return Box<Row>::make({session, std::move(inputs), std::move(output), std::move(plan)});
+}
+
+PyObject* prepare_linear(PyObject* obj, PyObject* args, PyObject* kwargs) {
+    const auto& session = explicit_cuda(obj);
+    PyObject *x, *weight, *bias = Py_None, *out = Py_None;
+    int flags = 0, replay = 0, materialized = 0;
+    static const char* names[]{"x", "weight", "bias", "out", "replay", "_flags", "_pretransposed", nullptr};
+    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "OO|OO$pip:_prepare_linear", const_cast<char**>(names),
+                                     &x, &weight, &bias, &out, &replay, &flags, &materialized)) return nullptr;
+    std::vector<Native> inputs{resident(session, x), resident(session, weight)};
+    const auto a = inputs[0].descriptor(), w = inputs[1].descriptor();
+    // The fixed-weight benchmark may materialize W.T once and reuse it.
+    const auto columns = materialized ? w.columns : w.rows;
+    if (a.columns != (materialized ? w.rows : w.columns) || a.precision != w.precision)
+        throw std::invalid_argument("expected X[M,K] and W[N,K] of the same precision");
+    if (bias != Py_None) {
+        inputs.push_back(resident(session, bias));
+        const auto& b = inputs.back().descriptor();
+        if (b.precision != a.precision || b.rows != 1 || b.columns != columns)
+            throw std::invalid_argument("expected same-precision bias[1,N]");
+    }
+    auto d = layout(a.rows, columns, a.precision, session->ordinal);
+    Ref output(out == Py_None ? new_buffer(session, d) : Py_NewRef(out));
+    if (!output) return nullptr;
+    auto& dest = resident(session, output.get());
+    compatible(dest, d);
+    disjoint(inputs, dest);
+    const auto offset = inputs.size();
+    const auto rhs = materialized ? std::size_t{1} : offset;
+    const OperatorNode nodes[]{
+        {AXON_OP_TRANSPOSE,1,1,UINT64_MAX,UINT64_MAX,1e-5,1},
+        {AXON_OP_BATCH_MATMUL,1,0,rhs,UINT64_MAX,1e-5,1},
+        {AXON_OP_ADD_BIAS,1,offset+(materialized ? 0 : 1),2,UINT64_MAX,1e-5,1}
+    };
+    const auto skip = materialized ? std::size_t{1} : 0;
+    auto plan = session->ctx.prepare_operators({nodes+skip,offset-skip},inputs,dest,replay,unsigned(flags));
+    return Box<Row>::make({session, std::move(inputs), std::move(output), std::move(plan)});
+}
+
+PyObject* run_row(PyObject* obj, PyObject* args, PyObject* kwargs) {
+    static const char* names[]{nullptr};
+    if (!PyArg_ParseTupleAndKeywords(args, kwargs, ":execute", const_cast<char**>(names))) return nullptr;
+    auto& bound = Box<Row>::get(obj);
+    {
+        WithoutGIL unlocked;
+        bound.plan.execute();
+    }
+    return Py_NewRef(bound.out.get());
+}
+
 template<class T>
 PyObject* prepare(PyObject* obj, PyObject* args, PyObject* kwargs) {
     const auto& s = explicit_cuda(obj);
     std::vector<Native> inputs;
     PyObject *a, *b, *out = Py_None;
     ArrayGraphMode mode{};
+    int flags = 0;
     if constexpr (std::is_same_v<T, Matrix>) {
-        static const char* names[]{"a", "b", "out", nullptr};
-        if (!PyArg_ParseTupleAndKeywords(args, kwargs, "OO|O:prepare_matmul", const_cast<char**>(names),
-                                         &a, &b, &out)) return nullptr;
+        static const char* names[]{"a", "b", "out", "_flags", nullptr};
+        if (!PyArg_ParseTupleAndKeywords(args, kwargs, "OO|O$i:prepare_matmul", const_cast<char**>(names),
+                                         &a, &b, &out, &flags)) return nullptr;
         inputs = {resident(s, a), resident(s, b)};
     } else {
         static const char* names[]{"inputs", "out", "_mode", nullptr};
@@ -323,7 +409,7 @@ PyObject* prepare(PyObject* obj, PyObject* args, PyObject* kwargs) {
     disjoint(inputs, dest);
     auto plan = [&] {
         if constexpr (std::is_same_v<T, Matrix>)
-            return s->ctx.prepare_matmul(inputs[0], inputs[1], dest);
+            return s->ctx.prepare_matmul(inputs[0], inputs[1], dest, unsigned(flags));
         else return task::ArrayGraphPlan(s->ctx, nodes, inputs, dest, 1, false, mode);
     }();
     return Box<T>::make({s, std::move(inputs), std::move(output), std::move(plan)});
@@ -364,6 +450,34 @@ PyObject* execute(PyObject* obj, PyObject* args, PyObject* kwargs) {
 template<class T>
 PyObject* result(PyObject* obj, void*) { return Py_NewRef(Box<T>::get(obj).out.get()); }
 
+// Reuse a single binding and one GIL transition. Completion and publication
+// remain per invocation, exactly as for execute(). Only the last result lives.
+template<class T>
+PyObject* execute_many(PyObject* obj, PyObject* args, PyObject* kwargs) {
+    static const char* names[]{"count", nullptr};
+    PyObject* number;
+    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "O:execute_many", const_cast<char**>(names), &number))
+        return nullptr;
+    if (!PyLong_CheckExact(number)) throw TypeError("expected a positive integer count");
+    auto remaining = PyLong_AsSsize_t(number);
+    if (PyErr_Occurred()) return nullptr;
+    if (remaining <= 0) throw std::invalid_argument("expected a positive count");
+    auto& bound = Box<T>::get(obj);
+    for (const auto& v : bound.inputs) initialized(v);
+    auto& dest = Box<Buffer>::get(bound.out.get()).data;
+    int status = 0;
+    {
+        WithoutGIL unlocked;
+        while (remaining-- && !status) {
+            if constexpr (std::is_same_v<T, Row>) bound.plan.execute();
+            else if constexpr (std::is_same_v<T, Matrix>)
+                status = bound.plan.try_execute(bound.inputs[0], bound.inputs[1], dest);
+            else status = bound.plan.try_execute(bound.inputs, dest);
+        }
+    }
+    return status ? failure(status) : Py_NewRef(bound.out.get());
+}
+
 template<class T>
 PyObject* report(PyObject* obj, PyObject* args, PyObject* kwargs) {
     static const char* names[]{nullptr};
@@ -373,15 +487,23 @@ PyObject* report(PyObject* obj, PyObject* args, PyObject* kwargs) {
     else return PyUnicode_FromString(s.plan.diagnostics().c_str());
 }
 
+#include "python_exchange.inc"
+
 template<class T>
 int register_plan(PyObject* module, const char* name) {
     static PyMethodDef methods[]{
         method<execute<T>>("execute", "Run with bound or replacement device operands and return out."),
-        method<report<T>>("diagnostics", "Execution counters as JSON."), {}
+        method<execute_many<T>>("execute_many", "Repeat bound execution synchronously and return the final output."),
+        method<report<T>>("diagnostics", "Execution counters as JSON."),
+        std::is_same_v<T, Chain> ? method<exchange>("_exchange", "Submit a complete host round trip.") : PyMethodDef{}, {}
     };
     static PyGetSetDef props[]{{"out", result<T>, nullptr, "Bound device output.", nullptr}, {}};
     return Box<T>::add(module, name, methods, props);
 }
+
+#ifdef AXON_PY_CUDA_BATCH
+#include "python_cuda_batch.inc"
+#endif
 
 int add(PyObject* module) {
     static PyMethodDef factory[]{method<create_context>("_device_context", "Create a shared CUDA context."), {}};
@@ -390,8 +512,13 @@ int add(PyObject* module) {
         method<allocate<false,true>>("_zeros", "Allocate a zeroed resident matrix for calibration."),
         method<allocate<true>>("pinned", "Create a zeroed, pinned NumPy matrix."),
         method<transfer<true,false>>("upload", "Copy a NumPy matrix to a new device array."),
+        method<prepare_row>("_prepare_row", "Bind a resident operator."),
+        method<prepare_linear>("_prepare_linear", "Bind X times transposed weight and optional column bias."),
         method<prepare<Matrix>>("prepare_matmul", "Bind two resident matrices."),
         method<prepare<Chain>>("graph", "Compile a left-to-right device matrix chain."),
+#ifdef AXON_PY_CUDA_BATCH
+        method<prepare_pipeline>("prepare_gemm_pipeline", "Prepare FP32 batches with a private copy of B."),
+#endif
         method<report<Context>>("diagnostics", "Context transfers and memory usage as JSON."), {}
     };
     static PyMethodDef transfers[]{
@@ -402,7 +529,17 @@ int add(PyObject* module) {
         {"shape", array_shape, nullptr, "Matrix dimensions.", nullptr},
         {"dtype", array_dtype, nullptr, "NumPy dtype.", nullptr}, {}
     };
-    if (Box<Context>::add(module, "axon.DeviceContext", methods) < 0 ||
+    static PyMethodDef rows[]{
+        method<run_row>("execute", "Run a fixed CUDA operator and return its output."),
+        method<execute_many<Row>>("execute_many", "Repeat bound execution synchronously and return the final output."),
+        method<report<Row>>("diagnostics", "Kernel and workspace diagnostics."), {}
+    };
+    static PyGetSetDef row_props[]{{"out", result<Row>, nullptr, "Bound device output.", nullptr}, {}};
+#ifdef AXON_PY_CUDA_BATCH
+    if (add_pipeline(module) < 0) return -1;
+#endif
+    if (Box<Row>::add(module, "axon.DeviceOperator", rows, row_props) < 0 ||
+        Box<Context>::add(module, "axon.DeviceContext", methods) < 0 ||
         Box<Pinned>::add(module, "axon._PinnedLease", nullptr) < 0 ||
         Box<Buffer>::add(module, "axon.DeviceArray", transfers, props) < 0 ||
         register_plan<Matrix>(module, "axon.DevicePlan") < 0 ||

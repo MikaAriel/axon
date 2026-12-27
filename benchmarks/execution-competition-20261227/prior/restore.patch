@@ -1,0 +1,39 @@
+--- python/_axon_runtime.py
++++ python/_axon_runtime.py
+@@ -151,8 +151,7 @@
+     pinned = sum((n+page-1)//page*page for n in stages)
+     if size * 3 + pinned > limit:
+         return fallback("memory_budget")
+-    before_cuda = perf_counter_ns()
+-    if before_cuda >= stop:
++    if perf_counter_ns() >= stop:
+         return fallback("time_budget")
+     try:
+         rt.cuda
+@@ -161,10 +160,7 @@
+     except (RuntimeError, OSError, NotImplementedError) as exc:
+         cpu.selection["cuda_error"] = str(exc)
+         return fallback("cuda_unavailable")
+-    ready = perf_counter_ns()
+-    context_ns = ready - before_cuda
+-    cpu.selection["cuda_context_ns"] = context_ns
+-    if ready >= stop:
++    if perf_counter_ns() >= stop:
+         return fallback("time_budget")
+     try:
+         gpu = _Execution(rt, arrays, order, changing, "cuda", calls)
+@@ -189,13 +185,9 @@
+         return fallback("time_budget")
+     projected = [p.selection["binding_ns"] + t[0] + median(t[1:]) * (calls - 1)
+                  for p, t in zip((cpu, gpu), timings)]
+-    # The initial context lookup precedes GPU binding. Include it once
+-    # in the cold projection, and only charge lookup time on later binds.
+-    projected[1] += context_ns
+     winner = gpu if projected[1] <= .95 * projected[0] else cpu
+     winner.selection.update(reason="measured", cpu_projected_ns=projected[0],
+-                            cuda_projected_ns=projected[1], cuda_context_ns=context_ns,
+-                            samples_ns=timings)
++                            cuda_projected_ns=projected[1], samples_ns=timings)
+     return winner
+ 
+ 

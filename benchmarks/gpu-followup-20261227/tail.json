@@ -1,0 +1,70 @@
+{
+  "diagnostic_only": true,
+  "scope": "reused_plan",
+  "replications": [
+    {
+      "blocks": 12,
+      "wins": 12,
+      "sync_ns": 767743.5,
+      "events_ns": 507145.5,
+      "speed_ok": true
+    },
+    {
+      "blocks": 12,
+      "wins": 12,
+      "sync_ns": 686270.0,
+      "events_ns": 491597.0,
+      "speed_ok": true
+    },
+    {
+      "blocks": 12,
+      "wins": 12,
+      "sync_ns": 752978.0,
+      "events_ns": 552590.0,
+      "speed_ok": true
+    }
+  ],
+  "tail": {
+    "blocks": 10000,
+    "wins": 9982,
+    "sync_ns": 665753.0,
+    "events_ns": 481094.5,
+    "speed_ok": true
+  },
+  "time_ns": {
+    "sync": {
+      "p50": 665753.0,
+      "p99": 1042815,
+      "maximum": 2117320,
+      "late": null
+    },
+    "lazy": {
+      "p50": 639304.0,
+      "p99": 843338,
+      "maximum": 4485976,
+      "late": null
+    },
+    "staged": {
+      "p50": 593689.5,
+      "p99": 833479,
+      "maximum": 3460854,
+      "late": null
+    },
+    "pinned": {
+      "p50": 479530.0,
+      "p99": 670984,
+      "maximum": 3759942,
+      "late": null
+    },
+    "events": {
+      "p50": 481094.5,
+      "p99": 653306,
+      "maximum": 2568282,
+      "late": null
+    }
+  },
+  "p99_ok": true,
+  "deadline_ns": null,
+  "deadline_ok": null,
+  "timing_ok": true
+}

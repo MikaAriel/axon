@@ -1,0 +1,249 @@
+{
+  "schema": "axon.rt-followup-series.v1",
+  "protocol": {
+    "cpus": [
+      1,
+      2
+    ],
+    "worker_cpu": 0,
+    "target": "vm",
+    "load": "network",
+    "rt": true,
+    "required": true,
+    "slots": 2,
+    "period_us": 1000,
+    "guard_us": 100,
+    "freshness_us": 2000,
+    "sim_delay_us": 0,
+    "rounds": 1,
+    "iterations": 10000,
+    "collect_us": 300,
+    "device": -1,
+    "thread_env": {
+      "OMP_NUM_THREADS": "1",
+      "OPENBLAS_NUM_THREADS": "1",
+      "MKL_NUM_THREADS": "1",
+      "MALLOC_ARENA_MAX": "2"
+    },
+    "counts": [
+      2
+    ],
+    "lead_ms": 500
+  },
+  "hardware": {
+    "kernel": "6.12.122+deb13-rt-amd64",
+    "arch": "x86_64",
+    "allowed": [
+      0,
+      1,
+      2,
+      3
+    ],
+    "siblings": {
+      "1": [
+        1
+      ],
+      "2": [
+        2
+      ],
+      "0": [
+        0
+      ]
+    },
+    "hypervisor_visible": true,
+    "os_release": "PRETTY_NAME=\"Debian GNU/Linux 13 (trixie)\"\nNAME=\"Debian GNU/Linux\"\nVERSION_ID=\"13\"\nVERSION=\"13 (trixie)\"\nVERSION_CODENAME=trixie\nDEBIAN_VERSION_FULL=13.8\nID=debian\nHOME_URL=\"https://www.debian.org/\"\nSUPPORT_URL=\"https://www.debian.org/support\"\nBUG_REPORT_URL=\"https://bugs.debian.org/\"",
+    "boot": "304ae932988d01fce078420a652743860affb552a93351b87a5c0c57a38a19c4"
+  },
+  "nonce": null,
+  "host_placement": null,
+  "started_utc": "2026-12-27T14:43:33.411173+00:00",
+  "blocks": [
+    {
+      "cpus": [
+        1,
+        2
+      ],
+      "workers": [
+        {
+          "schema": "axon.rt-followup.v1",
+          "backend": "simulation",
+          "device": -1,
+          "cpu": 1,
+          "worker_cpu": 0,
+          "worker_normal": true,
+          "fifo": 50,
+          "lock_current": true,
+          "rt_kernel": true,
+          "required": true,
+          "slots": 2,
+          "slot_bytes": 8192,
+          "period_us": 1000,
+          "guard_us": 100,
+          "collect_us": 300,
+          "checkpoint_checks": 10000,
+          "checkpoint_missed": 0,
+          "checkpoint_returns": 10000,
+          "checkpoint_fresh": 10000,
+          "checkpoint_over_guard": 0,
+          "max_collect_ns": 11526,
+          "producer_cpu_ns": 1146621850,
+          "freshness_us": 2000,
+          "sim_delay_us": 0,
+          "origin_mono_ns": 118978650201441,
+          "end_mono_ns": 118988650201679,
+          "scheduled": 10000,
+          "skipped": 0,
+          "cpu_late": 0,
+          "cpu_on_time": 10000,
+          "busy": 0,
+          "expired_submit": 0,
+          "accepted": 10000,
+          "returned": 10000,
+          "pending": 0,
+          "expired_dispatch": 0,
+          "stale": 0,
+          "worker_late": 0,
+          "service_late": 0,
+          "fresh": 10000,
+          "joint_on_time": 10000,
+          "required_misses": 0,
+          "producer_cpp_allocations": 0,
+          "producer_minor_faults": 0,
+          "producer_major_faults": 0,
+          "max_queue_ns": 113992,
+          "max_service_ns": 13372,
+          "release_delay_ns": {
+            "count": 10000,
+            "p50": 24,
+            "p99": 57,
+            "p999": 204,
+            "max": 43136
+          },
+          "cpu_completion_ns": {
+            "count": 10000,
+            "p50": 10219,
+            "p99": 20570,
+            "p999": 26468,
+            "max": 53819
+          },
+          "worker_consumption_age_ns": {
+            "count": 10000,
+            "p50": 313533,
+            "p99": 341673,
+            "p999": 373805,
+            "max": 389483
+          }
+        },
+        {
+          "schema": "axon.rt-followup.v1",
+          "backend": "simulation",
+          "device": -1,
+          "cpu": 2,
+          "worker_cpu": 0,
+          "worker_normal": true,
+          "fifo": 50,
+          "lock_current": true,
+          "rt_kernel": true,
+          "required": true,
+          "slots": 2,
+          "slot_bytes": 8192,
+          "period_us": 1000,
+          "guard_us": 100,
+          "collect_us": 300,
+          "checkpoint_checks": 10000,
+          "checkpoint_missed": 0,
+          "checkpoint_returns": 10000,
+          "checkpoint_fresh": 10000,
+          "checkpoint_over_guard": 0,
+          "max_collect_ns": 8439,
+          "producer_cpu_ns": 1148957836,
+          "freshness_us": 2000,
+          "sim_delay_us": 0,
+          "origin_mono_ns": 118978650201441,
+          "end_mono_ns": 118988650201771,
+          "scheduled": 10000,
+          "skipped": 0,
+          "cpu_late": 0,
+          "cpu_on_time": 10000,
+          "busy": 0,
+          "expired_submit": 0,
+          "accepted": 10000,
+          "returned": 10000,
+          "pending": 0,
+          "expired_dispatch": 0,
+          "stale": 0,
+          "worker_late": 0,
+          "service_late": 0,
+          "fresh": 10000,
+          "joint_on_time": 10000,
+          "required_misses": 0,
+          "producer_cpp_allocations": 0,
+          "producer_minor_faults": 0,
+          "producer_major_faults": 0,
+          "max_queue_ns": 121481,
+          "max_service_ns": 13323,
+          "release_delay_ns": {
+            "count": 10000,
+            "p50": 24,
+            "p99": 59,
+            "p999": 315,
+            "max": 8181
+          },
+          "cpu_completion_ns": {
+            "count": 10000,
+            "p50": 10414,
+            "p99": 21484,
+            "p999": 26054,
+            "max": 46776
+          },
+          "worker_consumption_age_ns": {
+            "count": 10000,
+            "p50": 313394,
+            "p99": 340950,
+            "p999": 373140,
+            "max": 390269
+          }
+        }
+      ],
+      "origin_mono_ns": 118978650201441,
+      "end_mono_ns": 118988650201771
+    }
+  ],
+  "bench_sha256": "710703f2290b3d11176ec3bca35d377aa1c1c6fad9cf927777404db67d3facdd",
+  "summary": [
+    {
+      "producers": 2,
+      "scheduled": 20000,
+      "cpu_on_time": 20000,
+      "cpu_late": 0,
+      "skipped": 0,
+      "busy": 0,
+      "expired_submit": 0,
+      "accepted": 20000,
+      "returned": 20000,
+      "expired_dispatch": 0,
+      "pending": 0,
+      "worker_late": 0,
+      "service_late": 0,
+      "stale": 0,
+      "fresh": 20000,
+      "joint_on_time": 20000,
+      "required_misses": 0,
+      "producer_cpp_allocations": 0,
+      "producer_minor_faults": 0,
+      "producer_major_faults": 0,
+      "max_cpu_ns": 53819,
+      "max_age_ns": 390269,
+      "checkpoint_checks": 20000,
+      "checkpoint_missed": 0,
+      "checkpoint_returns": 20000,
+      "checkpoint_fresh": 20000,
+      "checkpoint_over_guard": 0,
+      "producer_cpu_ns": 2295579686,
+      "max_collect_ns": 11526,
+      "max_release_delay_ns": 43136
+    }
+  ],
+  "finished_utc": "2026-12-27T14:43:43.928424+00:00",
+  "fingerprint": "94020c1377f7d46ab29f462aadcc18f62777bc2d4a10e72dfe764e09a47c1db8"
+}

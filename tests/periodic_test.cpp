@@ -111,6 +111,25 @@ void interrupted_sleep() {
     check(sigaction(SIGUSR1, &original, nullptr) == 0);
     check(signalled && t && t->woke >= first && t->scheduled >= first);
 }
+
+void checkpoint() {
+    PeriodicTimer timer(Clock::now()+1ms, 5ms, 1ms);
+    const auto release = timer.wait().value();
+    const auto before = allocations;
+    check(timer.wait_checkpoint(release, 0ns) == std::unexpected(EINVAL));
+    check(timer.wait_checkpoint(release, -1ns) == std::unexpected(EINVAL));
+    check(timer.wait_checkpoint(release, 4ms) == std::unexpected(EINVAL));
+    check(timer.wait_checkpoint(release, 5ms) == std::unexpected(EINVAL));
+    const auto window = timer.wait_checkpoint(release, 1ms);
+    check(window.has_value() && Clock::now() >= release.scheduled + 1ms);
+    check(timer.next_release() == release.deadline && before == allocations);
+    // A deliberately late check cannot postpone or swallow missed periods.
+    std::this_thread::sleep_until(release.deadline + 5ms);
+    check(timer.wait_checkpoint(release, 1ms) == false);
+    const auto next = timer.wait().value();
+    check(next.skipped >= 1 && next.scheduled == release.deadline + 5ms*next.skipped);
+    check(timer.wait_checkpoint(release, 1ms) == std::unexpected(EINVAL));
+}
 }  // namespace
 
 int main() {
@@ -119,4 +138,5 @@ int main() {
     schedule(200us);
     schedule(999999ns);
     interrupted_sleep();
+    checkpoint();
 }

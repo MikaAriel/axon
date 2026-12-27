@@ -111,7 +111,8 @@ class Runtime:
     def __init__(self, profile="auto", *, pool=None, device="cpu", realtime=False,
                  cache_directory=None, cache_only=False, calibrate=False, cache_size=32,
                  prepare_budget_us=0, calibration_budget_bytes=4 * 1024 * 1024, tune_kernels=False,
-                 cuda_ordinal=0, tune_rounds=7, policy="auto", memory_limit=None, deadline_us=None):
+                 cuda_ordinal=0, tune_rounds=7, policy="auto", memory_limit=None, deadline_us=None,
+                 defer_cuda_retry=False, gpu_profile=None):
         import axon
         require(policy in ("auto", "latency", "throughput", "realtime"), "unknown runtime policy")
         require(type(realtime) is bool and not (realtime and policy not in ("auto", "realtime")),
@@ -129,7 +130,7 @@ class Runtime:
         require(not realtime or device == "cpu", "realtime preparation requires CPU")
         if pool is not None and not isinstance(pool, axon.BufferPool):
             raise TypeError("pool must be an axon.BufferPool")
-        for v in (realtime, cache_only, calibrate, tune_kernels):
+        for v in (realtime, cache_only, calibrate, tune_kernels, defer_cuda_retry):
             require(type(v) is bool, "runtime switches must be booleans")
         for v in (cache_size, prepare_budget_us, calibration_budget_bytes):
             require(type(v) is int and 0 <= v <= sys.maxsize, "invalid cache size or budget")
@@ -145,6 +146,8 @@ class Runtime:
         self._contexts = {}
         self._panel_cache = OrderedDict()
         self._resident_cache = OrderedDict()
+        self._defer_cuda_retry = defer_cuda_retry
+        self._resident_deferred = OrderedDict()
         self._last_panel = None
         self._build_id = None
         self._identity = object()
@@ -163,6 +166,21 @@ class Runtime:
         if self._limit is not None or (policy != "auto" and pool is None):
             self._enable_arena()
         self._devices = {}
+        self._gpu_explicit = gpu_profile is not None
+        if self._gpu_explicit:
+            require(not realtime and profile not in (None, "off") and deadline_us is None,
+                    "a CUDA profile requires enabled profiles and no real-time deadline")
+            require(isinstance(gpu_profile, (str, os.PathLike)) and bool(os.fspath(gpu_profile)),
+                    "expected a CUDA profile path")
+        self._gpu_profile = (gpu_profile if self._gpu_explicit else
+                             os.environ.get("AXON_GPU_PROFILE") if self._panel_enabled and deadline_us is None else None)
+        # Resolve the per-GPU file lazily on the first resident CUDA binding.
+        self._gpu_directory = None
+        if self._panel_enabled and deadline_us is None and not self._gpu_profile:
+            self._gpu_directory = os.environ.get("AXON_GPU_PROFILE_DIR") or Path(__file__).with_name("axon-gpu-policies")
+        self._gpu_pid = None
+        self._gpu_rules = None
+        self.gpu_profile_status = "pending" if self._gpu_profile or self._gpu_directory else "disabled"
         self._cost_environment = None
         self._cache_size = cache_size
         self._directory = directory
@@ -342,11 +360,68 @@ class Runtime:
         require(not self.realtime, "realtime preparation requires CPU")
         return self._device("cuda", 1)
 
+    def prepare_gemm_pipeline(self, rows, fixed_b, *, slots=2, budget_bytes=None,
+                              async_capacity=0, pinned_budget_bytes=None):
+        """Bind fixed FP32 weights and one or two transfer slots for changing host inputs."""
+        require(not self.realtime and self.deadline_us is None, "CUDA batches do not support deadlines")
+        require(type(rows) is int and 0 < rows <= 2**31 - 1 and type(slots) is int and slots in (1, 2),
+                "expected positive rows and one or two slots")
+        require(budget_bytes is None or type(budget_bytes) is int and 0 < budget_bytes <= sys.maxsize,
+                "invalid pipeline budget")
+        options = {} if budget_bytes is None else {"budget_bytes": budget_bytes}
+        require(type(async_capacity) is int and 0 <= async_capacity <= sys.maxsize,
+                "expected a nonnegative async_capacity")
+        require(pinned_budget_bytes is None or
+                type(pinned_budget_bytes) is int and 0 <= pinned_budget_bytes <= sys.maxsize,
+                "invalid pinned_budget_bytes")
+        if async_capacity or pinned_budget_bytes is not None:
+            import numpy as np
+            require(type(fixed_b) is np.ndarray and fixed_b.ndim == 2 and
+                    fixed_b.dtype == np.float32 and min(fixed_b.shape) > 0,
+                    "expected FP32 fixed_b")
+            k, n = fixed_b.shape
+            frame = rows * (k + n) * 4
+            if pinned_budget_bytes is not None and pinned_budget_bytes < slots * frame + fixed_b.nbytes:
+                raise MemoryError("pinned budget cannot fit fixed staging buffers")
+            if async_capacity * frame > sys.maxsize or (budget_bytes is not None and
+                    (4 << 20) + 2 * fixed_b.nbytes + (2 * slots + async_capacity)*frame > budget_bytes):
+                raise MemoryError("pipeline capacity exceeds budget")
+        if pinned_budget_bytes is not None:
+            options["pinned_budget_bytes"] = pinned_budget_bytes
+        plan = self.cuda.prepare_gemm_pipeline(rows, fixed_b, slots=slots, **options)
+        if async_capacity:
+            plan.reserve_async(async_capacity, pinned_budget_bytes=pinned_budget_bytes)
+        return plan
+
+    def prepare_linear(self, x, weight, bias=None, *, out=None, expected_calls=1,
+                       replay=False, fuse_bias=False):
+        """Bind device X[M,K] @ weight[N,K].T plus optional bias[1,N].
+
+        By default the product is rounded separately before adding bias.
+        Explicit fuse_bias permits cuBLASLt epilogue rounding when supported.
+        """
+        from _axon_resident import linear
+        return linear(self, x, weight, bias, out, expected_calls, replay, fuse_bias)
+
+    def prepare_transpose(self, a, *, out=None, expected_calls=1):
+        """Bind a resident CUDA matrix and a reusable transposed output."""
+        from _axon_resident import row
+        return row(self, "transpose", a, None, None, out, 1.0, expected_calls)
+
+    def prepare_masked_pool(self, scores, mask, values, *, out=None, scale=1.0, expected_calls=1):
+        """Bind (M,K) scores and mask with (M*K,N) resident values, returning (M,N)."""
+        from _axon_resident import row
+        return row(self, "masked_pool", scores, mask, values, out, scale, expected_calls)
+
     def clear_cache(self):
         """Drop cached selections. Live plans and explicit CUDA storage remain usable."""
         self._contexts.clear()
         self._panel_cache.clear()
         self._resident_cache.clear()
+        self._gpu_pid = None
+        self._gpu_rules = None
+        self.gpu_profile_status = "pending" if self._gpu_profile or self._gpu_directory else "disabled"
+        self._resident_deferred.clear()
         self._last_panel = None
         for b in list(self._constants):
             b.clear()
@@ -600,6 +675,40 @@ class Runtime:
         if self.deadline_us is not None:
             axon._deadline(graph, self.deadline_us)
         return graph
+
+    def prepare_cuda_slots(self, matrices, *, slots=1, expected_calls=1, mode="auto",
+                           stage_host=False):
+        """Prepare one CUDA chain per slot. Supply DeviceArrays and one NumPy input template.
+
+        The NumPy matrix specifies shape and dtype only. Each call to slot.execute(x)
+        or 'with slot.borrow(x) as y' uploads x into that slot's private device buffer.
+        Keep shared matrices unchanged while any slot is in use. Counts are per slot.
+        For ordinary NumPy endpoints, stage_host=True reserves page-locked staging
+        matrices once. Leave it off for arrays already allocated by rt.cuda.pinned.
+        """
+        import axon
+        import numpy as np
+        from _axon_resident import bind_slots
+        self.last_selection = self._last_panel = None
+        require(not self.realtime and self.deadline_us is None, "unsupported CUDA slot policy")
+        require(type(slots) is int and 0 < slots <= sys.maxsize, "slots must be a positive integer")
+        require(type(stage_host) is bool, "stage_host must be a boolean")
+        require(type(expected_calls) is int and 0 < expected_calls <= sys.maxsize,
+                "expected_calls must be a positive integer")
+        require(mode in ("auto", "chained", "replay", "staged"), "unknown CUDA slot mode")
+        operands = tuple(matrices)
+        dynamic = [i for i, x in enumerate(operands) if type(x) is np.ndarray]
+        require(len(operands) >= 2 and len(dynamic) == 1 and
+                all(type(x) is np.ndarray or isinstance(x, axon.DeviceArray) for x in operands),
+                "expected one NumPy template and one or more CUDA matrices")
+        template = operands[dynamic[0]]
+        require(template.ndim == 2 and min(template.shape) > 0 and
+                template.dtype in (np.float32, np.float64) and template.flags.c_contiguous and
+                template.flags.aligned, "invalid CUDA input template")
+        require(all(x.dtype == template.dtype for x in operands) and
+                all(a.shape[1] == b.shape[0] for a, b in zip(operands, operands[1:])),
+                "incompatible CUDA slot matrices")
+        return bind_slots(self, operands, dynamic[0], slots, expected_calls, mode, stage_host)
 
     def prepare_slots(self, pairs, *, expected_calls=1, provider=None):
         """Bind one distinct output per caller-scheduled input pair at startup."""

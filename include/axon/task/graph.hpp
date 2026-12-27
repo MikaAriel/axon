@@ -29,6 +29,7 @@ struct ArrayNode {
 class ArrayGraphPlan {
     struct Storage;
     std::shared_ptr<Storage> state_;
+    int execute_impl(std::span<const Array>, Array&, std::size_t, const Array*, Array*) const;
 public:
     ArrayGraphPlan(const ArrayContext&, std::span<const ArrayNode>,
                    std::span<const Array> inputs, const Array& output,
@@ -39,6 +40,11 @@ public:
                    std::span<const Array> inputs, const Array& output,
                    unsigned slots, bool bulk, ArrayGraphMode mode);
     [[nodiscard]] int try_execute(std::span<const Array>, Array& output) const;
+    // One changing device input and one device output, with separate owned,
+    // pinned host endpoints. The input is overwritten. A successful return
+    // publishes both the device and host outputs after one final stream wait.
+    [[nodiscard]] int try_exchange(std::span<const Array> inputs, Array& output,
+                                   std::size_t index, const Array& source, Array& destination) const;
     [[nodiscard]] std::size_t intermediate_bytes_per_slot() const noexcept;
     [[nodiscard]] std::string diagnostics() const;
 };

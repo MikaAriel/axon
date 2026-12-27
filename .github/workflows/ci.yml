@@ -53,6 +53,13 @@ jobs:
         run: cmake --build build --parallel 2
       - name: Run CTest including regression tests and installed SDK consumers
         run: ctest --test-dir build --output-on-failure --no-tests=error
+      - name: Recompute stored performance comparisons
+        if: matrix.python == 'ON'
+        run: |
+          for suite in execution-competition cublas-competition fft-competition rt-checkpoint; do
+            python -B "benchmarks/$suite-20261227/verify.py"
+          done
+          python -B benchmarks/rt-checkpoint-20261227/gpu/verify.py
       - name: Package the tested C++ SDK
         if: matrix.python == 'OFF'
         run: |
@@ -223,4 +230,16 @@ jobs:
           cmake --build "$build" --parallel 2
           ctest --test-dir "$build" --output-on-failure --no-tests=error --output-junit "$build/results.xml"
           python3 .github/require_ctest.py "$build/results.xml" cuda_engine array_graph_cuda \
+            cuda_rows cuda_lt cuda_l2 cuda_pipeline python_cuda_batch python_gpu_policy python_gpu_reuse python_execution \
             numeric_loader numeric_runtime python_device sdk_installed
+          export PYTHONPATH="$build"
+          cpu=$(python3 -c 'import os; print(min(os.sched_getaffinity(0)))')
+          options=()
+          if python3 -c 'import torch; assert torch.cuda.is_available()' 2>/dev/null; then
+            options+=(--torch)
+          fi
+          for n in 128 256; do
+            taskset -c "$cpu" python3 -B tools/benchmark_gpu_competition.py \
+              --side "$n" --calls 300 --output "$build/host-$n.json.gz" \
+              --require-win chained manual "${options[@]}"
+          done

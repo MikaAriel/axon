@@ -1,0 +1,47 @@
+[
+  {
+    "transfer": "staged",
+    "batches": 10,
+    "host_waits": 80,
+    "stream_waits": 80,
+    "h2d_kernel_overlap_ns": 0,
+    "range_p50_ns": {
+      "axon_pipeline_enqueue": 155688.0,
+      "axon_pipeline_drain": 25400.0,
+      "axon_pipeline_snapshot": 8960.0,
+      "axon_wait_and_publish": 32736.0,
+      "axon_batch_submit": 183200.0,
+      "axon_verify": 181008.0
+    }
+  },
+  {
+    "transfer": "pinned",
+    "batches": 10,
+    "host_waits": 80,
+    "stream_waits": 80,
+    "h2d_kernel_overlap_ns": 32640,
+    "range_p50_ns": {
+      "axon_pipeline_enqueue": 218240.0,
+      "axon_pipeline_drain": 497688.0,
+      "axon_pipeline_snapshot": 10096.0,
+      "axon_wait_and_publish": 919648.0,
+      "axon_batch_submit": 17152.0,
+      "axon_verify": 243984.0
+    }
+  },
+  {
+    "transfer": "events",
+    "batches": 10,
+    "host_waits": 20,
+    "stream_waits": 140,
+    "h2d_kernel_overlap_ns": 24544,
+    "range_p50_ns": {
+      "axon_pipeline_enqueue": 212304.0,
+      "axon_pipeline_drain": 370560.0,
+      "axon_pipeline_snapshot": 9160.0,
+      "axon_wait_and_publish": 758072.0,
+      "axon_batch_submit": 16352.0,
+      "axon_verify": 220696.0
+    }
+  }
+]

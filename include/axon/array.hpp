@@ -5,9 +5,17 @@
 #include <vector>
 
 namespace axon {
-namespace detail { struct ArrayState; struct ArrayStorage; struct ArrayOperation; struct ArrayBatch; struct Comparison; }
+namespace detail { struct ArrayRegion; struct ArrayState; struct ArrayStorage; struct ArrayOperation; struct ArrayBatch; struct Comparison; }
 enum class ArrayGraphMode { staged, chained, replay };
 
+// Optional CUDA candidates. A measured plan may override the defaults for
+// one exact binding without modifying its context or concurrent plans.
+namespace cuda_options {
+inline constexpr unsigned parallel_pool = 1, tiled_transpose = 2, blas_lt = 4, l2_window = 8;
+inline constexpr unsigned fused_pool_64 = 16, fused_pool_128 = 32, fused_pool_256 = 64, fuse_add_norm = 128;
+// The optional Lt epilogue can change rounding relative to separate addition.
+inline constexpr unsigned fold_transpose = 256, fuse_linear_bias = 512;
+}
 struct ArrayOptions {
     static constexpr int automatic = -2, cpu = -1;
     int device = automatic;                 // nonnegative values select a CUDA ordinal
@@ -18,6 +26,7 @@ struct ArrayOptions {
     unsigned chunks_per_wait = 1;
     bool mapped_io = false; // opt in to mapped AXON pinned buffers on integrated CUDA
     ArrayGraphMode graph_mode = ArrayGraphMode::staged;
+    unsigned optimization_flags = 0;
 };
 using ArrayDescriptor = axon_array_desc;
 
@@ -40,6 +49,7 @@ public:
 // One logical value, possibly a row slice of a larger shared allocation.
 // The optional allocation owner outlives every slice. Raw views are synchronous.
 class Array {
+    friend struct detail::ArrayRegion;
     friend class ArrayContext;
     friend class OperatorChain;
     friend struct detail::ArrayOperation;
@@ -96,6 +106,7 @@ public:
 };
 
 class ArrayContext {
+    friend struct detail::ArrayBatch;
     friend class OperatorChain;
     std::shared_ptr<detail::ArrayState> state_;
     enum class ComparisonRequest { force, missing, refresh };
@@ -116,6 +127,9 @@ public:
                        Array& out, unsigned batches=1, double epsilon=1e-5, double scale=1) const;
     [[nodiscard]] OperatorChain prepare_operators(std::span<const OperatorNode> nodes,
         std::span<const Array> inputs, Array& out, bool replay=false) const;
+    [[nodiscard]] OperatorChain prepare_operators(std::span<const OperatorNode> nodes,
+        std::span<const Array> inputs, Array& out, bool replay, unsigned flags) const;
+    [[nodiscard]] ArrayPlan prepare_matmul(const Array&, const Array&, const Array&, unsigned flags) const;
     void to_host(const Array& from, Array& to) const;
     [[nodiscard]] ArrayPlan prepare(NumericOptions, const Array& a, const Array& b,
                                     const Array& out, bool bulk = false) const;

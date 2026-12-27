@@ -248,6 +248,37 @@ void real_cases(auto prepare, auto rfft, auto path, auto real_path, std::size_t 
     }
 }
 
+// Probe either side of packet boundaries and the conjugate mirror without
+// generating the input spectrum through AXON's forward transform.
+template<class T>
+void single_bin(auto prepare, auto rfft, auto path) {
+    for (unsigned n : {32u, 64u, 1024u}) {
+        std::vector<T> roots(n + 2, T{-19}), bins(n + 4, T{-23}), time(n + 2, T{-17});
+        check(prepare(n, roots.data() + 1, n) == AXON_OK);
+        const auto table = roots;
+        auto* x = bins.data() + 1;
+        const unsigned width = 16 / sizeof(T);
+        for (auto k : {1u, width - 1, width, width + 1, n/4 - 1, n/4, n/4 + 1, n/2 - width, n/2 - 1}) {
+            std::fill_n(x, n + 2, T{});
+            x[2*k] = T{0.5};
+            x[2*k + 1] = T{-0.75};
+            x[1] = x[n + 1] = T{777}; // DC and Nyquist imaginary values must be ignored.
+            const auto input = bins;
+            for (auto kernel : kernels) {
+                if (path(n, kernel) == "invalid"sv) continue;
+                std::fill_n(time.data() + 1, n, std::numeric_limits<T>::quiet_NaN());
+                check(rfft(n, roots.data() + 1, n, x, n + 2, time.data() + 1, n, 1, kernel) == AXON_OK);
+                check(roots == table && bins == input && time.front() == -17 && time.back() == -17);
+                for (unsigned j = 0; j < n; ++j) {
+                    const long double angle = 2 * std::numbers::pi_v<long double> * ((j*k) % n) / n;
+                    const long double expected = (std::cos(angle) + 1.5L*std::sin(angle)) / n;
+                    check(std::abs(time[j+1] - expected) <= 32 * std::numeric_limits<T>::epsilon() / n);
+                }
+            }
+        }
+    }
+}
+
 template<class T>
 void invalid_real(auto rfft, auto path) {
     std::array<T, 50> storage{};
@@ -288,6 +319,7 @@ void suite(auto prepare, auto fft, auto path, auto rfft, auto real_path) {
     check(!axon::detail::bind_numeric_kernel(shape).run);
     invalid<T>(prepare, fft, path);
     invalid_real<T>(rfft, real_path);
+    single_bin<T>(prepare, rfft, real_path);
     for (auto n : {1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536}) {
         compare<T>(prepare, fft, path, n);
         real_cases<T>(prepare, rfft, path, real_path, n);

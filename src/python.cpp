@@ -10,6 +10,9 @@
 #include <axon/device.hpp>
 #include <axon/array.hpp>
 #include <axon/task/graph.hpp>
+#ifdef AXON_PY_CUDA_BATCH
+#include <axon/cuda_pipeline.hpp>
+#endif
 #include <optional>
 #include <cfenv>
 #include <cstdlib>
@@ -701,7 +704,7 @@ axon::Runtime& axon_python_runtime(PyObject* module) {
 }
 
 static int register_policy(PyObject* module) {
-    auto* policy = PyImport_ImportModule("_axon_policy");
+    auto* policy = PyImport_ImportModule("_axon_runtime");
     if (!policy) return -1;
     auto* runtime = PyObject_GetAttrString(policy, "Runtime");
     Py_DECREF(policy);

@@ -13,7 +13,8 @@ enum axon_cuda_op {
     AXON_OP_SOFTMAX, AXON_OP_MASKED_SOFTMAX, AXON_OP_MASKED_POOL,
     AXON_OP_LAYER_NORM, AXON_OP_RMS_NORM, AXON_OP_ADD_LAYER_NORM,
     AXON_OP_RELU, AXON_OP_GELU, AXON_OP_SILU, AXON_OP_ADD,
-    AXON_OP_TRANSPOSE, AXON_OP_BATCH_MATMUL, AXON_OP_BATCH_MATMUL_T
+    AXON_OP_TRANSPOSE, AXON_OP_BATCH_MATMUL, AXON_OP_BATCH_MATMUL_T,
+    AXON_OP_ADD_BIAS /* [M,N] plus a [1,N] column bias, rounded in the input precision. */
 };
 int32_t axon_array_operator_v1(axon_arrays_v1*, uint32_t op, const axon_array_v1 *a,
     const axon_array_v1 *b, const axon_array_v1 *c, axon_array_v1 *out,

@@ -166,6 +166,23 @@ print(rt.last_selection)
 
 [用法与缓冲区生命周期（韩文）](docs/python.ko.md) · [与 NumPy 和 ctypes 的性能比较](tools/benchmark_python.py)
 
+### 一次准备多个矩阵乘法
+
+`prepare` 将从左到右计算的二维矩阵乘法绑定为一个执行计划。`constants=(1,)` 在准备时复制第二个参数的值。省略该选项时，每次调用都需要传入两个参数。默认使用 CPU。启用 CUDA 的构建可指定 `device="auto"`，在预计调用次数和准备预算允许时比较 CPU 与 GPU。计划会复用结果数组。如需单独保存结果，请传入 `out=`。
+
+```python
+import axon
+import numpy as np
+
+X = np.ones((128, 128), dtype=np.float32)
+W = np.eye(128, dtype=X.dtype)
+rt = axon.Runtime(device="auto")
+plan = rt.prepare(lambda x, w: (x @ w) @ w, X, W,
+                  constants=(1,), expected_calls=1000)
+result = plan(X)
+print(plan.selection["device"])
+```
+
 ## 模块结构
 
 | 模块 | 主要 API | 功能 |
@@ -202,6 +219,8 @@ print(rt.last_selection)
 
 通过 [C++ 的 `TuningCosts`](docs/tuning-costs.ko.md) 或 [Python 的 `tuning_costs`](docs/benchmark-python-total.ko.md) 提供成本估计。自动调优仅在预计调用次数足以抵消准备、传输与重新打包的开销时搜索新候选方案。
 
+[Python CUDA 执行计划](docs/gpu-policy.ko.md)可以为固定权重的批处理预留传输缓冲区，并对 GPU 上的输入应用转置权重和逐列偏置。[GPU 配置文件的安装与回滚](docs/gpu-admission.ko.md)按设备和构建版本管理经过验证的执行规则。
+
 ### 数据库
 
 启用所需的驱动即可构建 `axon::db`。每个 `db::Pool` 使用一个驱动并连接一个数据库。连接借用、`:name` 参数绑定、事务和批量写入使用统一接口。SQL 语法由所选数据库决定。
@@ -234,7 +253,7 @@ add_subdirectory(axon)
 | `AXON_WITH_ARMV6_TILES` | `OFF` | ARMv6 上连续方阵乘法的分块内核 (16³, 32³, 64³) |
 | `AXON_WITH_AVX512` | `ON` | 在 x86-64 上启用 AVX-512F 矩阵乘法内核及调优候选项 |
 | `AXON_WITH_CUDA` | `OFF` | [CUDA 驱动、cuBLAS、cuFFT](docs/cuda-engine.ko.md) |
-| `AXON_WITH_CUDA_OPS` | `OFF` | 在 CUDA 构建中通过 NVRTC 编译 [17 种行运算和批量矩阵乘法](include/axon/abi/operators.h) |
+| `AXON_WITH_CUDA_OPS` | `OFF` | 在 CUDA 构建中通过 NVRTC 编译 [18 种行运算和批量矩阵乘法](include/axon/abi/operators.h) |
 | `AXON_WITH_LOCAL`, `AXON_WITH_SHM_SLOTS` | `OFF` | 分别启用本地工作线程与共享槽位。使用共享槽位时需单独链接 `axon::shm_slots` |
 | `AXON_WITH_BULK` | `ON` | 基于 gRPC、Protobuf 和 yaml-cpp 的通信模块及 [YAML 运行时配置](runtime.example.yaml) |
 | `AXON_WITH_MDNS` | 自动检测 | 启用 Bulk 且检测到 `avahi-core` 时默认开启 |

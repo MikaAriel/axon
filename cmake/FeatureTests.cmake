@@ -108,7 +108,7 @@ axon_label(transport config protocol request_pool request_allocations integratio
 axon_label(ipc shm shm_slots slot_hub)
 axon_label(storage db)
 axon_label(sdk c_api sdk_consumer sdk_installed public_api runtime_c)
-axon_label(cuda cuda_engine cuda_green array_graph_cuda)
+axon_label(cuda cuda_engine cuda_green array_graph_cuda cuda_pipeline)
 
 # Only build the optional instruments. Never start a benchmark or network listener at build time.
 add_custom_target(axon_benchmarks)
@@ -120,11 +120,31 @@ if(TARGET axon_python)
     endif()
 endif()
 foreach(name pool local_pool pool_scaling memory slot_worker batch array numeric numeric_provider realtime periodic periodic_recovery
-        pool_peer bulk_network cuda_mixed)
+        pool_peer bulk_network cuda_mixed cuda_pipeline)
     if(TARGET axon_${name}_bench)
         add_dependencies(axon_benchmarks axon_${name}_bench)
     endif()
 endforeach()
 if(TARGET axon_request_timing)
     add_dependencies(axon_benchmarks axon_request_timing integration)
+endif()
+
+# Interpose on the static test target only. Keep driver errors reproducible
+# without fault injection hooks in the installed library.
+if(TARGET axon_cuda_pipeline_test AND CMAKE_SYSTEM_NAME STREQUAL "Linux"
+   AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    get_target_property(_runtime_kind axon_runtime TYPE)
+    if(_runtime_kind STREQUAL "STATIC_LIBRARY")
+        add_executable(axon_cuda_pipeline_faults tests/cuda_pipeline_faults.cpp)
+        target_link_libraries(axon_cuda_pipeline_faults PRIVATE axon_runtime)
+        target_include_directories(axon_cuda_pipeline_faults SYSTEM PRIVATE
+            "$<TARGET_PROPERTY:axon_cuda_pipeline_test,INCLUDE_DIRECTORIES>")
+        target_compile_options(axon_cuda_pipeline_faults PRIVATE -Wall -Wextra -Wpedantic)
+        foreach(symbol cuEventRecord cuStreamSynchronize cuMemHostAlloc cuMemFreeHost)
+            target_link_options(axon_cuda_pipeline_faults PRIVATE "LINKER:--wrap=${symbol}")
+        endforeach()
+        add_test(NAME cuda_pipeline_faults COMMAND axon_cuda_pipeline_faults)
+        set_tests_properties(cuda_pipeline_faults PROPERTIES SKIP_RETURN_CODE 77
+            LABELS cuda RESOURCE_LOCK axon_cuda TIMEOUT 30)
+    endif()
 endif()

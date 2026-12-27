@@ -9,7 +9,12 @@
 #include <new>
 
 namespace {
+#ifdef AXON_PERIODIC_THREAD_ALLOCATIONS
+// Separate producer counts from a non-RT CUDA helper's library allocations.
+thread_local std::atomic<std::size_t> cpp_allocations{};
+#else
 std::atomic<std::size_t> cpp_allocations{};
+#endif
 [[gnu::noinline]] void release_allocation(void* ptr) noexcept { std::free(ptr); }
 }
 

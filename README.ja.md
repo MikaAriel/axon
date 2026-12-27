@@ -166,6 +166,23 @@ print(rt.last_selection)
 
 [使い方とバッファの寿命（韓国語）](docs/python.ko.md) · [NumPy・ctypes との性能比較](tools/benchmark_python.py)
 
+### 複数の行列積をまとめて準備する
+
+`prepare` は左から順に計算する 2 次元行列の積を一つの実行計画にまとめます。`constants=(1,)` は第 2 引数の値を準備時にコピーします。省略すると毎回両方の入力を渡します。既定のデバイスは CPU です。CUDA ビルドで `device="auto"` を指定すると、予定呼び出し回数と準備予算に応じて CPU と GPU を比較します。出力配列は再利用されます。結果を別々に保存するには `out=` を指定します。
+
+```python
+import axon
+import numpy as np
+
+X = np.ones((128, 128), dtype=np.float32)
+W = np.eye(128, dtype=X.dtype)
+rt = axon.Runtime(device="auto")
+plan = rt.prepare(lambda x, w: (x @ w) @ w, X, W,
+                  constants=(1,), expected_calls=1000)
+result = plan(X)
+print(plan.selection["device"])
+```
+
 ## ライブラリの構成
 
 | モジュール | 主な API | 機能 |
@@ -202,6 +219,8 @@ print(rt.last_selection)
 
 [C++ の `TuningCosts`](docs/tuning-costs.ko.md) または [Python の `tuning_costs`](docs/benchmark-python-total.ko.md) を渡すと、予想実行回数で準備・転送・再配置のコストを回収できる場合に限り、自動調整で新しい候補を探索します。
 
+[Python の CUDA 実行計画](docs/gpu-policy.ko.md)では、固定重みのバッチ用に転送バッファーを事前に確保し、GPU 上の入力に転置した重みと列ごとのバイアスを適用できます。[GPU プロファイルの導入と復元](docs/gpu-admission.ko.md)では、デバイスとビルドごとに検証した実行規則を管理します。
+
 ### データベース
 
 必要なドライバーを有効にすると `axon::db` を利用できます。`db::Pool` ごとにドライバーと接続先を 1 つずつ指定します。接続の取得、`:name` パラメーターのバインド、トランザクション、一括書き込みには共通 API を使い、SQL 構文は各データベースに従います。
@@ -234,7 +253,7 @@ add_subdirectory(axon)
 | `AXON_WITH_ARMV6_TILES` | `OFF` | ARMv6 向けの連続した正方行列用タイル積 (16³, 32³, 64³) |
 | `AXON_WITH_AVX512` | `ON` | x86-64 で AVX-512F 行列積カーネルと調整候補を組み込む |
 | `AXON_WITH_CUDA` | `OFF` | [CUDA ドライバー、cuBLAS、cuFFT](docs/cuda-engine.ko.md) |
-| `AXON_WITH_CUDA_OPS` | `OFF` | CUDA ビルドで NVRTC を使い、[行演算とバッチ行列積の計 17 種](include/axon/abi/operators.h)をコンパイル |
+| `AXON_WITH_CUDA_OPS` | `OFF` | CUDA ビルドで NVRTC を使い、[行演算とバッチ行列積の計 18 種](include/axon/abi/operators.h)をコンパイル |
 | `AXON_WITH_LOCAL`, `AXON_WITH_SHM_SLOTS` | `OFF` | ローカルワーカーと共有スロットを個別に有効化。共有スロットには `axon::shm_slots` を別途リンク |
 | `AXON_WITH_BULK` | `ON` | gRPC、Protobuf、yaml-cpp を使った通信と [YAML によるランタイム設定](runtime.example.yaml) |
 | `AXON_WITH_MDNS` | 環境依存 | Bulk で `avahi-core` を検出すると既定で有効 |

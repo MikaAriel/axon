@@ -149,8 +149,9 @@ if(AXON_WITH_CUDA)
     string(APPEND runtime_build "|${AXON_CUDA_EVENT_POLLS}")
 endif()
 foreach(input CMakeLists.txt cmake/Atomic.cmake src/math_origin.hpp src/device.cpp src/device_rules.hpp include/axon/device.hpp include/axon/abi/runtime.h include/axon/abi/array.h src/array.cpp src/array_graph.cpp src/array_calibration.inc src/numeric_reuse.hpp src/cuda_engine.hpp include/axon/array.h include/axon/array.hpp
-              include/axon/abi/operators.h src/cuda_ops.cu src/cuda_ops.inc src/array_operators.inc tools/compile_cuda_ops.py
-              cmake/CudaEngine.cmake src/cuda_engine.cpp src/array_selection.hpp src/array_batch.hpp src/array_c.cpp src/isolation.cpp
+              include/axon/abi/operators.h src/cuda_ops.cu src/cuda_ops.inc src/cuda_row_layout.hpp src/cuda_lt.hpp src/cuda_l2.hpp src/array_operators.inc tools/compile_cuda_ops.py
+              cmake/CudaEngine.cmake src/cuda_engine.cpp src/cuda_pipeline.cpp include/axon/cuda_pipeline.hpp
+              src/array_selection.hpp src/array_batch.hpp src/array_region.hpp src/array_c.cpp src/isolation.cpp
               include/axon/task/isolation.hpp include/axon/task/slot_worker.hpp
               src/placement.hpp src/resources.cpp include/axon/resources.hpp include/axon/task/realtime.hpp include/axon/task/in_flight.hpp
               cmake/Local.cmake src/local.cpp include/axon/net/local.hpp src/net/constraints.hpp src/net/work_queue.hpp src/net/spsc_inbox.hpp
@@ -375,6 +376,7 @@ if(NOT AXON_WITH_BULK)
     target_compile_definitions(axon_all INTERFACE AXON_NO_BULK=1)
     include(cmake/Board.cmake)
     include(cmake/FeatureTests.cmake)
+include(cmake/RtFollowup.cmake)
     return()
 endif()
 option(AXON_WITH_RDMA "Enable rdma-core rsockets for a trusted isolated fabric" OFF)
@@ -497,3 +499,4 @@ if(BUILD_TESTING AND CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
 endif()
 include(cmake/Board.cmake)
 include(cmake/FeatureTests.cmake)
+include(cmake/RtFollowup.cmake)

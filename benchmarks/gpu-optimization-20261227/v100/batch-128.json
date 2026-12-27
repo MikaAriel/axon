@@ -1,0 +1,613 @@
+{
+  "schema": "axon.cuda-gemm-batch.v1",
+  "shape": [
+    128,
+    128,
+    128
+  ],
+  "seed": 1729,
+  "batch": 64,
+  "block_count": 8,
+  "blocks": [
+    [
+      {
+        "mode": "sequential",
+        "prepare_ns": 3076317,
+        "run_ns": 6461059,
+        "submit_ns": null,
+        "release_ns": 1127094,
+        "total_ns": 10664470,
+        "memory": {
+          "slots": 1,
+          "peak_bytes": 4587520,
+          "async_bytes": 0,
+          "reserved_budget_bytes": 4587520
+        },
+        "verified_elements": 1048576,
+        "output_sha256": "1c1a9877d40dcef88f429e62732c48b3caeb1ef4b67a609a1788a4ecb5674ca7"
+      },
+      {
+        "mode": "sync1",
+        "prepare_ns": 3631977,
+        "run_ns": 6980480,
+        "submit_ns": null,
+        "release_ns": 1097138,
+        "total_ns": 11709595,
+        "memory": {
+          "slots": 1,
+          "peak_bytes": 4587520,
+          "async_bytes": 0,
+          "reserved_budget_bytes": 4587520
+        },
+        "verified_elements": 1048576,
+        "output_sha256": "1c1a9877d40dcef88f429e62732c48b3caeb1ef4b67a609a1788a4ecb5674ca7"
+      },
+      {
+        "mode": "sync2",
+        "prepare_ns": 2897115,
+        "run_ns": 3028476,
+        "submit_ns": null,
+        "release_ns": 1392794,
+        "total_ns": 7318385,
+        "memory": {
+          "slots": 2,
+          "peak_bytes": 4849664,
+          "async_bytes": 0,
+          "reserved_budget_bytes": 4849664
+        },
+        "verified_elements": 1048576,
+        "output_sha256": "1c1a9877d40dcef88f429e62732c48b3caeb1ef4b67a609a1788a4ecb5674ca7"
+      },
+      {
+        "mode": "async2",
+        "prepare_ns": 2959626,
+        "run_ns": 6117679,
+        "submit_ns": 1166454,
+        "release_ns": 1348351,
+        "total_ns": 10425656,
+        "memory": {
+          "slots": 2,
+          "peak_bytes": 4849664,
+          "async_bytes": 8388608,
+          "reserved_budget_bytes": 13238272
+        },
+        "verified_elements": 1048576,
+        "output_sha256": "1c1a9877d40dcef88f429e62732c48b3caeb1ef4b67a609a1788a4ecb5674ca7"
+      }
+    ],
+    [
+      {
+        "mode": "async2",
+        "prepare_ns": 2806802,
+        "run_ns": 12178825,
+        "submit_ns": 7825702,
+        "release_ns": 1331966,
+        "total_ns": 16317593,
+        "memory": {
+          "slots": 2,
+          "peak_bytes": 4849664,
+          "async_bytes": 8388608,
+          "reserved_budget_bytes": 13238272
+        },
+        "verified_elements": 1048576,
+        "output_sha256": "29b1d3452efd768cedad603e57009a7b32365e72d5aed3834d93ed7ac42ddce3"
+      },
+      {
+        "mode": "sync2",
+        "prepare_ns": 2917014,
+        "run_ns": 4389813,
+        "submit_ns": null,
+        "release_ns": 1138218,
+        "total_ns": 8445045,
+        "memory": {
+          "slots": 2,
+          "peak_bytes": 4849664,
+          "async_bytes": 0,
+          "reserved_budget_bytes": 4849664
+        },
+        "verified_elements": 1048576,
+        "output_sha256": "29b1d3452efd768cedad603e57009a7b32365e72d5aed3834d93ed7ac42ddce3"
+      },
+      {
+        "mode": "sync1",
+        "prepare_ns": 3174113,
+        "run_ns": 7201710,
+        "submit_ns": null,
+        "release_ns": 1239071,
+        "total_ns": 11614894,
+        "memory": {
+          "slots": 1,
+          "peak_bytes": 4587520,
+          "async_bytes": 0,
+          "reserved_budget_bytes": 4587520
+        },
+        "verified_elements": 1048576,
+        "output_sha256": "29b1d3452efd768cedad603e57009a7b32365e72d5aed3834d93ed7ac42ddce3"
+      },
+      {
+        "mode": "sequential",
+        "prepare_ns": 3033436,
+        "run_ns": 7104393,
+        "submit_ns": null,
+        "release_ns": 1272322,
+        "total_ns": 11410151,
+        "memory": {
+          "slots": 1,
+          "peak_bytes": 4587520,
+          "async_bytes": 0,
+          "reserved_budget_bytes": 4587520
+        },
+        "verified_elements": 1048576,
+        "output_sha256": "29b1d3452efd768cedad603e57009a7b32365e72d5aed3834d93ed7ac42ddce3"
+      }
+    ],
+    [
+      {
+        "mode": "sync1",
+        "prepare_ns": 2883206,
+        "run_ns": 6319822,
+        "submit_ns": null,
+        "release_ns": 1116830,
+        "total_ns": 10319858,
+        "memory": {
+          "slots": 1,
+          "peak_bytes": 4587520,
+          "async_bytes": 0,
+          "reserved_budget_bytes": 4587520
+        },
+        "verified_elements": 1048576,
+        "output_sha256": "1f10814f656bd024ce84ab6aec329ad14d18258d0425aa349239ef764047105d"
+      },
+      {
+        "mode": "sync2",
+        "prepare_ns": 3061926,
+        "run_ns": 3187833,
+        "submit_ns": null,
+        "release_ns": 1170809,
+        "total_ns": 7420568,
+        "memory": {
+          "slots": 2,
+          "peak_bytes": 4849664,
+          "async_bytes": 0,
+          "reserved_budget_bytes": 4849664
+        },
+        "verified_elements": 1048576,
+        "output_sha256": "1f10814f656bd024ce84ab6aec329ad14d18258d0425aa349239ef764047105d"
+      },
+      {
+        "mode": "async2",
+        "prepare_ns": 3141864,
+        "run_ns": 5969603,
+        "submit_ns": 793562,
+        "release_ns": 1194997,
+        "total_ns": 10306464,
+        "memory": {
+          "slots": 2,
+          "peak_bytes": 4849664,
+          "async_bytes": 8388608,
+          "reserved_budget_bytes": 13238272
+        },
+        "verified_elements": 1048576,
+        "output_sha256": "1f10814f656bd024ce84ab6aec329ad14d18258d0425aa349239ef764047105d"
+      },
+      {
+        "mode": "sequential",
+        "prepare_ns": 2657557,
+        "run_ns": 6687745,
+        "submit_ns": null,
+        "release_ns": 1072170,
+        "total_ns": 10417472,
+        "memory": {
+          "slots": 1,
+          "peak_bytes": 4587520,
+          "async_bytes": 0,
+          "reserved_budget_bytes": 4587520
+        },
+        "verified_elements": 1048576,
+        "output_sha256": "1f10814f656bd024ce84ab6aec329ad14d18258d0425aa349239ef764047105d"
+      }
+    ],
+    [
+      {
+        "mode": "sequential",
+        "prepare_ns": 2649426,
+        "run_ns": 6156586,
+        "submit_ns": null,
+        "release_ns": 1077112,
+        "total_ns": 9883124,
+        "memory": {
+          "slots": 1,
+          "peak_bytes": 4587520,
+          "async_bytes": 0,
+          "reserved_budget_bytes": 4587520
+        },
+        "verified_elements": 1048576,
+        "output_sha256": "b4441a1a1b8c9f16ca78aad0fa29748e2d6e282e3ab57561005912e75f9b9c9b"
+      },
+      {
+        "mode": "async2",
+        "prepare_ns": 2594060,
+        "run_ns": 4584870,
+        "submit_ns": 869511,
+        "release_ns": 1152921,
+        "total_ns": 8331851,
+        "memory": {
+          "slots": 2,
+          "peak_bytes": 4849664,
+          "async_bytes": 8388608,
+          "reserved_budget_bytes": 13238272
+        },
+        "verified_elements": 1048576,
+        "output_sha256": "b4441a1a1b8c9f16ca78aad0fa29748e2d6e282e3ab57561005912e75f9b9c9b"
+      },
+      {
+        "mode": "sync2",
+        "prepare_ns": 2661362,
+        "run_ns": 4277371,
+        "submit_ns": null,
+        "release_ns": 1063588,
+        "total_ns": 8002321,
+        "memory": {
+          "slots": 2,
+          "peak_bytes": 4849664,
+          "async_bytes": 0,
+          "reserved_budget_bytes": 4849664
+        },
+        "verified_elements": 1048576,
+        "output_sha256": "b4441a1a1b8c9f16ca78aad0fa29748e2d6e282e3ab57561005912e75f9b9c9b"
+      },
+      {
+        "mode": "sync1",
+        "prepare_ns": 2533140,
+        "run_ns": 6481383,
+        "submit_ns": null,
+        "release_ns": 1057516,
+        "total_ns": 10072039,
+        "memory": {
+          "slots": 1,
+          "peak_bytes": 4587520,
+          "async_bytes": 0,
+          "reserved_budget_bytes": 4587520
+        },
+        "verified_elements": 1048576,
+        "output_sha256": "b4441a1a1b8c9f16ca78aad0fa29748e2d6e282e3ab57561005912e75f9b9c9b"
+      }
+    ],
+    [
+      {
+        "mode": "sync2",
+        "prepare_ns": 2733909,
+        "run_ns": 3155642,
+        "submit_ns": null,
+        "release_ns": 1139060,
+        "total_ns": 7028611,
+        "memory": {
+          "slots": 2,
+          "peak_bytes": 4849664,
+          "async_bytes": 0,
+          "reserved_budget_bytes": 4849664
+        },
+        "verified_elements": 1048576,
+        "output_sha256": "934beea5b15b69c1556774506bc8179e26fd5101da527723da584bbc44d4b9b1"
+      },
+      {
+        "mode": "async2",
+        "prepare_ns": 2799519,
+        "run_ns": 5848146,
+        "submit_ns": 854633,
+        "release_ns": 1187476,
+        "total_ns": 9835141,
+        "memory": {
+          "slots": 2,
+          "peak_bytes": 4849664,
+          "async_bytes": 8388608,
+          "reserved_budget_bytes": 13238272
+        },
+        "verified_elements": 1048576,
+        "output_sha256": "934beea5b15b69c1556774506bc8179e26fd5101da527723da584bbc44d4b9b1"
+      },
+      {
+        "mode": "sequential",
+        "prepare_ns": 2569979,
+        "run_ns": 6517712,
+        "submit_ns": null,
+        "release_ns": 1080121,
+        "total_ns": 10167812,
+        "memory": {
+          "slots": 1,
+          "peak_bytes": 4587520,
+          "async_bytes": 0,
+          "reserved_budget_bytes": 4587520
+        },
+        "verified_elements": 1048576,
+        "output_sha256": "934beea5b15b69c1556774506bc8179e26fd5101da527723da584bbc44d4b9b1"
+      },
+      {
+        "mode": "sync1",
+        "prepare_ns": 2550801,
+        "run_ns": 6400515,
+        "submit_ns": null,
+        "release_ns": 1075725,
+        "total_ns": 10027041,
+        "memory": {
+          "slots": 1,
+          "peak_bytes": 4587520,
+          "async_bytes": 0,
+          "reserved_budget_bytes": 4587520
+        },
+        "verified_elements": 1048576,
+        "output_sha256": "934beea5b15b69c1556774506bc8179e26fd5101da527723da584bbc44d4b9b1"
+      }
+    ],
+    [
+      {
+        "mode": "sync1",
+        "prepare_ns": 2616582,
+        "run_ns": 6255594,
+        "submit_ns": null,
+        "release_ns": 1090742,
+        "total_ns": 9962918,
+        "memory": {
+          "slots": 1,
+          "peak_bytes": 4587520,
+          "async_bytes": 0,
+          "reserved_budget_bytes": 4587520
+        },
+        "verified_elements": 1048576,
+        "output_sha256": "605d72b33be31fe9b0701cefe03ad502a703c94a2da0ae86a62c6c883a916dbf"
+      },
+      {
+        "mode": "sequential",
+        "prepare_ns": 2719784,
+        "run_ns": 6567201,
+        "submit_ns": null,
+        "release_ns": 1133569,
+        "total_ns": 10420554,
+        "memory": {
+          "slots": 1,
+          "peak_bytes": 4587520,
+          "async_bytes": 0,
+          "reserved_budget_bytes": 4587520
+        },
+        "verified_elements": 1048576,
+        "output_sha256": "605d72b33be31fe9b0701cefe03ad502a703c94a2da0ae86a62c6c883a916dbf"
+      },
+      {
+        "mode": "async2",
+        "prepare_ns": 2910405,
+        "run_ns": 4711658,
+        "submit_ns": 820245,
+        "release_ns": 1156244,
+        "total_ns": 8778307,
+        "memory": {
+          "slots": 2,
+          "peak_bytes": 4849664,
+          "async_bytes": 8388608,
+          "reserved_budget_bytes": 13238272
+        },
+        "verified_elements": 1048576,
+        "output_sha256": "605d72b33be31fe9b0701cefe03ad502a703c94a2da0ae86a62c6c883a916dbf"
+      },
+      {
+        "mode": "sync2",
+        "prepare_ns": 2591360,
+        "run_ns": 4241062,
+        "submit_ns": null,
+        "release_ns": 1064741,
+        "total_ns": 7897163,
+        "memory": {
+          "slots": 2,
+          "peak_bytes": 4849664,
+          "async_bytes": 0,
+          "reserved_budget_bytes": 4849664
+        },
+        "verified_elements": 1048576,
+        "output_sha256": "605d72b33be31fe9b0701cefe03ad502a703c94a2da0ae86a62c6c883a916dbf"
+      }
+    ],
+    [
+      {
+        "mode": "async2",
+        "prepare_ns": 2736649,
+        "run_ns": 12687430,
+        "submit_ns": 5351872,
+        "release_ns": 1236456,
+        "total_ns": 16660535,
+        "memory": {
+          "slots": 2,
+          "peak_bytes": 4849664,
+          "async_bytes": 8388608,
+          "reserved_budget_bytes": 13238272
+        },
+        "verified_elements": 1048576,
+        "output_sha256": "0c3b823315983c160d9d4e3f3cccebeae6817edbd4b00e96ee26a4c72de52d86"
+      },
+      {
+        "mode": "sequential",
+        "prepare_ns": 2578734,
+        "run_ns": 6662409,
+        "submit_ns": null,
+        "release_ns": 1070257,
+        "total_ns": 10311400,
+        "memory": {
+          "slots": 1,
+          "peak_bytes": 4587520,
+          "async_bytes": 0,
+          "reserved_budget_bytes": 4587520
+        },
+        "verified_elements": 1048576,
+        "output_sha256": "0c3b823315983c160d9d4e3f3cccebeae6817edbd4b00e96ee26a4c72de52d86"
+      },
+      {
+        "mode": "sync1",
+        "prepare_ns": 2676590,
+        "run_ns": 6584195,
+        "submit_ns": null,
+        "release_ns": 1090044,
+        "total_ns": 10350829,
+        "memory": {
+          "slots": 1,
+          "peak_bytes": 4587520,
+          "async_bytes": 0,
+          "reserved_budget_bytes": 4587520
+        },
+        "verified_elements": 1048576,
+        "output_sha256": "0c3b823315983c160d9d4e3f3cccebeae6817edbd4b00e96ee26a4c72de52d86"
+      },
+      {
+        "mode": "sync2",
+        "prepare_ns": 2723522,
+        "run_ns": 3657710,
+        "submit_ns": null,
+        "release_ns": 1106059,
+        "total_ns": 7487291,
+        "memory": {
+          "slots": 2,
+          "peak_bytes": 4849664,
+          "async_bytes": 0,
+          "reserved_budget_bytes": 4849664
+        },
+        "verified_elements": 1048576,
+        "output_sha256": "0c3b823315983c160d9d4e3f3cccebeae6817edbd4b00e96ee26a4c72de52d86"
+      }
+    ],
+    [
+      {
+        "mode": "sync2",
+        "prepare_ns": 2707479,
+        "run_ns": 3938465,
+        "submit_ns": null,
+        "release_ns": 1080666,
+        "total_ns": 7726610,
+        "memory": {
+          "slots": 2,
+          "peak_bytes": 4849664,
+          "async_bytes": 0,
+          "reserved_budget_bytes": 4849664
+        },
+        "verified_elements": 1048576,
+        "output_sha256": "395babd6d9afdefabaee3208ba6f2ac0ccd96965a9cf4cff58cc926e1f454292"
+      },
+      {
+        "mode": "sync1",
+        "prepare_ns": 2544413,
+        "run_ns": 6283338,
+        "submit_ns": null,
+        "release_ns": 1050159,
+        "total_ns": 9877910,
+        "memory": {
+          "slots": 1,
+          "peak_bytes": 4587520,
+          "async_bytes": 0,
+          "reserved_budget_bytes": 4587520
+        },
+        "verified_elements": 1048576,
+        "output_sha256": "395babd6d9afdefabaee3208ba6f2ac0ccd96965a9cf4cff58cc926e1f454292"
+      },
+      {
+        "mode": "sequential",
+        "prepare_ns": 2695654,
+        "run_ns": 6621109,
+        "submit_ns": null,
+        "release_ns": 1047740,
+        "total_ns": 10364503,
+        "memory": {
+          "slots": 1,
+          "peak_bytes": 4587520,
+          "async_bytes": 0,
+          "reserved_budget_bytes": 4587520
+        },
+        "verified_elements": 1048576,
+        "output_sha256": "395babd6d9afdefabaee3208ba6f2ac0ccd96965a9cf4cff58cc926e1f454292"
+      },
+      {
+        "mode": "async2",
+        "prepare_ns": 2671686,
+        "run_ns": 4746189,
+        "submit_ns": 822514,
+        "release_ns": 1160392,
+        "total_ns": 8578267,
+        "memory": {
+          "slots": 2,
+          "peak_bytes": 4849664,
+          "async_bytes": 8388608,
+          "reserved_budget_bytes": 13238272
+        },
+        "verified_elements": 1048576,
+        "output_sha256": "395babd6d9afdefabaee3208ba6f2ac0ccd96965a9cf4cff58cc926e1f454292"
+      }
+    ]
+  ],
+  "identity": {
+    "device_key": "3000724990788941745",
+    "name": "Tesla V100-SXM2-16GB",
+    "major": 7,
+    "minor": 0,
+    "driver_api": 13000,
+    "build_api": 12060,
+    "total_sms": 80,
+    "green": false,
+    "mapped_io": false,
+    "latency_polls": 0,
+    "l2_limit_bytes": 0,
+    "l2_capacity_bytes": 0,
+    "runtime": "76e72b6f506afd15c2c804f3e5f5ddf69910bd4f2aabfbf69e7c2112fa567d5b-Release",
+    "math": "37d69bb7cfe46194c253acaac89be580432da56c053d9798272aa4173aa05ff8-Release",
+    "driver": "f7c045bbf0859362f239631388e77b694fd93aeaadfc3babc48faaf9eeeb9323",
+    "environment": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+  },
+  "boot": "db1ec659cb64def164132e3b42c333c67ed4019060325cdb93ebc7104809b7a0",
+  "libraries": {
+    "cublas": [
+      12,
+      6,
+      4
+    ],
+    "cublaslt": 120604
+  },
+  "numpy": "2.5.1",
+  "scope": "FP32 changing host inputs, fixed weights per block, all results on host. One new plan per mode/block. Warm runtime. Async waits immediately. Output allocation, verification, diagnostics and runtime startup excluded.",
+  "summary": {
+    "sequential": {
+      "median_prepare_ns": 2676605.5,
+      "median_run_ns": 6594155.0,
+      "median_total_ns": 10390987.5,
+      "amortized_run_ns_per_matrix": 103033.671875,
+      "matrices_per_second": 9705.565004158987,
+      "total_matrices_per_second": 6159.1836194586895,
+      "paired_total_wins_vs_sync1": 4,
+      "reserved_budget_bytes": 4587520
+    },
+    "sync1": {
+      "median_prepare_ns": 2646586.0,
+      "median_run_ns": 6440949.0,
+      "median_total_ns": 10195948.5,
+      "amortized_run_ns_per_matrix": 100639.828125,
+      "matrices_per_second": 9936.423964853626,
+      "total_matrices_per_second": 6277.003066463115,
+      "paired_total_wins_vs_sync1": 0,
+      "reserved_budget_bytes": 4587520
+    },
+    "sync2": {
+      "median_prepare_ns": 2728715.5,
+      "median_run_ns": 3798087.5,
+      "median_total_ns": 7606950.5,
+      "amortized_run_ns_per_matrix": 59345.1171875,
+      "matrices_per_second": 16850.585985709913,
+      "total_matrices_per_second": 8413.358283322601,
+      "paired_total_wins_vs_sync1": 8,
+      "reserved_budget_bytes": 4849664
+    },
+    "async2": {
+      "median_prepare_ns": 2803160.5,
+      "median_run_ns": 5908874.5,
+      "median_total_ns": 10070802.5,
+      "amortized_run_ns_per_matrix": 92326.1640625,
+      "matrices_per_second": 10831.165901391205,
+      "total_matrices_per_second": 6355.004976018545,
+      "paired_total_wins_vs_sync1": 6,
+      "reserved_budget_bytes": 13238272
+    }
+  },
+  "fingerprint": "7772510abcad61920ba3f111fa1db884e471d3d66a80bdd7de4837c5f8d9ebd8"
+}

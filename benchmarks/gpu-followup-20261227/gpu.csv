@@ -1,0 +1,6 @@
+device,selected,passed,measured_calls
+v100,10,10,804000
+gb10,8,8,720000
+a4000-0,8,7,744000
+blackwell,9,8,744000
+a4000-2,9,8,756000

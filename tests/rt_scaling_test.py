@@ -187,6 +187,11 @@ class ProfileTests(unittest.TestCase):
                      after=[0, 1, 2], smt=[[0], [1], [2]], checks=311,
                      duration_ns=31_000_000_000, max_interval_ns=100_000_000)
         scale.validate(dict(self.data, host_placement=proof))
+        scale.validate(dict(self.data, host_placement=proof), require_placement=True)
+        for missing in (None, dict(proof, checks=2, max_interval_ns=31_000_000_000),
+                        dict(proof, max_interval_ns=800_000_000)):
+            with self.assertRaises(ValueError):
+                scale.validate(dict(self.data, host_placement=missing), require_placement=True)
         for update in (dict(duration_ns=5_000_000), dict(smt=[[0, 1], [0, 1], [2]]),
                        dict(drift=True), dict(restored=False)):
             with self.assertRaises(ValueError):

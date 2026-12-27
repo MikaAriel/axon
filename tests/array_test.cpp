@@ -150,6 +150,21 @@ template<class T> void exercise(ArrayContext& ctx) {
     CHECK(graph.try_execute(incomplete,out)==AXON_BAD_LAYOUT);
     CHECK(out.generation()==generation && y==expected);
     CHECK(graph.try_execute(inputs,out)==AXON_OK);
+    {
+        // A², A³, A³x, A⁴x. The third result can use the expired A² buffer.
+        auto mm=gemv;
+        mm.n=2;
+        std::array<task::ArrayNode,4> mixed{{
+            {mm,V::input(0),V::input(0)}, {mm,V::node(0),V::input(0)},
+            {gemv,V::node(1),V::input(1)}, {gemv,V::input(0),V::node(2)}}};
+        task::ArrayGraphPlan folded(ctx,mixed,inputs,out,2);
+        CHECK(folded.intermediate_bytes_per_slot()==8*sizeof(T));
+        CHECK(folded.diagnostics().find("\"intermediate_reshapes\":1")!=std::string::npos);
+        for (int i=0;i<4;++i) {
+            CHECK(folded.try_execute(inputs,out)==AXON_OK);
+            CHECK(y==expected);
+        }
+    }
     auto budget=ctx.managed_budget();
     auto before=budget->stats();
     {

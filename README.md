@@ -166,6 +166,23 @@ print(rt.last_selection)
 
 [사용법과 버퍼 수명](docs/python.ko.md) · [NumPy·ctypes 성능 비교 도구](tools/benchmark_python.py)
 
+### 행렬곱 여러 개를 한 번에 준비하기
+
+`prepare`는 왼쪽부터 실행하는 2차원 행렬곱을 하나의 계획으로 준비합니다. `constants=(1,)`은 두 번째 인수의 값을 복사해 둡니다. 생략하면 호출할 때 두 인수를 모두 전달합니다. 기본 장치는 CPU입니다. CUDA 빌드에서 `device="auto"`를 지정하면 예상 호출 횟수와 준비 예산에 따라 CPU와 GPU를 비교합니다. 반환 배열은 재사용하므로 결과를 따로 보관하려면 `out=`을 지정합니다.
+
+```python
+import axon
+import numpy as np
+
+X = np.ones((128, 128), dtype=np.float32)
+W = np.eye(128, dtype=X.dtype)
+rt = axon.Runtime(device="auto")
+plan = rt.prepare(lambda x, w: (x @ w) @ w, X, W,
+                  constants=(1,), expected_calls=1000)
+result = plan(X)
+print(plan.selection["device"])
+```
+
 ## 라이브러리 구조
 
 | 모듈 | 주요 API | 구현 기능 |
@@ -202,6 +219,8 @@ print(rt.last_selection)
 
 [C++의 `TuningCosts`](docs/tuning-costs.ko.md) 또는 [Python의 `tuning_costs`](docs/benchmark-python-total.ko.md)로 준비·전송·재배치 비용을 알려주면 예상 호출 횟수 안에 비용을 회수할 수 있을 때만 새 후보를 탐색합니다.
 
+[Python CUDA 실행 계획](docs/gpu-policy.ko.md)은 고정 가중치 배치의 전송 버퍼를 미리 확보하고, 장치에 상주하는 선형 연산의 전치와 열별 bias를 처리합니다. [GPU 프로파일 설치와 복원](docs/gpu-admission.ko.md)에서는 장치와 빌드별로 검증한 실행 규칙을 관리합니다.
+
 ### 데이터베이스
 
 필요한 드라이버를 빌드에 포함하면 `axon::db`를 사용할 수 있습니다. `db::Pool` 하나에 드라이버와 저장소를 하나씩 지정합니다. 연결 대여, `:name` 매개변수 바인딩, 트랜잭션과 배치 쓰기는 공통 API를 사용하며 SQL 문법은 각 DB를 따릅니다.
@@ -234,7 +253,7 @@ add_subdirectory(axon)
 | `AXON_WITH_ARMV6_TILES` | `OFF` | ARMv6 전용 연속 정방 행렬곱 타일 커널 (16³, 32³, 64³) |
 | `AXON_WITH_AVX512` | `ON` | x86-64의 AVX-512F 행렬곱 커널과 보정 후보 포함 |
 | `AXON_WITH_CUDA` | `OFF` | [CUDA 드라이버, cuBLAS, cuFFT](docs/cuda-engine.ko.md) |
-| `AXON_WITH_CUDA_OPS` | `OFF` | CUDA 빌드에서 NVRTC로 [행 연산과 배치 행렬곱 17종](include/axon/abi/operators.h)을 컴파일 |
+| `AXON_WITH_CUDA_OPS` | `OFF` | CUDA 빌드에서 NVRTC로 [행 연산과 배치 행렬곱 18종](include/axon/abi/operators.h)을 컴파일 |
 | `AXON_WITH_LOCAL`, `AXON_WITH_SHM_SLOTS` | `OFF` | 로컬 작업자와 공유 슬롯을 개별 활성화. 공유 슬롯은 `axon::shm_slots`를 별도로 링크 |
 | `AXON_WITH_BULK` | `ON` | gRPC, Protobuf, yaml-cpp 기반 통신과 [런타임 YAML](runtime.example.yaml) |
 | `AXON_WITH_MDNS` | 환경에 따라 결정 | Bulk에서 `avahi-core`를 찾으면 기본 활성화 |

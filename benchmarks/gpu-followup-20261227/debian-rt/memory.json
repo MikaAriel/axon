@@ -1,0 +1,299 @@
+{
+  "schema": "axon.rt-followup-series.v1",
+  "protocol": {
+    "cpus": [
+      1,
+      2
+    ],
+    "worker_cpu": 0,
+    "target": "vm",
+    "load": "memory",
+    "rt": true,
+    "required": true,
+    "slots": 2,
+    "period_us": 1000,
+    "guard_us": 100,
+    "freshness_us": 2000,
+    "sim_delay_us": 0,
+    "rounds": 1,
+    "iterations": 10000,
+    "device": -1,
+    "thread_env": {
+      "OMP_NUM_THREADS": "1",
+      "OPENBLAS_NUM_THREADS": "1",
+      "MKL_NUM_THREADS": "1",
+      "MALLOC_ARENA_MAX": "2"
+    },
+    "counts": [
+      1,
+      2
+    ],
+    "lead_ms": 500
+  },
+  "hardware": {
+    "kernel": "6.12.122+deb13-rt-amd64",
+    "arch": "x86_64",
+    "allowed": [
+      0,
+      1,
+      2,
+      3
+    ],
+    "siblings": {
+      "1": [
+        1
+      ],
+      "2": [
+        2
+      ],
+      "0": [
+        0
+      ]
+    },
+    "hypervisor_visible": true,
+    "os_release": "PRETTY_NAME=\"Debian GNU/Linux 13 (trixie)\"\nNAME=\"Debian GNU/Linux\"\nVERSION_ID=\"13\"\nVERSION=\"13 (trixie)\"\nVERSION_CODENAME=trixie\nDEBIAN_VERSION_FULL=13.8\nID=debian\nHOME_URL=\"https://www.debian.org/\"\nSUPPORT_URL=\"https://www.debian.org/support\"\nBUG_REPORT_URL=\"https://bugs.debian.org/\"",
+    "boot": "304ae932988d01fce078420a652743860affb552a93351b87a5c0c57a38a19c4"
+  },
+  "nonce": null,
+  "host_placement": null,
+  "started_utc": "2026-12-27T14:22:30.379800+00:00",
+  "blocks": [
+    {
+      "cpus": [
+        1
+      ],
+      "workers": [
+        {
+          "schema": "axon.rt-followup.v1",
+          "backend": "simulation",
+          "device": -1,
+          "cpu": 1,
+          "worker_cpu": 0,
+          "worker_normal": true,
+          "fifo": 50,
+          "lock_current": true,
+          "rt_kernel": true,
+          "required": true,
+          "slots": 2,
+          "slot_bytes": 8192,
+          "period_us": 1000,
+          "guard_us": 100,
+          "freshness_us": 2000,
+          "sim_delay_us": 0,
+          "origin_mono_ns": 117715618776485,
+          "end_mono_ns": 117725618777254,
+          "scheduled": 10000,
+          "skipped": 0,
+          "cpu_late": 0,
+          "cpu_on_time": 10000,
+          "busy": 0,
+          "expired_submit": 0,
+          "accepted": 10000,
+          "returned": 10000,
+          "pending": 0,
+          "expired_dispatch": 0,
+          "stale": 0,
+          "worker_late": 1,
+          "service_late": 0,
+          "fresh": 9999,
+          "joint_on_time": 9999,
+          "required_misses": 1,
+          "producer_cpp_allocations": 0,
+          "producer_minor_faults": 0,
+          "producer_major_faults": 0,
+          "max_queue_ns": 1902586,
+          "max_service_ns": 8395,
+          "cpu_completion_ns": {
+            "count": 10000,
+            "p50": 12242,
+            "p99": 24105,
+            "p999": 57481,
+            "max": 350474
+          },
+          "worker_consumption_age_ns": {
+            "count": 10000,
+            "p50": 1000677,
+            "p99": 1010547,
+            "p999": 1033512,
+            "max": 2000681
+          }
+        }
+      ],
+      "origin_mono_ns": 117715618776485,
+      "end_mono_ns": 117725618777254
+    },
+    {
+      "cpus": [
+        1,
+        2
+      ],
+      "workers": [
+        {
+          "schema": "axon.rt-followup.v1",
+          "backend": "simulation",
+          "device": -1,
+          "cpu": 1,
+          "worker_cpu": 0,
+          "worker_normal": true,
+          "fifo": 50,
+          "lock_current": true,
+          "rt_kernel": true,
+          "required": true,
+          "slots": 2,
+          "slot_bytes": 8192,
+          "period_us": 1000,
+          "guard_us": 100,
+          "freshness_us": 2000,
+          "sim_delay_us": 0,
+          "origin_mono_ns": 117726125282929,
+          "end_mono_ns": 117736125283757,
+          "scheduled": 10000,
+          "skipped": 0,
+          "cpu_late": 0,
+          "cpu_on_time": 10000,
+          "busy": 0,
+          "expired_submit": 0,
+          "accepted": 10000,
+          "returned": 10000,
+          "pending": 0,
+          "expired_dispatch": 0,
+          "stale": 0,
+          "worker_late": 0,
+          "service_late": 0,
+          "fresh": 10000,
+          "joint_on_time": 10000,
+          "required_misses": 0,
+          "producer_cpp_allocations": 0,
+          "producer_minor_faults": 0,
+          "producer_major_faults": 0,
+          "max_queue_ns": 121130,
+          "max_service_ns": 12013,
+          "cpu_completion_ns": {
+            "count": 10000,
+            "p50": 11806,
+            "p99": 23551,
+            "p999": 28214,
+            "max": 49095
+          },
+          "worker_consumption_age_ns": {
+            "count": 10000,
+            "p50": 1000493,
+            "p99": 1000905,
+            "p999": 1007292,
+            "max": 1039214
+          }
+        },
+        {
+          "schema": "axon.rt-followup.v1",
+          "backend": "simulation",
+          "device": -1,
+          "cpu": 2,
+          "worker_cpu": 0,
+          "worker_normal": true,
+          "fifo": 50,
+          "lock_current": true,
+          "rt_kernel": true,
+          "required": true,
+          "slots": 2,
+          "slot_bytes": 8192,
+          "period_us": 1000,
+          "guard_us": 100,
+          "freshness_us": 2000,
+          "sim_delay_us": 0,
+          "origin_mono_ns": 117726125282929,
+          "end_mono_ns": 117736125283644,
+          "scheduled": 10000,
+          "skipped": 0,
+          "cpu_late": 0,
+          "cpu_on_time": 10000,
+          "busy": 0,
+          "expired_submit": 0,
+          "accepted": 10000,
+          "returned": 10000,
+          "pending": 0,
+          "expired_dispatch": 0,
+          "stale": 0,
+          "worker_late": 0,
+          "service_late": 0,
+          "fresh": 10000,
+          "joint_on_time": 10000,
+          "required_misses": 0,
+          "producer_cpp_allocations": 0,
+          "producer_minor_faults": 0,
+          "producer_major_faults": 0,
+          "max_queue_ns": 126334,
+          "max_service_ns": 16166,
+          "cpu_completion_ns": {
+            "count": 10000,
+            "p50": 11552,
+            "p99": 22629,
+            "p999": 32466,
+            "max": 112869
+          },
+          "worker_consumption_age_ns": {
+            "count": 10000,
+            "p50": 1000526,
+            "p99": 1000906,
+            "p999": 1005807,
+            "max": 1101023
+          }
+        }
+      ],
+      "origin_mono_ns": 117726125282929,
+      "end_mono_ns": 117736125283757
+    }
+  ],
+  "bench_sha256": "ba83b5c29efa1b5bb1975f96ccf3ec9ab2f939557af4cd49d44468260de6a1d7",
+  "summary": [
+    {
+      "producers": 1,
+      "scheduled": 10000,
+      "cpu_on_time": 10000,
+      "cpu_late": 0,
+      "skipped": 0,
+      "busy": 0,
+      "expired_submit": 0,
+      "accepted": 10000,
+      "returned": 10000,
+      "expired_dispatch": 0,
+      "pending": 0,
+      "worker_late": 1,
+      "service_late": 0,
+      "stale": 0,
+      "fresh": 9999,
+      "joint_on_time": 9999,
+      "required_misses": 1,
+      "producer_cpp_allocations": 0,
+      "producer_minor_faults": 0,
+      "producer_major_faults": 0,
+      "max_cpu_ns": 350474,
+      "max_age_ns": 2000681
+    },
+    {
+      "producers": 2,
+      "scheduled": 20000,
+      "cpu_on_time": 20000,
+      "cpu_late": 0,
+      "skipped": 0,
+      "busy": 0,
+      "expired_submit": 0,
+      "accepted": 20000,
+      "returned": 20000,
+      "expired_dispatch": 0,
+      "pending": 0,
+      "worker_late": 0,
+      "service_late": 0,
+      "stale": 0,
+      "fresh": 20000,
+      "joint_on_time": 20000,
+      "required_misses": 0,
+      "producer_cpp_allocations": 0,
+      "producer_minor_faults": 0,
+      "producer_major_faults": 0,
+      "max_cpu_ns": 112869,
+      "max_age_ns": 1101023
+    }
+  ],
+  "finished_utc": "2026-12-27T14:22:51.403512+00:00",
+  "fingerprint": "51934cb85f5a7c498d5cc91e92a511ac81c348414e7b17188748be7763abb4ac"
+}

@@ -1,5 +1,6 @@
 #include <axon/array.hpp>
 #include "array_batch.hpp"
+#include "array_region.hpp"
 #include <axon/abi/operators.h>
 #include "array_selection.hpp"
 #include "numeric_reuse.hpp"
@@ -127,7 +128,7 @@ struct ArrayState {
             if (resources) device=resources->region(id,config.device_bytes);
             engine = make_cuda_engine({id, config.latency_sms, config.chunk_bytes,
                                        config.latency_polls, config.bulk_polls,
-                                       config.chunks_per_wait, config.mapped_io});
+                                       config.chunks_per_wait, config.mapped_io, config.optimization_flags & 12u});
             ordinal = id;
 #else
             throw NumericError(AXON_NUMERIC_UNAVAILABLE, "CUDA backend not built");
@@ -230,7 +231,9 @@ ArrayContext::ArrayContext(const Runtime& rt, ArrayOptions config) {
     (void)rt.plan();
     require(config.device >= -2 && (!config.latency_sms || config.device >= 0),
             "green contexts require a specific CUDA device");
-    require(config.latency_polls >= -1 && config.latency_polls <= 256 &&
+    require(!(config.optimization_flags & ~(detail::row_mask | 12u)) &&
+            std::popcount(config.optimization_flags & detail::pool_mask) <= 1 &&
+            config.latency_polls >= -1 && config.latency_polls <= 256 &&
             config.bulk_polls >= -1 && config.bulk_polls <= 256 &&
             config.chunks_per_wait && config.chunks_per_wait <= 64 &&
             (config.chunk_bytes || config.chunks_per_wait == 1) &&
@@ -451,7 +454,8 @@ struct ArrayOperation {
     ArrayOperation(std::shared_ptr<ArrayState> s, NumericOptions options, const Array& a,
                    const Array& b, const Array& out, bool background, Comparison selected = {},
                    const Runtime* calibration_runtime = nullptr,
-                   NumericSelection* selection = nullptr, std::uint64_t expected = 0)
+                   NumericSelection* selection = nullptr, std::uint64_t expected = 0,
+                   unsigned flags = ~0u, bool defer_workspace = false)
         : choice(selected), state(std::move(s)), spec(options),
           device(choice.device >= 0 ? choice.device : device_for(*state,a.desc_,b.desc_,out.desc_)),
           bulk(background), layout{a.desc_,b.desc_,out.desc_}, pinned{a.pinned(),b.pinned(),out.pinned()},
@@ -523,9 +527,9 @@ struct ArrayOperation {
                     slot.dev[i]=state->allocate(n,false);
                     if (!pinned[i]) slot.stage[i]=state->allocate(n,true);
                 }
-                slot.kernel=gpu.prepare(o,bulk);
+                slot.kernel=gpu.prepare(o,bulk,flags);
                 workspace=slot.kernel->workspace_bytes();
-                slot.workspace=state->allocate(workspace,false);
+                if (!defer_workspace) slot.workspace=state->allocate(workspace,false);
             }
         }
         // The examples are used for layout only. Never retain user pointers.
@@ -648,15 +652,69 @@ struct ArrayOperation {
     }
 };
 
+ArrayPlan ArrayBatch::prepare(const ArrayContext& ctx, NumericOptions o, const Array& a,
+                              const Array& b, const Array& out, bool bulk) {
+    require(ctx.preferred_device() >= 0, "graph workspace requires explicit CUDA");
+    return ArrayPlan(std::allocate_shared<ArrayOperation>(memory::BudgetAllocator<ArrayOperation>{ctx.state_->host},
+        ctx.state_,o,a,b,out,bulk,Comparison{},nullptr,nullptr,0,~0u,true));
+}
+
+std::size_t ArrayBatch::share_workspace(std::span<const ArrayPlan* const> plans) {
+    require(!plans.empty(), "empty CUDA graph");
+    auto& first = *plans.front()->op_;
+    std::size_t peak = 0;
+    for (auto* plan : plans) {
+        auto& op = *plan->op_;
+        require(op.state==first.state && op.bulk==first.bulk && op.device==first.device &&
+                op.slots.size()==first.slots.size(), "mixed graph workspace owners");
+        peak = std::max(peak, op.workspace);
+    }
+    if (!peak) return 0;
+    // A frame exclusively owns one scratch allocation. Its kernels are
+    // ordered on one stream and cannot overlap, including during replay.
+    for (std::size_t i=0;i<first.slots.size();++i) {
+        auto owner=std::allocate_shared<Allocation>(memory::BudgetAllocator<Allocation>{first.state->host},
+                                                   first.state->allocate(peak,false));
+        for (auto* plan : plans) {
+            auto& op=*plan->op_;
+            if (op.workspace)
+                op.slots[i].workspace.data=std::shared_ptr<void>(owner,owner->data.get());
+        }
+    }
+    return peak;
+}
+
 int ArrayBatch::run(std::size_t frame, std::span<const Array> inputs, Array& output,
-                    GraphCounts& counts) try {
+                    GraphCounts& counts, std::size_t index, const Array* source, Array* destination) try {
     auto& first=*calls.front().plan->op_;
     auto& state=*first.state;
     auto& gpu=*state.engine;
     const bool bulk=first.bulk;
 
-    // All external inputs have read leases. The intermediates, plans and
-    // workspaces are private to this frame, including on the error path.
+    // Hold the changing operand exclusively through the final fence. Fixed
+    // operands already have read leases. Never enqueue against borrowed or
+    // pageable host pointers. Duplicating the changing input is an alias.
+    const auto* dynamic=source ? &inputs[index] : nullptr;
+    if (source) {
+        require(!state.config.copy_never && !state.realtime && source->pinned() && destination->pinned() &&
+                source->storage_->state.get()==&state && destination->storage_->state.get()==&state &&
+                dynamic->desc_.device==first.device && output.desc_.device==first.device &&
+                dynamic->desc_.writable && !dynamic->immutable() && destination->desc_.writable &&
+                !destination->immutable() && same_shape(source->desc_,dynamic->desc_) &&
+                same_shape(destination->desc_,output.desc_), "invalid CUDA graph endpoints");
+        for (auto* v : {source,static_cast<const Array*>(destination),dynamic,static_cast<const Array*>(&output)})
+            require(v->desc_.stride==v->desc_.columns && v->storage_->gpu.data,
+                    "CUDA graph exchange requires packed owned storage");
+        require(!overlap(source->desc_,destination->desc_), "overlapping staging arrays", AXON_ALIAS);
+        for (std::size_t i=0; i<inputs.size(); ++i) {
+            require(inputs[i].desc_.device==first.device, "all graph operands must be resident");
+            if (i!=index) require(!overlap(dynamic->desc_,inputs[i].desc_), "changing input aliased", AXON_ALIAS);
+        }
+    }
+    Access upload(dynamic ? dynamic->storage_.get() : nullptr,true,dynamic ? dynamic->desc_.bytes : 0);
+    Access read(source ? source->storage_.get() : nullptr,false);
+    Access download(destination ? destination->storage_.get() : nullptr,true,
+                    destination ? destination->desc_.bytes : 0);
     Access write(output.storage_.get(),true,output.desc_.bytes);
     std::lock_guard guard(state.lane[bulk]);
 
@@ -696,9 +754,16 @@ int ArrayBatch::run(std::size_t frame, std::span<const Array> inputs, Array& out
                 ++counts.failures;
             }
         }
+        // Endpoints stay outside the captured kernel sequence. A later
+        // device-only execution must never replay an old user's transfer.
+        if (source)
+            gpu.copy(dynamic->desc_.data,source->desc_.data,source->desc_.bytes,Transfer::h2d,bulk);
         if (eligible && replay) replay->launch();
         else enqueue(false);
-        gpu.synchronize(bulk);
+        if (destination) {
+            gpu.copy(destination->desc_.data,output.desc_.data,output.desc_.bytes,Transfer::d2h,bulk);
+            gpu.finish_exchange(bulk);
+        } else gpu.synchronize(bulk);
         for (const auto& call : calls) {
             auto& op=*call.plan->op_;
             op.complete_gpu(op.slots[frame],*call.a,*call.b,*call.out,bool(replay));
@@ -714,12 +779,25 @@ int ArrayBatch::run(std::size_t frame, std::span<const Array> inputs, Array& out
     } catch (...) {
         // No retry here: a failed submission may have already written data.
         output.storage_->valid=false;
+        if (source) {
+            dynamic->storage_->valid=false;
+            destination->storage_->valid=false;
+        }
         disabled=true;
         auto failed=std::move(replay);
         gpu.synchronize(bulk);
         throw;
     }
     write.publish();
+    if (source) {
+        upload.publish();
+        download.publish();
+        counts.upload_bytes+=source->desc_.bytes;
+        counts.download_bytes+=destination->desc_.bytes;
+        state.traffic.h2d+=source->desc_.bytes;
+        state.traffic.d2h+=destination->desc_.bytes;
+        ++counts.exchanges;
+    }
     if (replay) ++counts.replay;
     else ++counts.chained;
     return AXON_OK;
@@ -735,6 +813,30 @@ ArrayPlan ArrayContext::prepare_matmul(const Array& a, const Array& b, const Arr
     o.m=a.desc_.rows;
     o.k=a.desc_.columns;
     return prepare(o,a,b,out);
+}
+ArrayPlan ArrayContext::prepare_matmul(const Array& a, const Array& b, const Array& out,
+                                       unsigned flags) const {
+    require(!(flags & ~0x17ff0cu) && state_->config.device >= 0 && a.desc_.device >= 0 &&
+            b.desc_.device >= 0 && out.desc_.device >= 0, "expected resident CUDA product");
+    // Bits 8..15 select a cuBLASLt heuristic, bits 16..18 its workspace
+    // limit. Bit 20 requests the alignment of this binding. Never accept
+    // a user-supplied alignment value in place of inspecting the arrays.
+    require(!(flags >> 8) || ((flags & 4u) && b.desc_.columns > 1 &&
+            ((flags >> 8) & 255u) <= 8 && ((flags >> 16) & 7u) <= 5), "invalid cuBLASLt selection");
+    if (flags & (1u << 20)) {
+        std::uintptr_t bits = 256;
+        for (const auto* d : {&a.desc_, &b.desc_, &out.desc_}) {
+            bits |= reinterpret_cast<std::uintptr_t>(d->data);
+            bits |= d->stride * element(*d);
+        }
+        flags = (flags & ~(1u << 20)) | (unsigned(std::countr_zero(bits)) << 20);
+    }
+    auto o = numeric_options(AXON_NUMERIC_MATMUL, a.desc_.precision, b.desc_.columns);
+    o.m = a.desc_.rows;
+    o.k = a.desc_.columns;
+    return ArrayPlan(std::allocate_shared<detail::ArrayOperation>(
+        memory::BudgetAllocator<detail::ArrayOperation>{state_->host}, state_, o, a, b, out, false,
+        detail::Comparison{}, nullptr, nullptr, 0, flags));
 }
 ArrayPlan ArrayContext::prepare_gemv(const Array& a, const Array& b, const Array& out) const {
     require(b.desc_.columns == 1, "GEMV expects a vector");
@@ -815,6 +917,8 @@ std::string ArrayPlan::diagnostics() const {
       << ",\"cpu_first_ns\":" << p.choice.cpu.first_ns << ",\"gpu_first_ns\":" << p.choice.gpu.first_ns
       << ",\"cpu_setup_ns\":" << p.choice.cpu.setup_ns << ",\"gpu_setup_ns\":" << p.choice.gpu.setup_ns
       << ",\"reused_h2d_bytes\":" << p.reused_h2d;
+    if (!p.slots.empty() && p.slots.front().kernel)
+        s << ",\"gemm\":" << p.slots.front().kernel->optimization();
     if (p.choice.cost) p.choice.cost->report(s);
     if (p.cpu) s << ",\"numeric\":" << p.cpu->diagnostics();
     s << "}";

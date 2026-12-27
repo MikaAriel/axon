@@ -5,6 +5,7 @@
 
 namespace axon::detail {
 struct GraphCounts {
+    std::atomic<std::uint64_t> exchanges{}, upload_bytes{}, download_bytes{};
     std::atomic<std::uint64_t> staged{}, chained{}, replay{}, captures{}, failures{};
 };
 
@@ -25,6 +26,11 @@ struct ArrayBatch {
     explicit ArrayBatch(const std::shared_ptr<memory::MemoryBudget>& budget)
         : calls(memory::BudgetAllocator<Call>{budget}), bindings(memory::BudgetAllocator<Binding>{budget}) {}
 
-    int run(std::size_t frame, std::span<const Array> inputs, Array& output, GraphCounts& counts);
+    // Used only while preparing a graph of private, same-stream CUDA plans.
+    static ArrayPlan prepare(const ArrayContext&, NumericOptions, const Array&, const Array&,
+                             const Array&, bool bulk);
+    static std::size_t share_workspace(std::span<const ArrayPlan* const>);
+    int run(std::size_t frame, std::span<const Array> inputs, Array& output, GraphCounts& counts,
+            std::size_t index, const Array* source, Array* destination);
 };
 } // namespace axon::detail

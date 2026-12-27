@@ -69,7 +69,7 @@ def conflicts(rows):
     return problems
 
 
-def guard(sample, command, interval=0.1):
+def guard(sample, command, interval=0.1, *, stdout=None):
     report = dict(status="unverified", checks=0, command_exit=None)
 
     def check(phase):
@@ -84,6 +84,8 @@ def guard(sample, command, interval=0.1):
             return False
         if current["pid"] != initial["pid"]:
             problems.append(dict(reason="pid_changed"))
+        if len(current["vcpus"]) != len(initial["vcpus"]):
+            problems.append(dict(reason="vcpu_count_changed"))
         for i, (a, b) in enumerate(zip(initial["vcpus"], current["vcpus"])):
             if (a["tid"], a["start"]) != (b["tid"], b["start"]):
                 problems.append(dict(reason="thread_changed", vcpu=i))
@@ -100,7 +102,7 @@ def guard(sample, command, interval=0.1):
     if not check("before") or not command:
         return report
     try:
-        with subprocess.Popen(command) as child:
+        with subprocess.Popen(command, stdout=stdout) as child:
             while True:
                 try:
                     child.wait(timeout=interval)

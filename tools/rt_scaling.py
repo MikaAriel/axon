@@ -259,7 +259,7 @@ def check_options(protocol):
         require(low <= natural(protocol, field) <= high, f"invalid {field}")
 
 
-def validate(profile):
+def validate(profile, *, require_placement=False):
     require(profile["schema"] == SCHEMA and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,79}", profile["target"]),
             "unknown profile or target")
     protocol = profile["protocol"]
@@ -293,6 +293,10 @@ def validate(profile):
     begin, end = (datetime.fromisoformat(profile[k]) for k in ("started_utc", "finished_utc"))
     require(begin.tzinfo == end.tzinfo == timezone.utc and end > begin, "invalid UTC timestamps")
     proof = profile["host_placement"]
+    if require_placement:
+        require(proof is not None and natural(proof, "checks") >= 3
+                and natural(proof, "max_interval_ns") <= 500_000_000,
+                "VM qualification needs placement checks before, during and after at most 500 ms apart")
     if proof is not None:
         require(proof["status"] == "passed" and proof["restored"] is True and proof["drift"] is False
                 and proof["before"] == proof["after"] and len(proof["before"]) == proof["vcpus"]
@@ -361,6 +365,8 @@ def main():
     collect.add_argument("--lead-ms", type=int, default=1000)
     check = commands.add_parser("check")
     check.add_argument("profiles", type=Path, nargs="+")
+    check.add_argument("--require-placement", action="store_true",
+                       help="reject measurements without physical vCPU/SMT placement evidence")
     index = commands.add_parser("index")
     index.add_argument("directory", type=Path)
     index.add_argument("--check", action="store_true", help="compare INDEX.md without writing")
@@ -377,7 +383,7 @@ def main():
     else:
         for path in args.profiles:
             data = json.loads(path.read_text())
-            validate(data)
+            validate(data, require_placement=args.require_placement)
             print(path, data["target"], len(data["blocks"]), "blocks",
                   sum(r["deadline_misses"] for r in data["summary"]), "misses")
 

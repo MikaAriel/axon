@@ -44,7 +44,7 @@ build-cuda/axon_array_bench cuda 2400
 
 ## CUDA 연산을 한 번에 실행하기
 
-`-DAXON_WITH_CUDA=ON -DAXON_WITH_CUDA_OPS=ON`으로 빌드하면 [행 연산 및 배치 행렬곱 17종](../include/axon/abi/operators.h)을 연결할 수 있다. 빌드 시 Python 3와 NVRTC가 추가로 필요하다. C ABI는 `-DAXON_WITH_RUNTIME_C=ON`으로 함께 빌드한다.
+`-DAXON_WITH_CUDA=ON -DAXON_WITH_CUDA_OPS=ON`으로 빌드하면 [행 연산 및 배치 행렬곱 18종](../include/axon/abi/operators.h)을 연결할 수 있다. 빌드 시 Python 3와 NVRTC가 추가로 필요하다. C ABI는 `-DAXON_WITH_RUNTIME_C=ON`으로 함께 빌드한다.
 
 입력과 출력은 같은 컨텍스트의 CUDA 장치 한 곳에 있는 행 우선 FP32 또는 FP64 행렬이다. 모든 피연산자의 자료형이 같아야 한다. 아래 코드는 `(X + residual)`에 ReLU를 적용하고 행별 합을 구한다. 두 입력의 형상은 `(R,C)`, 별도 출력은 `(R,1)`이다.
 

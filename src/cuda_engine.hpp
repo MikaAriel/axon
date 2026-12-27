@@ -1,5 +1,6 @@
 #pragma once
 #include <axon/numeric.hpp>
+#include "cuda_row_layout.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -13,11 +14,13 @@ struct CudaConfig {
     int latency_polls = -1, bulk_polls = -1; // -1 inherits the build setting.
     unsigned chunks_per_wait = 1;
     bool mapped_io = false;
+    unsigned optimization_flags = 0;
 };
 enum class Transfer { h2d, d2h, d2d };
 
 struct CudaKernel {
     virtual ~CudaKernel() = default;
+    virtual std::string optimization() const { return "{}"; }
     virtual std::size_t workspace_bytes() const = 0;
     virtual void execute(const void* a, const void* b, void* out, void* workspace,
                          unsigned mapped_mask = 0) = 0;
@@ -31,13 +34,17 @@ struct CudaReplay {
 inline constexpr std::size_t operator_workspace_bytes = 4*1024*1024;
 struct CudaEngine {
     virtual void apply(unsigned, const void*, const void*, const void*, void*, unsigned,
-                       int,int,int,int,double,double,void*) { throw NumericError(AXON_NUMERIC_UNAVAILABLE, "operators disabled"); }
+                       int,int,int,int,double,double,void*,unsigned) { throw NumericError(AXON_NUMERIC_UNAVAILABLE, "operators disabled"); }
     virtual ~CudaEngine() = default;
     // Device allocations must be zero-filled before returning, including on reuse.
     virtual std::shared_ptr<void> allocate(std::size_t bytes, bool pinned) = 0;
-    virtual std::unique_ptr<CudaKernel> prepare(const NumericOptions&, bool bulk) = 0;
+    virtual std::unique_ptr<CudaKernel> prepare(const NumericOptions&, bool bulk, unsigned flags = ~0u) = 0;
+    // Optional fixed-binding linear epilogue. Unsupported descriptors
+    // return an empty kernel before anything is submitted.
+    virtual std::unique_ptr<CudaKernel> prepare_linear(const NumericOptions&, const void*) { return {}; }
     virtual void copy(void* dst, const void* src, std::size_t bytes, Transfer kind, bool bulk) = 0;
     virtual void synchronize(bool bulk) = 0;
+    virtual void finish_exchange(bool bulk) { synchronize(bulk); }
     virtual std::uintptr_t stream(bool bulk) const = 0;
     virtual std::string diagnostics() const = 0;
     virtual const std::string& uuid_bytes() const noexcept = 0;

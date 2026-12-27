@@ -324,7 +324,7 @@ void transform(const T* in, T* x, const T* table, size_t n) noexcept {
 // Fold the even and odd real sequences into the two components of a
 // half-length complex FFT. Each pair k, n/2-k is read before either write,
 // so the forward split may reuse the output buffer as its only scratch.
-template<bool inverse, class T>
+template<bool inverse, Path path, class T>
 void split(const T* in, T* out, const T* table, size_t n) noexcept {
     const T a = in[0], b = inverse ? in[n] : in[1];
     if constexpr (inverse) {
@@ -339,7 +339,17 @@ void split(const T* in, T* out, const T* table, size_t n) noexcept {
     const auto h = n / 2;
     out[h] = in[h];
     out[h + 1] = -in[h + 1];
-    for (size_t j = 2; j < h; j += 2) {
+    size_t end = h;
+#ifdef AXON_FFT_AVX2
+    if constexpr (path == Path::avx2 || path == Path::avx2_fma) {
+        // Real transforms on this path have n >= 32. Handle the partial
+        // first packet separately so the middle bins and roots align.
+        end = 32 / sizeof(T);
+        // Keep split arithmetic non-contracted even on FMA-capable CPUs.
+        avx2::split_middle<inverse>(in, out, table, n);
+    }
+#endif
+    for (size_t j = 2; j < end; j += 2) {
         const T er = T{0.5} * (in[j] + in[n - j]);
         const T ei = T{0.5} * (in[j + 1] - in[n - j + 1]);
         const T dr = T{0.5} * (in[j] - in[n - j]);
@@ -370,11 +380,11 @@ void run_fft(const axon_numeric_options& o, const void* roots, const void* a,
         output[0] = input[0];
         if (!inverse) output[1] = 0;
     } else if (inverse) {
-        split<true>(input, output, table, n);
+        split<true, path>(input, output, table, n);
         transform<true, path, bmi, tile, normalize>(output, output, table, n / 2);
     } else {
         transform<false, path, bmi, tile, normalize>(input, output, table, n / 2);
-        split<false>(output, output, table, n);
+        split<false, path>(output, output, table, n);
     }
 }
 

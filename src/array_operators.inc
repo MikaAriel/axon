@@ -14,7 +14,7 @@ void check_operator_layout(const Desc& x, const Desc& v) {
 // An empty descriptor (zero rows) denotes an absent operand.
 Desc operator_shape(const OperatorNode& node, const Desc& x, const Desc& b, const Desc& c) {
     const auto [op,batches,ai,bi,ci,eps,scale] = node;
-    require(op>=AXON_OP_SUM && op<=AXON_OP_BATCH_MATMUL_T, "invalid CUDA operator");
+    require(op>=AXON_OP_SUM && op<=AXON_OP_ADD_BIAS, "invalid CUDA operator");
     const auto rows=x.rows, cols=x.columns;
     auto shape = [](const Desc& v, std::uint64_t r, std::uint64_t n) {
         return v.rows==r && v.columns==n;
@@ -40,6 +40,8 @@ Desc operator_shape(const OperatorNode& node, const Desc& x, const Desc& b, cons
         if (op<=AXON_OP_MIN) y.columns=1;
         if (op==AXON_OP_ADD || op==AXON_OP_MASKED_SOFTMAX || op==AXON_OP_ADD_LAYER_NORM)
             require(shape(b,rows,cols) && !c.rows, "expected matching second operand");
+        else if (op==AXON_OP_ADD_BIAS)
+            require(shape(b,1,cols) && !c.rows, "expected one bias per output column");
         else if (op==AXON_OP_LAYER_NORM || op==AXON_OP_RMS_NORM)
             require((!b.rows || shape(b,1,cols)) && (!c.rows || shape(c,1,cols)), "affine parameter shape");
         else require(!b.rows && !c.rows, "unexpected operand");
@@ -55,11 +57,29 @@ void prepare_batch_workspace(detail::ArrayState& state) {
     if (!state.blas_workspace.data)
         state.blas_workspace=state.allocate(detail::operator_workspace_bytes,false);
 }
+// Pooling is optional. The original fused path needs no external storage.
+// Keep driver and execution errors visible, even when the budget permits
+// the extra reservation. Both operators share the lane and its stream.
+bool prepare_pool_workspace(detail::ArrayState& state) {
+    if (state.blas_workspace.data) return true;
+    const auto budget = state.device->stats();
+    if (detail::operator_workspace_bytes > budget.limit_bytes - budget.reserved_bytes) return false;
+    try {
+        prepare_batch_workspace(state);
+        return true;
+    } catch (const std::bad_alloc&) {
+        return false;
+    }
+}
+std::size_t pool_bytes(unsigned flags, const Desc& a, const Desc& y) {
+    return detail::pool_workspace(flags,a.rows,a.columns,y.columns,a.precision,
+                                  detail::operator_workspace_bytes);
+}
 void submit_operator(detail::ArrayState& state, const OperatorNode& node,
-                     const Desc& x, const Desc& b, const Desc& c, const Desc& y) {
+                     const Desc& x, const Desc& b, const Desc& c, const Desc& y, unsigned flags) {
     state.engine->apply(node.op,x.data,b.data,c.data,y.data,x.precision,
                         int(x.rows),int(x.columns),int(y.columns),int(node.batches),
-                        node.epsilon,node.scale,state.blas_workspace.data.get());
+                        node.epsilon,node.scale,state.blas_workspace.data.get(),flags);
 }
 } // namespace
 #endif
@@ -89,8 +109,11 @@ void ArrayContext::cuda_operator(unsigned op, const Array& a, const Array& b, co
     auto& engine = state_->cuda(x.device);
     std::lock_guard guard(state_->lane[0]);
     if (batched_product(op)) prepare_batch_workspace(*state_);
+    // A direct ADD_LAYER_NORM always uses its declared FP64 addition.
+    const auto flags = state_->config.optimization_flags & detail::row_mask & ~cuda_options::fuse_add_norm;
+    if (op==AXON_OP_MASKED_POOL && pool_bytes(flags,x,y)) prepare_pool_workspace(*state_);
     try {
-        submit_operator(*state_,node,x,b.desc_,c.desc_,y);
+        submit_operator(*state_,node,x,b.desc_,c.desc_,y,flags);
         engine.synchronize(false);
     } catch (...) {
         out.storage_->valid=false;
@@ -107,6 +130,8 @@ struct OperatorChain::Storage {
     struct Step {
         OperatorNode node;
         Desc a, b, c, y;
+        bool folded{};
+        std::unique_ptr<detail::CudaKernel> linear;
     };
     std::shared_ptr<detail::ArrayState> state;
     List<Array> inputs, buffers;
@@ -114,18 +139,19 @@ struct OperatorChain::Storage {
     List<Step> steps;
     Array output;
     std::atomic_flag active{};
-    std::size_t bytes{};
+    std::size_t bytes{}, pool_scratch{}, removed_transposes{}, fused_biases{};
+    unsigned flags{};
     bool batched{}, requested{}, disabled{};
     std::atomic<std::uint64_t> captures{}, capture_failures{}, chained{}, replays{};
     // Destroy the executable before releasing memory referenced by its nodes.
     std::unique_ptr<detail::CudaReplay> replay;
 
     Storage(const ArrayContext& ctx, std::span<const OperatorNode> nodes,
-            std::span<const Array> external, const Array& out, bool record)
+            std::span<const Array> external, const Array& out, bool record, unsigned options)
         : state(ctx.state_), inputs(memory::BudgetAllocator<Array>{state->host}),
           buffers(memory::BudgetAllocator<Array>{state->host}),
           leases(memory::BudgetAllocator<ArrayRead>{state->host}),
-          steps(memory::BudgetAllocator<Step>{state->host}), output(out), requested(record) {
+          steps(memory::BudgetAllocator<Step>{state->host}), output(out), flags(options), requested(record) {
         require(!state->realtime && !state->config.latency_sms,"CUDA operators require a normal stream");
         require(!nodes.empty() && !external.empty() && output && output.desc_.writable &&
                 !output.immutable() && output.storage_->state==state,"invalid operator chain endpoints");
@@ -140,6 +166,11 @@ struct OperatorChain::Storage {
         require(nodes.size()<=SIZE_MAX-n,"operator count overflow",AXON_OVERFLOW);
         // Validate the entire DAG before charging any device allocation.
         List<std::size_t> last(n+nodes.size(),0,memory::BudgetAllocator<std::size_t>{state->host});
+        // Count operands, not just distinct consuming nodes. A square
+        // transpose can occur on both sides of the same multiplication.
+        List<unsigned char> uses{memory::BudgetAllocator<unsigned char>{state->host}};
+        if (flags & (cuda_options::fold_transpose | cuda_options::fuse_linear_bias))
+            uses.resize(last.size());
         List<Desc> values{memory::BudgetAllocator<Desc>{state->host}};
         values.reserve(last.size());
         for (const auto& v : external) values.push_back(v.desc_);
@@ -148,30 +179,93 @@ struct OperatorChain::Storage {
                 if (optional && id==UINT64_MAX) return {};
                 require(id<values.size(),"invalid operator reference");
                 last[id]=values.size();
+                if (!uses.empty() && uses[id]<2) ++uses[id];
                 return values[id];
             };
             auto a=get(node.a), b=get(node.b,true), c=get(node.c,true);
             values.push_back(operator_shape(node,a,b,c));
             batched|=batched_product(node.op);
+            if (node.op==AXON_OP_MASKED_POOL)
+                pool_scratch=std::max(pool_scratch,pool_bytes(flags,a,values.back()));
         }
         require(std::all_of(last.begin(),last.end()-1,[](auto v){return v!=0;}),
                 "unused operator input or intermediate");
         require(same_shape(values.back(),y),"operator chain output shape");
 
+        if (flags & cuda_options::fold_transpose) {
+            // Vertical stacking followed by a full transpose is not a
+            // per-batch transpose. Keep the latter case out of this rewrite.
+            // Retain original value IDs, marking only eliminated results
+            // with zero uses, and extend the source lifetime before packing.
+            for (std::size_t i=0;i<nodes.size();++i) {
+                const auto& mat=nodes[i];
+                if (mat.op!=AXON_OP_BATCH_MATMUL || mat.batches!=1 || mat.b<n || uses[mat.b]!=1) continue;
+                const auto& rhs=nodes[mat.b-n];
+                if (rhs.op!=AXON_OP_TRANSPOSE) continue;
+                auto lowered=mat;
+                lowered.op=AXON_OP_BATCH_MATMUL_T;
+                lowered.b=rhs.a;
+                require(same_shape(operator_shape(lowered,values[mat.a],values[rhs.a],{}),values[n+i]),
+                        "invalid folded transpose shape");
+                uses[mat.b]=0;
+                last[rhs.a]=std::max(last[rhs.a],n+i);
+                ++removed_transposes;
+            }
+        }
+
         inputs.assign(external.begin(),external.end());
         leases.resize(n);
         steps.reserve(nodes.size());
-        // Every slot owns its intermediate arrays. Reuse a shape only after
-        // the previous value's final reader, never as an in-place operand.
+        // Only packed capacity whose previous value has no remaining
+        // readers can be reused. Never alias this step's inputs.
         List<std::size_t> busy_until{memory::BudgetAllocator<std::size_t>{state->host}};
         for (std::size_t i=0;i<nodes.size();++i) {
-            const auto& node=nodes[i];
+            const auto birth=n+i;
+            auto node=nodes[i];
+            if (removed_transposes) {
+                if (node.op==AXON_OP_TRANSPOSE && !uses[birth] && i+1<nodes.size()) continue;
+                if (node.op==AXON_OP_BATCH_MATMUL && !uses[node.b]) {
+                    node.op=AXON_OP_BATCH_MATMUL_T;
+                    node.b=nodes[node.b-n].a;
+                }
+            }
+            std::unique_ptr<detail::CudaKernel> linear;
+            // Bind the bias address only for a stable external vector.
+            // Native leases keep this storage alive through CUDA replay.
+            if ((flags & cuda_options::fuse_linear_bias) && node.op==AXON_OP_BATCH_MATMUL_T &&
+                node.batches==1 && i+1<nodes.size() && uses[birth]==1 &&
+                nodes[i+1].op==AXON_OP_ADD_BIAS && nodes[i+1].a==birth && nodes[i+1].b<n) {
+                const auto& bias=values[nodes[i+1].b];
+                auto op=numeric_options(AXON_NUMERIC_MATMUL,y.precision,values[birth].columns);
+                op.m=values[node.a].rows;
+                op.k=op.lda=op.ldb=values[node.a].columns;
+                std::lock_guard guard(state->lane[0]);
+                linear=state->engine->prepare_linear(op,bias.data);
+                if (linear) {
+                    ++fused_biases;
+                    ++i;
+                }
+            }
+            // Fold only a single-use adjacent residual add with no affine
+            // operands. Keep birth at ADD so neither input can be recycled
+            // until the folded normalization has read it.
+            const bool folded=(flags & cuda_options::fuse_add_norm) && node.op==AXON_OP_ADD &&
+                i+1<nodes.size() && last[birth]==birth+1 && nodes[i+1].op==AXON_OP_LAYER_NORM &&
+                nodes[i+1].a==birth && nodes[i+1].b==UINT64_MAX && nodes[i+1].c==UINT64_MAX;
+            if (folded) {
+                node.op=AXON_OP_ADD_LAYER_NORM;
+                node.epsilon=nodes[++i].epsilon;
+            }
             auto& dst=values[n+i];
             if (i+1==nodes.size()) dst=y;
             else {
-                std::size_t slot=0;
-                while (slot<buffers.size() && (busy_until[slot]>=n+i ||
-                       !same_shape(buffers[slot].desc_,dst))) ++slot;
+                auto slot=buffers.size();
+                for (std::size_t candidate=0;candidate<buffers.size();++candidate) {
+                    const auto& capacity=buffers[candidate].desc_;
+                    if (busy_until[candidate]<birth && detail::region_fits(capacity,dst) &&
+                        (slot==buffers.size() || capacity.bytes<buffers[slot].desc_.bytes))
+                        slot=candidate;
+                }
                 if (slot==buffers.size()) {
                     require(dst.bytes<=SIZE_MAX-bytes,"operator scratch overflow",AXON_OVERFLOW);
                     bytes+=dst.bytes;
@@ -179,19 +273,33 @@ struct OperatorChain::Storage {
                     busy_until.push_back(0);
                 }
                 busy_until[slot]=last[n+i];
-                dst=buffers[slot].desc_;
+                dst.data=buffers[slot].desc_.data;
+                dst.writable=1;
+                dst.bytes=extent(dst);
             }
             auto value=[&](auto id) { return id==UINT64_MAX ? Desc{} : values[id]; };
-            steps.push_back({node,values[node.a],value(node.b),value(node.c),dst});
+            steps.push_back({node,values[node.a],value(node.b),value(node.c),dst,folded,std::move(linear)});
         }
-        if (batched) {
+        if (batched || pool_scratch) {
             std::lock_guard guard(state->lane[0]);
-            prepare_batch_workspace(*state);
+            if (batched) prepare_batch_workspace(*state);
+            else if (!prepare_pool_workspace(*state)) {
+                // Freeze this decision before capture. A later operation
+                // reserving workspace must not alter this plan's launches.
+                flags &= ~detail::pool_mask;
+                pool_scratch = 0;
+            }
         }
     }
 
     void enqueue() {
-        for (const auto& s : steps) submit_operator(*state,s.node,s.a,s.b,s.c,s.y);
+        for (const auto& s : steps) {
+            if (s.linear)
+                s.linear->execute(s.a.data,s.b.data,s.y.data,state->blas_workspace.data.get());
+            else
+                submit_operator(*state,s.node,s.a,s.b,s.c,s.y,
+                                s.folded ? flags : flags & ~cuda_options::fuse_add_norm);
+        }
     }
     void execute() {
         if (active.test_and_set(std::memory_order_acquire))
@@ -238,12 +346,19 @@ struct OperatorChain::Storage {
 
 OperatorChain ArrayContext::prepare_operators(std::span<const OperatorNode> nodes,
         std::span<const Array> inputs, Array& out, bool replay) const {
+    return prepare_operators(nodes,inputs,out,replay,state_->config.optimization_flags & detail::row_mask);
+}
+
+OperatorChain ArrayContext::prepare_operators(std::span<const OperatorNode> nodes,
+        std::span<const Array> inputs, Array& out, bool replay, unsigned flags) const {
 #ifdef AXON_HAS_CUDA_OPS
+    require(!(flags & ~detail::row_mask) && std::popcount(flags & detail::pool_mask)<=1,
+            "unknown or conflicting CUDA operator flags");
     using Storage=OperatorChain::Storage;
     return OperatorChain(std::allocate_shared<Storage>(memory::BudgetAllocator<Storage>{state_->host},
-                                                       *this,nodes,inputs,out,replay));
+                                                       *this,nodes,inputs,out,replay,flags));
 #else
-    (void)nodes; (void)inputs; (void)out; (void)replay;
+    (void)nodes; (void)inputs; (void)out; (void)replay; (void)flags;
     throw NumericError(AXON_NUMERIC_UNAVAILABLE,"build with AXON_WITH_CUDA_OPS=ON");
 #endif
 }
@@ -264,7 +379,42 @@ std::string OperatorChain::diagnostics() const {
     out << "{\"device\":" << s.output.desc_.device << ",\"operators\":" << s.steps.size()
         << ",\"replay_requested\":" << (s.requested ? "true" : "false")
         << ",\"intermediate_bytes\":" << s.bytes << ",\"intermediate_buffers\":" << s.buffers.size()
-        << ",\"shared_blas_bytes\":" << (s.batched ? detail::operator_workspace_bytes : 0)
+        << ",\"shared_blas_bytes\":" << (s.batched || s.pool_scratch ? detail::operator_workspace_bytes : 0)
+        << ",\"pool_scratch_bytes\":" << s.pool_scratch
+        << ",\"removed_transposes\":" << s.removed_transposes
+        << ",\"fused_biases\":" << s.fused_biases
+        << ",\"operator_kernels\":[";
+    for (std::size_t i=0;i<s.steps.size();++i) {
+        const auto& step=s.steps[i];
+        const auto op=step.node.op;
+        const char* name=batched_product(op) ? "strided_batched" : "rows";
+        if (op==AXON_OP_TRANSPOSE)
+            name=detail::tiled_transpose(s.flags,step.a.rows,step.a.columns) ?
+                 "transpose_tiled" : "transpose";
+        if (step.folded) name="add_layer_norm_rounded";
+        if (step.linear) name="cublaslt_bias";
+        if (op==AXON_OP_ADD_BIAS) name="add_bias";
+        if (op==AXON_OP_MASKED_POOL) {
+            name="masked_pool";
+            if (pool_bytes(s.flags,step.a,step.y)) {
+                if (s.flags & cuda_options::fused_pool_64) name="masked_pool_fused_64";
+                else if (s.flags & cuda_options::fused_pool_128) name="masked_pool_fused_128";
+                else if (s.flags & cuda_options::fused_pool_256) name="masked_pool_fused_256";
+                else name="masked_pool_parallel";
+            }
+        }
+        if (i) out << ',';
+        out << '"' << name << '"';
+    }
+    out << "],\"linear_algorithms\":[";
+    bool first=true;
+    for (const auto& step : s.steps) {
+        if (!step.linear) continue;
+        if (!first) out << ',';
+        first=false;
+        out << step.linear->optimization();
+    }
+    out << ']'
         << ",\"captures\":" << s.captures << ",\"capture_failures\":" << s.capture_failures
         << ",\"chained_calls\":" << chained << ",\"replay_calls\":" << replay
         << ",\"completion_waits\":" << chained+replay << '}';

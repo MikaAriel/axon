@@ -33,6 +33,30 @@ std::uint64_t measure(auto execute, std::uint64_t periods) {
 
 세 번째 인수 `spin_guard`는 0 이상, 한 주기 미만이다. 기본값 0에서는 예정 시각까지 절대시각 대기만 한다. 예를 들어 100µs를 주면 100µs 일찍 대기에서 복귀하도록 요청하고 예정 시각까지 CPU를 사용한다. `resumed`는 수면 복귀 또는 이미 대기 구간을 지난 진입 시각이고 `woke`는 최종 대기 종료 시각이다. 전력과 CPU 여유를 확인하고 [같은 부하에서 측정](../benchmarks/periodic-rt.ko.md)한 뒤 설정한다. 타이머는 실행 중인 연산을 중단하지 않는다.
 
+## 다음 주기 전에 결과 회수
+
+작업자의 결과가 다음 예정 시각보다 일찍 필요하면 이미 정해진 여유 구간에서 `wait_checkpoint`를 한 번 사용할 수 있다. 아래 코드는 `timer.wait()`로 유효한 `tick`을 얻고 CPU 계산과 제출을 마친 뒤 실행한다. 주기는 1ms, 가드는 100µs로 가정한다.
+
+```cpp
+auto window = timer.wait_checkpoint(*tick, 300us);
+if (!window) throw std::system_error(window.error(), std::generic_category());
+if (*window) {
+    // 사전에 정한 슬롯 수까지만 확인한다.
+    for (unsigned i = 0; i < slot_count; ++i) {
+        auto result = worker.try_take();
+        if (!result) {
+            if (result.error() != axon::status::busy) handle_queue_error(result.error());
+            break;
+        }
+        consume(*result);
+    }
+}
+```
+
+시각은 `tick->scheduled + 300us`로 고정한다. 도착 전에 제출을 마치면 그 시각까지 절대시각 수면에 들어간다. 이미 지났지만 다음 가드 전이면 바로 참을 반환한다. 가드에 진입했으면 거짓을 반환하며 이후 `timer.wait()`가 원래 일정과 건너뛴 주기 수를 유지한다. 오류는 양의 errno다. 오프셋은 0보다 크고 `주기 − 가드`보다 작아야 하며, 직전 릴리스만 유효하다.
+
+결과가 아직 준비되지 않았으면 다음 주기 시작 시 회수를 재시도한다. 회수 시간만큼의 여유를 확보하고 세대, 결과 신선도, 실패 원인을 확인해야 한다. 이미 시작한 연산은 슬롯 수명 동안 계속된다. [중간 회수 시험](rt-followup.ko.md#주기-중간에-회수하는-선택-기능)에는 추가 기상 비용과 CPU 마감도 기록한다.
+
 ## 늦은 계산에 예비 스레드 사용
 
 같은 입력으로 몇 번 계산해도 부작용이 없는 연산에는 [`FirstResult<T>`](../include/axon/task/first_result.hpp)를 사용할 수 있다. 이 객체는 완성된 결과 중 하나의 주소만 게시한다. 스레드를 생성하거나 계산을 취소하지 않는다. 외부 장치 쓰기, 주문, 전송 같은 부작용은 결과를 읽는 한 곳에서만 처리한다.
