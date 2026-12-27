@@ -19,12 +19,16 @@ struct CpuRuntime {
     std::unique_ptr<Runtime> configured;
     std::size_t capacity{};
     std::list<Entry> plans;
+    std::optional<hardware::CacheGeometry> panel_geometry;
 
     NumericPlan get(Module& module, const Product& p, const NumericOptions& op, NumericAlignment offsets,
-                    std::uint64_t expected, bool& hit) {
+                    std::uint64_t expected, bool& hit, bool reuse_only) {
         auto& runtime = configured ? *configured : get_runtime(module);
         NumericSelection selection;
-        auto prepare = [&] { return runtime.prepare_numeric(op, offsets, expected, &selection); };
+        auto prepare = [&] {
+            if (reuse_only) return runtime.prepare_numeric(op, offsets, expected, TuningCosts{}, &selection);
+            return runtime.prepare_numeric(op, offsets, expected, &selection);
+        };
         if (!capacity) return prepare();
 
         Key key{p.a.shape, p.b.shape, p.a.rank, p.b.rank, p.out.rank, p.type, std::fegetround(),
@@ -46,7 +50,8 @@ struct CpuRuntime {
             return plans.front().plan;
         }
         auto result = prepare();
-        if (!selection.reusable) return result;
+        // A cost-gated miss must not suppress a future automatic search.
+        if (reuse_only || !selection.reusable) return result;
         Entry entry{std::move(key), result, {}};
         for (auto& path : selection.dependencies) {
             File file{std::move(path)};
@@ -66,20 +71,29 @@ CpuRuntime* get_cpu_context(PyObject* obj) {
 
 PyObject* make_cpu_context(PyObject*, PyObject* args) try {
     Py_ssize_t capacity, micros, bytes;
-    int only, tune;
+    int only, tune, force_search = 0;
     const char* directory;
-    if (!PyArg_ParseTuple(args, "nsppnn:_cpu_context", &capacity, &directory, &only, &tune, &micros, &bytes))
+    PyObject* managed = Py_None;
+    if (!PyArg_ParseTuple(args, "nsppnn|Op:_cpu_context", &capacity, &directory, &only, &tune,
+                          &micros, &bytes, &managed, &force_search))
         return nullptr;
     if (capacity < 0 || micros < 0 || bytes < 0)
         return PyErr_Format(PyExc_ValueError, "invalid CPU cache or budget");
     auto context = std::make_unique<CpuRuntime>();
     context->capacity = static_cast<std::size_t>(capacity);
     RuntimeOptions options;
-    if (*directory || only || tune || micros || std::size_t(bytes) != options.calibration_budget_bytes) {
+    if (managed != Py_None) {
+        auto* shared = python_budget(managed);
+        if (!shared) return nullptr;
+        options.managed_budget = *shared;
+    }
+    if (options.managed_budget || *directory || only || tune || force_search || micros ||
+        std::size_t(bytes) != options.calibration_budget_bytes) {
         options.numeric_only = true;
         options.backend = Parallel::serial;
         options.cache_directory = directory;
         options.cache_only = only;
+        options.retune = force_search && !only && !*directory;
         options.tune_kernels = tune;
         options.prepare_budget_us = micros;
         options.calibration_budget_bytes = bytes;

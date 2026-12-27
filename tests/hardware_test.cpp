@@ -86,6 +86,50 @@ void test_cache(const fs::path& root) {
     detail::read_cache(absent, root / "missing", [](int) -> long { return -1; });
     check(!absent.line_bytes && !absent.l1d_bytes && !absent.l2_bytes && !absent.l3_bytes,
           "inferred cache size for unknown hardware");
+    CacheGeometry geometry;
+    const auto read = [&] {
+        Profile hw;
+        detail::read_cache(hw, root, [](int) -> long { return -1; }, &geometry);
+    };
+    std::ofstream(root / "index0/coherency_line_size") << "32\n";
+    std::ofstream(root / "index0/number_of_sets") << "128\n";
+    std::ofstream(root / "index0/ways_of_associativity") << "4\n";
+    std::ofstream(root / "index2/coherency_line_size") << "64\n";
+    fs::create_directories(root / "index3");
+    std::ofstream(root / "index3/type") << "Unified\n";
+    std::ofstream(root / "index3/level") << "3\n";
+    std::ofstream(root / "index3/coherency_line_size") << "128\n";
+    read();
+    check(geometry.l1d_sets == 128 && geometry.l1d_ways == 4 &&
+          geometry.l1d_line_bytes == 32 && geometry.l2_line_bytes == 64 &&
+          geometry.l3_line_bytes == 128 && geometry.l1d_geometry_source == CacheSource::sysfs,
+          "lost cache geometry or blended cache levels");
+    for (auto ways : {"", "0", "-1", "8", "18446744073709551615", "4K"}) {
+        std::ofstream(root / "index0/ways_of_associativity") << ways << '\n';
+        read();
+        check(!geometry.l1d_sets && !geometry.l1d_ways &&
+              geometry.l1d_geometry_source == CacheSource::unknown, "accepted inconsistent cache metadata");
+    }
+    std::ofstream(root / "index0/ways_of_associativity") << "4\n";
+    std::ofstream(root / "index0/physical_line_partition") << "2\n";
+    read();
+    check(!geometry.l1d_sets && !geometry.l1d_ways, "treated partitioned cache as simple");
+    std::ofstream(root / "index0/physical_line_partition") << "1\n";
+    read();
+    check(geometry.l1d_sets == 128 && geometry.l1d_ways == 4, "valid single partition rejected");
+    detail::read_cache(absent, root / "missing", [](int) -> long { return -1; }, &geometry);
+    check(!geometry.l1d_sets && !geometry.l1d_ways && !geometry.l1d_line_bytes &&
+          !geometry.l2_line_bytes && !geometry.l3_line_bytes, "reused stale geometry");
+#if defined(_SC_LEVEL1_DCACHE_SIZE) && defined(_SC_LEVEL1_DCACHE_LINESIZE) && defined(_SC_LEVEL1_DCACHE_ASSOC)
+    detail::read_cache(absent, root / "missing", [](int key) -> long {
+        if (key == _SC_LEVEL1_DCACHE_SIZE) return 49152;
+        if (key == _SC_LEVEL1_DCACHE_LINESIZE) return 64;
+        if (key == _SC_LEVEL1_DCACHE_ASSOC) return 12;
+        return -1;
+    }, &geometry);
+    check(geometry.l1d_sets == 64 && geometry.l1d_ways == 12 &&
+          geometry.l1d_geometry_source == CacheSource::sysconf, "invalid fallback cache geometry");
+#endif
 }
 
 void test_limits() {
@@ -97,6 +141,23 @@ void test_limits() {
         ~Remove() { std::error_code ec; fs::remove_all(dir, ec); }
     } cleanup{root};
     test_cache(root / "cache");
+    {
+        Profile visible;
+        visible.cpus = {0, 2, 4, 6};
+        for (auto cpu : visible.cpus) {
+            const auto topo = root / ("cpu" + std::to_string(cpu)) / "topology";
+            fs::create_directories(topo);
+            std::ofstream(topo / "physical_package_id") << (cpu == 6 ? 1 : 0);
+            std::ofstream(topo / "die_id") << (cpu == 4 ? 1 : 0);
+            std::ofstream(topo / "core_id") << 0;
+        }
+        auto groups = detail::read_core_groups(visible, root);
+        check(groups.size() == 3 && groups[0].cpus == std::vector{0, 2} &&
+              groups[1].cpus == std::vector{4} && groups[2].cpus == std::vector{6},
+              "core groups ignored packages, dies or affinity");
+        std::ofstream(root / "cpu2/topology/core_id") << -1;
+        check(detail::read_core_groups(visible, root).empty(), "used partial CPU topology");
+    }
     const auto mount = root / "v2 mount";
     const auto leaf = mount / "workers" / "current";
     fs::create_directories(leaf);
@@ -150,7 +211,17 @@ int main() {
     test_compatible();
     test_limits();
     const auto allowed = axon::task::allowed_cpus();
-    const auto p = detect();
+    CacheGeometry geometry;
+    const auto p = detect(geometry);
+    if (geometry.l1d_sets) {
+        const auto reread = cache_geometry(p);
+        check(geometry.l1d_sets * geometry.l1d_ways * geometry.l1d_line_bytes == p.l1d_bytes &&
+              reread.l1d_sets == geometry.l1d_sets && reread.l1d_ways == geometry.l1d_ways,
+              "cache geometry does not match detected CPU");
+        auto stale = p;
+        stale.l1d_bytes = 0;
+        check(!cache_geometry(stale).l1d_sets, "applied geometry to stale cache data");
+    }
     check(!p.arch.empty() && !allowed.empty() && p.cpus == allowed, "wrong CPU mask");
     check(!p.machine.empty() && !p.abi.empty() &&
           p.atomic64_lock_free == std::atomic<std::uint64_t>{}.is_lock_free(),

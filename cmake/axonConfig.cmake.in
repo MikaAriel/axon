@@ -1,0 +1,50 @@
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+find_dependency(Threads)
+@db_dependencies@
+
+# Static SDK archives record target names. Resolve the consuming machine's
+# libraries here so installations can move between compatible systems.
+function(_axon_system_library name)
+    if(NOT TARGET axon::${name})
+        find_library(AXON_${name}_LIBRARY ${ARGN} REQUIRED)
+        add_library(axon::${name} UNKNOWN IMPORTED)
+        set_target_properties(axon::${name} PROPERTIES IMPORTED_LOCATION "${AXON_${name}_LIBRARY}")
+    endif()
+endfunction()
+
+if(@AXON_WITH_BULK@)
+    find_dependency(PkgConfig)
+    pkg_check_modules(AXON_WIRE REQUIRED IMPORTED_TARGET grpc++ protobuf)
+    pkg_check_modules(AXON_YAML REQUIRED IMPORTED_TARGET yaml-cpp)
+    if(@AXON_WITH_MDNS@)
+        pkg_check_modules(AXON_AVAHI REQUIRED IMPORTED_TARGET avahi-core)
+    endif()
+    if(@AXON_WITH_RDMA@)
+        _axon_system_library(rdmacm NAMES rdmacm)
+        _axon_system_library(ibverbs NAMES ibverbs)
+    endif()
+endif()
+if(@AXON_WITH_CUDA@)
+    _axon_system_library(cuda_driver NAMES cuda libcuda.so.1)
+    _axon_system_library(cuda_blas_lib NAMES cublas libcublas.so.12 libcublas.so.13
+        HINTS "${AXON_CUDA_ROOT}" ENV CUDA_HOME ENV CUDA_PATH /usr/local/cuda
+        PATH_SUFFIXES lib64 lib cublas/lib)
+    _axon_system_library(cuda_fft_lib NAMES cufft libcufft.so.11 libcufft.so.12
+        HINTS "${AXON_CUDA_ROOT}" ENV CUDA_HOME ENV CUDA_PATH /usr/local/cuda
+        PATH_SUFFIXES lib64 lib cufft/lib)
+endif()
+
+include("${CMAKE_CURRENT_LIST_DIR}/axonTargets.cmake")
+if(TARGET axon::bulk AND NOT TARGET axon::net)
+    add_library(axon::net ALIAS axon::bulk)
+endif()
+foreach(_axon_part IN LISTS axon_FIND_COMPONENTS)
+    if(TARGET axon::${_axon_part})
+        set(axon_${_axon_part}_FOUND TRUE)
+    else()
+        set(axon_${_axon_part}_FOUND FALSE)
+    endif()
+endforeach()
+check_required_components(axon)

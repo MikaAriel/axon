@@ -109,6 +109,7 @@ public:
     [[nodiscard]] std::shared_ptr<memory::MemoryBudget> managed_budget() const;
     [[nodiscard]] Array borrow(ArrayDescriptor, std::shared_ptr<void> owner = {}) const;
     [[nodiscard]] Array empty(ArrayDescriptor, bool pinned = false) const;
+    [[nodiscard]] Array device_zeros(ArrayDescriptor) const;
     [[nodiscard]] Array constant(const Array&) const;
     void copy(const Array& from, Array& to) const;
     void cuda_operator(unsigned op, const Array& a, const Array& b, const Array& c,

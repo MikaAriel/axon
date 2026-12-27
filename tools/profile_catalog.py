@@ -15,9 +15,11 @@ import device_profile
 import rt_scaling
 
 ROOT = Path(__file__).resolve().parents[1] / "benchmarks"
-FOLDERS = {"device": "devices", "rt": "rt-scaling", "python": "python", "execution": "execution"}
+FOLDERS = {"device": "devices", "rt": "rt-scaling", "python": "python", "execution": "execution",
+           "panel": "panels"}
 HEADINGS = {"device": "Device measurements", "rt": "Real-time worker scaling",
-            "python": "Python workloads", "execution": "CUDA graph execution"}
+            "python": "Python workloads", "execution": "CUDA graph execution",
+            "panel": "Constant-matrix CPU panels"}
 
 
 def subset(obj, *keys):
@@ -89,7 +91,7 @@ def python_record(doc):
 def read_record(root, path, kind):
     raw = path.read_bytes()
     doc = json.loads(raw)
-    if doc["target"] != path.parent.name:
+    if kind != "panel" and doc["target"] != path.parent.name:
         raise ValueError("target differs from directory")
     if kind == "device":
         if not re.fullmatch(r"[0-9]{8}(T[0-9]{6}Z)?", path.stem):
@@ -112,6 +114,23 @@ def read_record(root, path, kind):
                  subset(key, "kernel_release", "runtime_sha256", "bindings_sha256", "polls", "calls"),
                  subset(key, "math_sha256", "m", "k", "n", "depth", "bits", "path", "io", "addresses"),
                  None, None)
+    elif kind == "panel":
+        # Keep the runtime's exact local record, including its fingerprint.
+        # A deployment key contains no human-readable host label or UTC clock.
+        import panel_profile
+        panel_profile.panels.check(doc)
+        key = doc["key"]
+        stamp, _, fingerprint = path.stem.partition("-")
+        if (doc["scope"] != "local" or not re.fullmatch(r"[0-9]{8}", stamp)
+                or fingerprint != doc["fingerprint"]):
+            raise ValueError("expected a dated local panel observation and matching fingerprint")
+        when = datetime.strptime(stamp, "%Y%m%d").date().isoformat()
+        hardware = dict(key["hardware"], allowed_cpus=key["affinity"])
+        runtime = dict(kernel_release=key["kernel"], runtime_build_id=key["runtime"],
+                       policy=key["policy"], calls=key["calls"])
+        numeric = dict(math_build_id=key["math"], precision=key["precision"], a=key["a"], b=key["b"],
+                       winner=doc["winner"], candidates=sorted(doc["runs"][0]["rows"]))
+        parts = (hardware, runtime, numeric, subset(key, "interpreter", "numpy", "build"), None)
     else:
         if doc["schema"] != "axon.python-profile.v1":
             raise ValueError("unexpected Python profile schema")
@@ -121,7 +140,7 @@ def read_record(root, path, kind):
             raise ValueError("filename differs from profile UTC timestamp")
     hardware, runtime, numeric, python, rt = parts
     evidence = dict(kind=kind, schema=doc["schema"], path=path.relative_to(root).as_posix(),
-                    target=doc["target"], recorded_utc=when, status=doc.get("status", "complete"),
+                    target=path.parent.name, recorded_utc=when, status=doc.get("status", "complete"),
                     sha256=hashlib.sha256(raw).hexdigest())
     if doc["schema"] == "axon.device-history.v1":
         evidence["limitations"] = doc["limitations"]
@@ -131,6 +150,10 @@ def read_record(root, path, kind):
     if kind == "execution":
         evidence["boot_token"] = doc["blocks"][0]["boot_token"]
         evidence["quick"] = doc["blocks"][0]["key"]["calls"] < 1000
+    if kind == "panel":
+        evidence["boot_token"] = doc["runs"][0]["boot"]
+        evidence["scope"] = doc["scope"]
+        evidence["fingerprint"] = doc["fingerprint"]
     return dict(hardware=hardware, runtime=runtime, numeric=numeric, python=python, rt=rt, evidence=evidence)
 
 
@@ -155,6 +178,10 @@ def catalog(root=ROOT, target=None, kind=None):
                 identity = (path.parent.name, row["evidence"]["recorded_utc"])
                 if key == "rt" and identity in seen:
                     raise ValueError("duplicate RT recording")
+                if key == "panel":
+                    identity = row["evidence"]["fingerprint"]
+                    if identity in seen:
+                        raise ValueError("duplicate panel recording")
                 seen.add(identity)
                 rows.append(row)
             except (AttributeError, ImportError, KeyError, TypeError, IndexError, OverflowError, ValueError) as exc:
@@ -169,6 +196,8 @@ def recorded_time(value):
         raise ValueError("invalid record timestamp")
     if re.fullmatch(r"\d{8}T\d{6}Z", value):
         return datetime.strptime(value, "%Y%m%dT%H%M%SZ").isoformat(" ")
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        return datetime.strptime(value, "%Y-%m-%d").date().isoformat()
     stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
     if stamp.tzinfo is None:
         raise ValueError("record timestamp requires a UTC offset")

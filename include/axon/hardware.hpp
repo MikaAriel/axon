@@ -57,8 +57,30 @@ struct Profile {
     [[nodiscard]] std::size_t worker_limit() const noexcept;
 };
 
+// The first allowed CPU's cache metadata. Unknown hints are zero. Sets
+// and ways are provided together only if the geometry matches L1D size.
+// Keep separate from Profile so existing snapshots and callers retain
+// their layout and device identifiers.
+struct CacheGeometry {
+    std::size_t l1d_line_bytes{}, l2_line_bytes{}, l3_line_bytes{};
+    std::size_t l1d_sets{}, l1d_ways{};
+    CacheSource l1d_geometry_source{};
+};
+
+// Logical CPUs grouped by the topology visible to the current kernel.
+// A hypervisor may expose virtual cores. No host isolation is implied.
+struct CoreGroup {
+    int package_id{}, die_id{-1}, core_id{};
+    std::vector<int> cpus;
+};
+
 // Call at setup or after changes to affinity or resource limits. Optional
 // metadata is best effort. Affinity errors propagate as in task::allowed_cpus.
 [[nodiscard]] Profile detect();
+[[nodiscard]] Profile detect(CacheGeometry&);
+// Reads cache metadata again. Prefer detect(geometry) during initial setup.
+[[nodiscard]] CacheGeometry cache_geometry(const Profile&);
+// Empty if topology is incomplete for any of the allowed logical CPUs.
+[[nodiscard]] std::vector<CoreGroup> core_groups(const Profile&);
 
 }  // namespace axon::hardware

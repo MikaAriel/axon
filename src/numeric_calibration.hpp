@@ -23,7 +23,7 @@ struct NumericCandidate {
     int (*run)(void*, bool validate, const void* a, const void* b, void* out) noexcept{};
     std::string fingerprint;  // identifies the actual implementation and its dependencies
     std::size_t extra_bytes{};  // known provider storage, for ties only
-    std::uint64_t prepare_ns{};
+    std::uint64_t prepare_ns{}, fingerprint_ns{};
 };
 
 // Provider IDs remain 1..3. Internal challengers are never used as
@@ -46,12 +46,17 @@ struct NumericCalibration {
 std::size_t numeric_calibration_bytes(const axon_numeric_options&, NumericAlignment = {}) noexcept;
 bool fits_numeric_budget(const RuntimeOptions&, const RuntimePlan&,
                          const axon_numeric_options&, NumericAlignment = {}) noexcept;
-// A hint can avoid loading modules on a miss. Never use it to execute or
-// trust cached timings before rechecking the actual module fingerprints.
-unsigned cached_providers(const RuntimeOptions&, const RuntimePlan&,
-    const axon_numeric_options&, const NumericCandidate&, NumericAlignment = {});
+// An index may only eliminate work. Any potential vendor win still requires
+// the complete comparison key, including every module fingerprint.
+struct ProviderHint {
+    unsigned mask{};
+    unsigned cost_mask{};
+    bool retain_axon{};
+};
+ProviderHint cached_providers(const RuntimeOptions&, const RuntimePlan&,
+    const axon_numeric_options&, const NumericCandidate&, NumericAlignment = {}, bool cold = true);
 void remember_providers(const RuntimeOptions&, const RuntimePlan&,
-    const axon_numeric_options&, const NumericCandidates&, NumericAlignment = {});
+    const axon_numeric_options&, const NumericCandidates&, const NumericCalibration&, NumericAlignment = {});
 NumericCalibration calibrate_numeric(const RuntimeOptions&, const RuntimePlan&,
     const axon_numeric_options&, const NumericCandidates&, NumericAlignment = {});
 

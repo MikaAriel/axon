@@ -310,40 +310,74 @@ std::string hint_key(const RuntimeOptions& o, const RuntimePlan& p, const Shape&
                      const NumericCandidate& own, NumericAlignment alignment) {
     Candidates candidates{};
     candidates[base] = own;
-    return "AXON-provider-index/3 " + cache_key(o, p, s, candidates, alignment);
+    return "AXON-provider-index/4 " + cache_key(o, p, s, candidates, alignment);
 }
 
-std::string encode_hint(const std::string& key, unsigned mask, const std::string& full) {
-    const auto body = key + std::to_string(mask) + "\n" + full;
+using Verification = std::array<std::uint64_t, 2>;
+std::string encode_hint(const std::string& key, unsigned mask, Verification costs, const std::string& full) {
+    const auto body = key + std::to_string(mask) + " " + std::to_string(costs[0]) + " " +
+                      std::to_string(costs[1]) + "\n" + full;
     return body + std::to_string(cache::checksum(body)) + "\n";
 }
 }
 
-unsigned cached_providers(const RuntimeOptions& o, const RuntimePlan& p, const Shape& s,
-                          const NumericCandidate& own, NumericAlignment alignment) {
-    if (o.cache_directory.empty()) return 0;
+ProviderHint cached_providers(const RuntimeOptions& o, const RuntimePlan& p, const Shape& s,
+                              const NumericCandidate& own, NumericAlignment alignment, bool cold) {
+    if (o.cache_directory.empty() || o.retune) return {};
     const auto key = hint_key(o, p, s, own, alignment);
-    const auto record = cache::load(o, key, key.size() + 256);
-    if (record.size() <= key.size() + 3 || record.back() != '\n') return 0;
+    const auto record = cache::load(o, key, key.size() + 320);
+    const auto header = record.find('\n', key.size());
+    if (header == std::string::npos || record.back() != '\n') return {};
     const auto end = record.rfind('\n', record.size() - 2);
-    if (end == std::string::npos || end < key.size() + 2) return 0;
-    const auto full = record.substr(key.size() + 2, end - key.size() - 1);
-    for (unsigned mask : {1u, 2u, 3u}) {
-        if (record != encode_hint(key, mask, full)) continue;
-        Candidates candidates{};
-        if (mask & 1) candidates[2] = own;
-        if (mask & 2) candidates[3] = own;
-        NumericCalibration trial;
-        if (restore(full, o, candidates, trial)) return mask;
+    if (end == std::string::npos || end <= header) return {};
+    const auto full = record.substr(header + 1, end - header);
+    std::istringstream in(record.substr(key.size(), header - key.size()));
+    in.imbue(std::locale::classic());
+    Verification costs{};
+    unsigned mask{};
+    if (!(in >> mask >> costs[0] >> costs[1]) || !mask || mask > 3 ||
+        record != encode_hint(key, mask, costs, full)) return {};
+    Candidates candidates{};
+    candidates[base] = own;
+    for (unsigned i : {2u, 3u}) {
+        if (!(mask & (1u << (i - 2)))) continue;
+        candidates[i] = own;
+        // A fresh Runtime will need to verify every dependency. Allow a
+        // twofold change in hashing speed and ignore all other startup costs.
+        candidates[i].prepare_ns = cold ? costs[i - 2] / 2 : 0;
     }
-    return 0;
+    NumericCalibration trial;
+    if (!restore(full, o, candidates, trial)) return {};
+    select(trial, candidates, o);
+    ProviderHint result;
+    for (unsigned i : {2u, 3u}) {
+        const auto bit = 1u << (i - 2);
+        if (trial.reasons[i] == "preparation_cost") result.cost_mask |= bit;
+        if (trial.reasons[i] == "selected" || trial.reasons[i] == "slower") result.mask |= bit;
+    }
+    result.retain_axon = !result.mask;
+    return result;
 }
 
 void remember_providers(const RuntimeOptions& o, const RuntimePlan& p, const Shape& s,
-                        const Candidates& candidates, NumericAlignment alignment) {
+                        const Candidates& candidates, const NumericCalibration& result,
+                        NumericAlignment alignment) {
     const auto key = hint_key(o, p, s, candidates[base], alignment);
     const unsigned mask = (candidates[2].run ? 1u : 0u) | (candidates[3].run ? 2u : 0u);
-    cache::save(o, key, encode_hint(key, mask, cache_key(o, p, s, candidates, alignment)));
+    if (mask == 3) {
+        // Each pair was measured against AXON independently. Bind these
+        // records to the actual provider digest, so replay never needs to
+        // trust an index or open a discarded provider to verify the other.
+        for (unsigned i : {2u, 3u}) {
+            Candidates pair{};
+            pair[base] = candidates[base];
+            pair[i] = candidates[i];
+            const auto id = cache_key(o, p, s, pair, alignment);
+            if (id.empty() || !cache::save(o, id, encode(id, result, pair))) return;
+        }
+    }
+    const Verification costs{candidates[2].fingerprint_ns, candidates[3].fingerprint_ns};
+    cache::save(o, key, encode_hint(key, mask, costs, cache_key(o, p, s, candidates, alignment)));
 }
 
 NumericCalibration calibrate_numeric(const RuntimeOptions& o, const RuntimePlan& p, const Shape& s,

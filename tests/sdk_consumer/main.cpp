@@ -11,6 +11,12 @@
 #if EXPECT_BULK != defined(AXON_HAS_BULK)
 #error "Bulk capability does not match the linked SDK"
 #endif
+#if defined(EXPECT_DB) && EXPECT_DB != defined(AXON_HAS_DB)
+#error "Database capability does not match the linked SDK"
+#endif
+#if defined(EXPECT_SHM) && EXPECT_SHM != defined(AXON_HAS_SHM_SLOTS)
+#error "Shared slot capability does not match the linked SDK"
+#endif
 
 // Use argument-dependent lookup to ensure the YAML loader is absent without Bulk.
 namespace axon::bulk { struct TestPath : std::string {}; }
@@ -28,6 +34,12 @@ bool roundtrip(const axon::bulk::Config& cfg) {
 #endif
 
 int main() {
+#ifdef AXON_HAS_SHM_SLOTS
+    try {
+        axon::bulk::SlotHub invalid({}, 1, {});
+        return 23;
+    } catch (const std::invalid_argument&) {}
+#endif
     auto shape = axon::numeric_options(AXON_NUMERIC_MATMUL, 32, 16);
     shape.m = shape.k = 16;
     if (axon::device::recommend({shape}).frame_payload_bytes != 1024) return 22;

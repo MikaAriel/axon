@@ -1,0 +1,102 @@
+[
+  {
+    "filename": "dgx-spark-gb10-128-f32-1000.json",
+    "fingerprint": "72b6fbeaa8da2e0ceb20e35f78361b46f6e890023051af01104a7df119cb4000",
+    "winner": "tile6",
+    "checks": [
+      {
+        "reason": "local",
+        "calls": 1000,
+        "variant": "tile6",
+        "verified": true
+      },
+      {
+        "reason": "cached",
+        "calls": 1000,
+        "variant": "tile6",
+        "verified": true
+      },
+      {
+        "reason": "cache_only",
+        "calls": 1001,
+        "variant": "default",
+        "verified": true
+      }
+    ]
+  },
+  {
+    "filename": "dgx-spark-gb10-128-f32-10000.json",
+    "fingerprint": "3791944ecdc2bd2c42d898ebf8fca44fa60db39eb312c859a7e3d6fde6afb927",
+    "winner": "tile6",
+    "checks": [
+      {
+        "reason": "local",
+        "calls": 10000,
+        "variant": "tile6",
+        "verified": true
+      },
+      {
+        "reason": "cached",
+        "calls": 10000,
+        "variant": "tile6",
+        "verified": true
+      },
+      {
+        "reason": "cache_only",
+        "calls": 10001,
+        "variant": "default",
+        "verified": true
+      }
+    ]
+  },
+  {
+    "filename": "dgx-spark-gb10-128-f64-1000.json",
+    "fingerprint": "3e2abed89ee598ac4c8a0860197fd96ce17130ac0d9248d835e29395f2f98f72",
+    "winner": "tile6",
+    "checks": [
+      {
+        "reason": "local",
+        "calls": 1000,
+        "variant": "tile6",
+        "verified": true
+      },
+      {
+        "reason": "cached",
+        "calls": 1000,
+        "variant": "tile6",
+        "verified": true
+      },
+      {
+        "reason": "cache_only",
+        "calls": 1001,
+        "variant": "default",
+        "verified": true
+      }
+    ]
+  },
+  {
+    "filename": "dgx-spark-gb10-128-f64-10000.json",
+    "fingerprint": "dbc6c9aab2dac8ba3e3b7a3dcc0af9af2f2c797cc7c4f3eacbc7576828bc0a13",
+    "winner": "tile6",
+    "checks": [
+      {
+        "reason": "local",
+        "calls": 10000,
+        "variant": "tile6",
+        "verified": true
+      },
+      {
+        "reason": "cached",
+        "calls": 10000,
+        "variant": "tile6",
+        "verified": true
+      },
+      {
+        "reason": "cache_only",
+        "calls": 10001,
+        "variant": "default",
+        "verified": true
+      }
+    ]
+  }
+]

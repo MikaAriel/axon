@@ -72,8 +72,11 @@ function(axon_cuda_engine)
     target_include_directories(axon_runtime SYSTEM PRIVATE
         "${_axon_cuda_runtime}" "${_axon_cuda_blas}" "${_axon_cuda_fft}"
         "${_axon_cuda_crt}" "${_axon_cuda_cccl}")
-    target_link_libraries(axon_runtime PRIVATE
-        "${_axon_cuda_driver}" "${_axon_cuda_blas_lib}" "${_axon_cuda_fft_lib}")
+    foreach(lib driver blas_lib fft_lib)
+        target_link_libraries(axon_runtime PRIVATE
+            "$<BUILD_INTERFACE:${_axon_cuda_${lib}}>"
+            "$<INSTALL_INTERFACE:axon::cuda_${lib}>")
+    endforeach()
     message(STATUS "AXON CUDA engine enabled (${_axon_cuda_runtime})")
     if(BUILD_TESTING AND CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
         add_executable(axon_cuda_engine_test tests/cuda_engine_test.cpp)

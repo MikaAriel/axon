@@ -332,6 +332,15 @@ Array ArrayContext::empty(Desc d, bool pin) const {
     return Array(std::move(p), d);
 }
 
+Array ArrayContext::device_zeros(Desc d) const {
+    require(d.device >= 0, "device allocation required");
+    auto result = empty(d);
+    // CudaEngine::allocate synchronizes the zero-fill before returning.
+    // Publish only this fresh allocation. empty() keeps its unwritten state.
+    result.storage_->generation.store(1);
+    return result;
+}
+
 void ArrayContext::copy(const Array& src, Array& dst) const {
     const auto& a = src.desc_;
     const auto& y = dst.desc_;

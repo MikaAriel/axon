@@ -1,6 +1,6 @@
 # Python에서 AXON 사용하기
 
-[README 예제](../README.md#python과-numpy-연동) · [수치 커널](numeric-kernels.ko.md) · [성능 비교 도구](../tools/benchmark_python.py)
+[README 예제](../README.md#python과-numpy-연동) · [자동 실행과 고정 행렬](automatic-runtime.ko.md) · [수치 커널](numeric-kernels.ko.md) · [성능 비교 도구](../tools/benchmark_python.py)
 
 Python이 입력을 준비하고 C++이 배열 단위로 계산한다. CPython 확장 모듈은 NumPy의 C API로 자료형, 크기, 정렬, 메모리 배치와 쓰기 권한을 확인한다. 지원하는 CPU 배열은 변환이나 중간 복사 없이 같은 프로세스에서 읽고 쓴다. 행렬·벡터 곱, 행렬곱, 1차원 FFT를 지원한다. CUDA 빌드는 행렬곱의 장치 선택과 전송 비용 측정도 지원한다.
 
@@ -21,7 +21,7 @@ export PYTHONPATH="$PWD/build-python/sdk/lib${PYTHONPATH:+:$PYTHONPATH}"
 python3 -c 'import axon; print(axon.__file__, axon.math_build_id)'
 ```
 
-개발 중에는 `PYTHONPATH`를 빌드 디렉터리로 지정해도 된다. 배포 시에는 같은 빌드의 `axon.*.so`, `libaxon_math.so`, `_axon_policy.py`, `_axon_environment.py`를 함께 둔다. CUDA 빌드는 대상 장비의 로더에서 cuBLAS와 cuFFT를 찾을 수 있어야 한다. 확장 모듈은 가져오기 시점에 수학 라이브러리의 빌드 ID를 확인한다. 서로 다른 Python 버전이나 CPU 아키텍처에는 각 환경에 맞게 빌드한다.
+개발 중에는 `PYTHONPATH`를 빌드 디렉터리로 지정해도 된다. 배포 시에는 같은 빌드의 `axon.*.so`, `libaxon_math.so`, `_axon_policy.py`, `_axon_planner.py`, `_axon_panels.py`, `_axon_resident.py`, `_axon_environment.py`를 함께 둔다. CUDA 빌드는 대상 장비의 로더에서 cuBLAS와 cuFFT를 찾을 수 있어야 한다. 확장 모듈은 가져오기 시점에 수학 라이브러리의 빌드 ID를 확인한다. 서로 다른 Python 버전이나 CPU 아키텍처에는 각 환경에 맞게 빌드한다.
 
 ## 입력과 출력
 
@@ -117,7 +117,10 @@ np.testing.assert_array_equal(plan.execute(), np.full((256, 1), 6, dtype=np.floa
 `Runtime`은 준비할 때 설정을 고른다. `execute()`는 같은 네이티브 객체를 호출한다. `out`을 지정하면 해당 배열을 쓰고, 생략하면 지정한 풀에서 출력 하나를 빌린다. 입력과 출력의 배치나 참조 수명에 관한 조건은 `axon.prepare_matmul`과 같다.
 
 - `expected_calls`는 이 계획을 사용할 횟수다. 해당 CPU 런타임에서 처음 계획을 준비할 때는 `cold_calls`, 이미 준비한 적이 있다면 `warm_calls`를 사용한다. 측정 범위 안에서 기준에 도달하면 `prepared`, 도달하지 못했거나 기준을 찾지 못했으면 `direct`를 선택한다. `direct`도 배열을 보관하며 호출마다 내장 커널을 선택한다. `prepared`는 커널과 실행 자원을 미리 준비한다.
-- 일치하는 규칙이 없거나 최대 측정 횟수를 넘으면 한 번만 쓸 때는 직접 실행하고, 반복할 때는 네이티브 계획을 만든다. 기본 설정은 미측정 조건에 내장 경로를 사용한다. 외부 제공자와 커널을 새로 비교하려면 별도 준비 과정에서 보정을 활성화한다.
+- 일치하는 규칙이 없거나 최대 측정 횟수를 넘으면 한 번만 쓸 때는 직접 실행하고, 반복할 때는 네이티브 계획을 만든다. 기본 CPU 경로는 내장 커널을 쓴다. 아래 두 조건에는 반복 횟수를 이용한 빠른 선택을 적용한다. 두 선택 모두 합성 입력으로 새 시험을 실행하지 않는다.
+  - 20회 이상 반복하는 연속 128³ 내장 계획은 AVX2·FMA 환경에서 가능하면 AVX-512 8행, 그 외에는 6행 직접 타일을 사용한다. B가 바뀌어도 다음 실행에 반영한다.
+  - 일반 `Runtime()`에서 두 2차원 배열의 M·N·K가 모두 256 이상이고 20회 이상 반복할 때 AVX2·FMA CPU는 설치된 AXON BLAS 모듈을 시도한다. AVX-512F가 있으면 oneMKL, 그 외에는 OpenBLAS를 먼저 시도하고, 둘 다 쓸 수 없으면 내장 경로로 돌아온다. CPU wheel은 내장 커널만 제공한다. `profile="off"`, 고정 풀, 실시간 모드, 별도 메모리·시간 제한에는 이 기본 BLAS 선택을 적용하지 않는다. 명시적으로 외부 비교를 요청한 경우에는 해당 정책을 따른다.
+  - `json.loads(plan.diagnostics())`의 `reason="dense_blas"`는 위 규칙으로 BLAS를 선택한 경우다. `measured`는 비교 결과로 선택한 경우다. `calibration_peak_bytes`가 0이어도 공급자 자체의 내부 메모리와 초기화 비용이 있을 수 있다.
 - `method="prepared"` 또는 `"direct"`, `provider="axon"`, `"auto"`, `"openblas"`, `"onemkl"`을 지정하면 CPU 프로파일보다 우선한다. 직접 실행에는 내장 AXON만 쓸 수 있다. 제공자나 커널이 측정 당시와 달라지면 검토한 준비 경로의 생성을 거부한다. `plan.diagnostics()`는 JSON 문자열이다. 로컬 라이브러리 경로가 포함될 수 있어 공개 파일에 그대로 붙이지 않는다.
 - `device="cpu"`가 기본이다. CUDA 빌드에서 `device="cuda"`는 0번 장치에 실행을 요청한다. `device="auto"`는 준비 중 합성 배열로 CPU와 CUDA를 비교한다. 초기화, 첫 실행, 반복 실행, 호스트 전송 및 예상 호출 횟수를 반영한다. 독립적인 3차원 오른쪽 입력은 이 두 경로에서 지원하지 않는다. 장치가 없거나 보정 예산이 부족하면 오류를 반환한다. 실행 중에 장치를 바꾸지 않는다.
 - `realtime=True`는 명시한 출력이나 고정 풀이 필요하다. CPU 내장 계획을 준비하고 Python 프로파일 읽기와 장치 비교를 생략한다. Python 스케줄링과 GIL 재획득 시간은 여전히 포함된다. 마감 검증에는 [네이티브 RT 도구](../tools/rt_scaling.py)를 사용한다.
@@ -153,6 +156,7 @@ np.testing.assert_array_equal(again.execute(), a @ b)
 
 - `cache_directory`는 실행 사용자가 소유하고 다른 사용자가 쓸 수 없는 기존 디렉터리다. 경로만 설정하면 자동 선택 시 기록을 읽는다. `cache_only=True`는 명시적 자동 공급자 선택에서도 새 보정을 막는다. 기록은 C++ 수치 캐시와 공유한다. 검토한 Python 프로파일과는 저장 형식과 용도가 다르다.
 - `calibrate=True`는 일치하는 프로파일이 없는 반복 작업에서 공급자 비교를 허용한다. `tune_kernels=True`는 내장 커널 비교를 추가한다. 경로를 지정하지 않고 커널 비교를 요청해도 준비 중 보정이 발생할 수 있다. 호출 수가 20회 미만이면 새 수치 비교를 생략한다. 일치하는 프로파일보다 특정 공급자 비교를 우선하려면 `provider="auto"`를 명시한다.
+- 캐시를 읽을 때 내장 구현과 각 공급자의 비교 기록을 따로 확인한다. 연산과 호출 기준 미달이거나 새 런타임에서 예상 절감 시간이 과거 파일 지문 검증 시간의 절반에도 못 미치면 해당 모듈을 열지 않는다. 한 번이라도 파일 지문을 보관한 런타임은 검증 비용 추정을 생략한다. 내장 경로를 유지하면 `cached_reference`, 검증 비용으로 제외한 후보에는 `verification_cost`가 표시된다. 외부 모듈을 실제 선택할 때는 파일 지문을 다시 확인한다. 소스나 빌드가 바뀌면 이전 측정 기록이 일치하지 않을 수 있다.
 - `prepare_budget_us`의 기본값 0은 시간 제한 없음이다. 양수는 보정 중 선택 작업에 적용하는 협력적 한도다. 모듈 로딩을 강제로 중단하지 않는다. 새 프로세스에서 대형 BLAS 파일 지문을 검증하는 비용도 고려한다. RT 모드는 디스크 보정과 장치 선택을 허용하지 않는다.
 - [종단간 측정](benchmark-python-total.ko.md)은 새 프로세스에서 첫 준비와 반복 준비, 실행 및 해제 시간을 나눠 기록한다. [CUDA 메모리와 그래프](python-device.ko.md)는 고정 호스트 메모리와 장치 상주 배열을 설명한다.
 

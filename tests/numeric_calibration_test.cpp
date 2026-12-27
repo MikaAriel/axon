@@ -301,10 +301,25 @@ void cached(Profile profile = Profile::balanced) {
         return;
     }
     check(fixture(win, win).selected == 3);  // equal timings, lower memory
+    c[3].fingerprint_ns = 1000;
+    remember_providers(o, p, matrix(), c, tune());
+    auto hint = [&] { return cached_providers(o, p, matrix(), c[1]); };
+    check(hint().mask == 3 && !hint().retain_axon);
     o.cache_only = true;
     o.expected_calls = 25;
     c[2].prepare_ns = c[3].prepare_ns = 126;
     check(fixture(win, win).selected == 1);
+    check(hint().mask == 1 && hint().cost_mask == 2);
+    check(cached_providers(o, p, matrix(), c[1], {}, false).mask == 3);
+    auto pair = c;
+    pair[3] = {};
+    pair[2].prepare_ns = 0;
+    const auto alone = calibrate_numeric(o, p, matrix(), pair);
+    check(alone.cache == CacheStatus::hit && alone.selected == 2);
+    pair[2].fingerprint += "-updated";
+    check(calibrate_numeric(o, p, matrix(), pair).skipped == "cache_miss");
+    o.expected_calls = 101;
+    check(hint().mask == 3);
     o.expected_calls = 26;
     check(fixture(win, win).selected == 3);
     o.expected_calls = 0;
@@ -319,9 +334,12 @@ void cached(Profile profile = Profile::balanced) {
     auto refused = fixture(tail, wins);
     check(refused.cache == CacheStatus::hit && refused.selected == 1);
     check(refused.reasons[2] == "dispatch_threshold" && refused.reasons[3] == "dispatch_threshold");
+    check(!hint().mask && hint().retain_axon);
+    check(!cached_providers(o, p, matrix(), c[1], {4, 0, 0}).mask);
     wins.wins = 21;
     check(fixture(wins, win).cache == CacheStatus::written);
     std::ofstream(path) << "corrupt";
+    check(!hint().mask && !hint().retain_axon);
     check(tune().cache == CacheStatus::written);
     c[3].fingerprint += "-new";
     check(tune().cache == CacheStatus::written);

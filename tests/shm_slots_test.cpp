@@ -1,9 +1,11 @@
 #include <axon/net/shm_slots.hpp>
+#include "../src/net/slot_window.hpp"
 
 #include <array>
 #include <cerrno>
 #include <future>
 #include <latch>
+#include <limits>
 #include <source_location>
 #include <stdexcept>
 #include <sys/mman.h>
@@ -39,6 +41,49 @@ void fill(std::span<std::byte> dst) {
 std::uint64_t inspect(axon::context, Bytes bytes) {
     for (auto b : bytes) check(b == std::byte{11});
     return bytes.size();
+}
+
+void sequence_boundary() {
+    using axon::bulk::detail::SlotWindow;
+    constexpr auto wrap = std::uint64_t{1} << 32;
+    constexpr auto last = std::numeric_limits<std::uint64_t>::max();
+    for (std::size_t slots : {1, 3, 32}) {
+        // Prime every slot, fill the window across a zero marker and drain it.
+        SlotWindow sender{wrap - slots - 1, wrap - slots - 1}, reader = sender;
+        std::array<std::uint32_t, 32> marks{};
+        std::array<Loan, 32> pending{};
+        for (int round = 0; round < 4; ++round) {
+            for (std::size_t i = 0; i < slots; ++i) {
+                const auto loan = sender.issue(7, slots, 64);
+                check(!sender.full(slots) && loan.sequence == sender.next);
+                check(marks[loan.slot] != sender.marker());
+                marks[loan.slot] = sender.marker();
+                pending[i] = loan;
+                ++sender.next;
+            }
+            check(sender.full(slots));
+            for (std::size_t i = 0; i < slots; ++i) {
+                const auto loan = pending[i];
+                check(reader.matches(loan, 7, slots, 64) && reader.marker() == marks[loan.slot]);
+                check((reader.marker() == 0) == (loan.sequence == wrap));
+                auto stale = loan;
+                stale.sequence ^= wrap;  // Same low word, different DATA/ACK.
+                check(!reader.matches(stale, 7, slots, 64));
+                check(!sender.matches_ack(stale, 7, slots, 64));
+                check(sender.matches_ack(loan, 7, slots, 64));
+                ++reader.next;
+                ++sender.oldest;
+            }
+            check(sender.idle());
+        }
+    }
+    SlotWindow end{last - 1, last - 1};
+    const auto loan = end.issue(7, 3, 64);
+    check(!end.exhausted() && end.matches(loan, 7, 3, 64));
+    ++end.next;
+    check(end.exhausted() && !end.idle() && end.matches_ack(loan, 7, 3, 64));
+    ++end.oldest;
+    check(end.idle() && end.exhausted() && !end.matches(loan, 7, 3, 64));
 }
 
 void two_processes() {
@@ -188,6 +233,7 @@ void abrupt_exit() {
 }
 
 int main() {
+    sequence_boundary();
     two_processes();
     abrupt_exit();
     timeout_isolates_reader();

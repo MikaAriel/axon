@@ -1,0 +1,5 @@
+# Keep the measurements visible in the repository and out of language statistics.
+benchmarks/**/*.json linguist-generated=true
+benchmarks/**/*.csv linguist-generated=true
+benchmarks/**/*.log linguist-generated=true
+benchmarks/**/*.sha256 linguist-generated=true

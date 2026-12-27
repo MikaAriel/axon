@@ -8,6 +8,9 @@ import numpy as np
 import axon
 import _axon_environment
 import _axon_policy
+import _axon_panels
+import _axon_planner
+import _axon_resident
 import axon_execution
 
 
@@ -16,7 +19,7 @@ class InstalledWheel(unittest.TestCase):
         package = distribution("axon-runtime")
         payload = {f.locate().resolve() for f in package.files
                    if ".dist-info" not in f.parts[0] and "__pycache__" not in f.parts}
-        modules = (axon, _axon_environment, _axon_policy, axon_execution)
+        modules = (axon, _axon_environment, _axon_policy, _axon_panels, _axon_planner, _axon_resident, axon_execution)
         expected = {Path(module.__file__).resolve() for module in modules}
         expected.add(Path(axon.__file__).with_name("libaxon_math.so").resolve())
         self.assertEqual(payload, expected)

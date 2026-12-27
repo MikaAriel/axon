@@ -1,0 +1,25 @@
+host,target,gpu,mode,median_total_ns,median_p99_ns,misses,decision,applied
+v100,xeon-e5-2696-v4-kvm-v100,Tesla V100-SXM2-16GB,python,545261011.5,294038.5,7,baseline,chained
+v100,xeon-e5-2696-v4-kvm-v100,Tesla V100-SXM2-16GB,staged,479309101.5,212786.5,6,qualified,chained
+v100,xeon-e5-2696-v4-kvm-v100,Tesla V100-SXM2-16GB,chained,438651372.5,168155.0,6,qualified,chained
+v100,xeon-e5-2696-v4-kvm-v100,Tesla V100-SXM2-16GB,replay,402961180.0,126524.5,6,insufficient_savings,chained
+rtx2080ti,xeon-e5-2696-v4-kvm-2080ti,NVIDIA GeForce RTX 2080 Ti,python,556738622.0,261108.0,6,baseline,chained
+rtx2080ti,xeon-e5-2696-v4-kvm-2080ti,NVIDIA GeForce RTX 2080 Ti,staged,494385070.0,196910.0,6,qualified,chained
+rtx2080ti,xeon-e5-2696-v4-kvm-2080ti,NVIDIA GeForce RTX 2080 Ti,chained,458515559.5,149405.5,6,qualified,chained
+rtx2080ti,xeon-e5-2696-v4-kvm-2080ti,NVIDIA GeForce RTX 2080 Ti,replay,429816672.5,141751.5,6,insufficient_savings,chained
+xeon,xeon-w3-2423-a4000-0,NVIDIA RTX A4000,python,351796807.0,109846.0,6,baseline,chained
+xeon,xeon-w3-2423-a4000-0,NVIDIA RTX A4000,staged,335616762.0,98259.5,6,insufficient_savings,chained
+xeon,xeon-w3-2423-a4000-0,NVIDIA RTX A4000,chained,312674887.0,71311.0,6,qualified,chained
+xeon,xeon-w3-2423-a4000-0,NVIDIA RTX A4000,replay,305960053.0,68459.5,7,more_misses,chained
+xeon,xeon-w3-2423-a4000-2,NVIDIA RTX A4000,python,346544263.5,110460.5,6,baseline,chained
+xeon,xeon-w3-2423-a4000-2,NVIDIA RTX A4000,staged,337973684.5,98755.5,6,insufficient_savings,chained
+xeon,xeon-w3-2423-a4000-2,NVIDIA RTX A4000,chained,309991713.5,73827.0,6,qualified,chained
+xeon,xeon-w3-2423-a4000-2,NVIDIA RTX A4000,replay,304940461.5,63804.0,6,too_few_wins,chained
+xeon,xeon-w3-2423-blackwell-1,NVIDIA RTX PRO 4000 Blackwell,python,534404844.0,96955.5,6,baseline,python
+xeon,xeon-w3-2423-blackwell-1,NVIDIA RTX PRO 4000 Blackwell,staged,527461375.0,83456.5,6,insufficient_savings,python
+xeon,xeon-w3-2423-blackwell-1,NVIDIA RTX PRO 4000 Blackwell,chained,496524067.0,51371.5,6,insufficient_savings,python
+xeon,xeon-w3-2423-blackwell-1,NVIDIA RTX PRO 4000 Blackwell,replay,499525125.5,51511.0,6,insufficient_savings,python
+spark,dgx-spark-gb10,NVIDIA GB10,python,491410714.5,235959.5,6,baseline,python
+spark,dgx-spark-gb10,NVIDIA GB10,staged,493222804.0,229519.5,6,too_few_wins,python
+spark,dgx-spark-gb10,NVIDIA GB10,chained,468239300.5,438895.0,31,too_few_wins,python
+spark,dgx-spark-gb10,NVIDIA GB10,replay,463683814.0,210288.0,10,insufficient_savings,python

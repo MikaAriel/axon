@@ -21,7 +21,7 @@ stage/bin/axon_profile --profile embedded --backend serial \
 ```
 
 * 설치한 SDK는 애플리케이션 구성 시 `-DCMAKE_PREFIX_PATH=/설치/경로`로 찾는다. CMake에서 `find_package(axon CONFIG REQUIRED)`와 `target_link_libraries(my_app PRIVATE axon::axon)`을 사용한다. C++23 컴파일러와 해당 OS의 C++ 표준 라이브러리가 필요하다.
-* `AXON_WITH_BULK=OFF`인 독립 빌드에서 SDK를 설치할 수 있다. [DB 모듈](database.ko.md)을 켜면 선택한 드라이버가 포함된 `axon::db`와 `axon::db_array`, `axon::db_worker`도 내보낸다. PostgreSQL이나 SQLite를 켜면 `bin/axon_db_profile`도 설치된다.
+* 독립 빌드에서는 Bulk 사용 여부와 관계없이 [SDK](packaging.ko.md)를 설치할 수 있다. [DB 모듈](database.ko.md)을 켜면 선택한 드라이버가 포함된 `axon::db`와 `axon::db_array`, `axon::db_worker`도 내보낸다. PostgreSQL이나 SQLite를 켜면 `bin/axon_db_profile`도 설치된다.
 * `tools/package_board.sh build/board board.tar.gz`는 헤더·라이브러리·진단 도구와 CMake 설정을 묶고 SHA-256 파일을 만든다. `AXON_WITH_OPENBLAS=ON`으로 빌드한 경우 같은 소스의 LICENSE를 세 번째 인수로 주면 전용 OpenBLAS 모듈도 넣는다. oneMKL과 TBB는 이 압축 도구의 대상에서 제외했다.
 * `AXON_CPU_TARGET=PORTABLE`이 기본값이다. x86-64 기본 ISA와 별개로 함수별 AVX2·FMA 등을 선택한다. 교차 빌드에서는 툴체인이 ABI와 부동소수점 방식을 정하고 `AXON_CPU_TUNE=cortex-a53` 등으로 스케줄링만 지정한다. ARMv7 hard-float 시험은 `-march=armv7-a -mfloat-abi=hard -mfpu=vfpv3-d16`과 `cortex-a7`을 사용했다.
 * `AXON_CPU_TARGET=NATIVE`는 같은 기기 전용이다. `AXON_ENABLE_IPO=ON`과 GCC의 `AXON_PGO=GENERATE` 또는 `USE`는 각각 실험용이다. PGO는 `axon_math`에만 적용한다. GENERATE 빌드로 실제 입력을 실행하고 같은 빌드 디렉터리와 `AXON_PGO_DIR`에서 USE로 재구성한다. 누락되거나 소스가 바뀐 프로필은 거부한다. 측정 캐시의 키는 빌드와 대상에 따라 달라진다.

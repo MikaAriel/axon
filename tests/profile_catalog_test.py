@@ -7,10 +7,47 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import profile_catalog as index
+import benchmark_archive as archive
+
+
+class ArchiveTest(unittest.TestCase):
+    def test_reproducible_snapshot_and_source_changes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            names = ["benchmarks/A.json", "benchmarks/B.csv"]
+            (root / "benchmarks").mkdir()
+            for name in names:
+                (root / name).write_text(name)
+            a, b = root / "a.zip", root / "b.zip"
+            archive.pack(a, root, names)
+            archive.pack(b, root, names)
+            self.assertEqual(a.read_bytes(), b.read_bytes())
+            self.assertEqual(archive.verify(a, root, names), 2)
+            (root / names[0]).write_text("change")
+            with self.assertRaisesRegex(ValueError, "source changed"):
+                archive.verify(a, root, names)
+            self.assertEqual(archive.verify(a), 2)
+            with self.assertRaises(FileExistsError):
+                archive.pack(a, root, names)
+            with self.assertRaises(ValueError):
+                archive.verify(a, root, names[1:])
+
+    def test_reject_invalid_paths_and_manifest(self):
+        for name in ("benchmarks/../README.md", "profiles/test", "/benchmarks/test", "benchmarks/a\\b"):
+            with self.assertRaises(ValueError):
+                archive.validate_names([name])
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "test.zip"
+            with zipfile.ZipFile(dest, "w") as z:
+                z.writestr(archive.info("benchmarks/test"), b"new")
+                z.writestr(archive.info(archive.MANIFEST), archive.manifest({}))
+            with self.assertRaisesRegex(ValueError, "manifest mismatch"):
+                archive.verify(dest)
 
 
 class ProfileCatalogTest(unittest.TestCase):
@@ -95,6 +132,38 @@ class ProfileCatalogTest(unittest.TestCase):
         self.assertIn("gemm", sample["numeric"]["workload"])
         self.assertEqual(sample["numeric"]["kernels"], ["avx2_fma"])
         self.assertIsNone(sample["python"])
+
+    def test_panel_records_are_local_and_bound_to_their_raw_data(self):
+        rows = index.catalog(kind="panel")
+        self.assertTrue(rows)
+        for row in rows:
+            source = row["evidence"]
+            self.assertEqual(source["scope"], "local")
+            self.assertIn(row["numeric"]["winner"], row["numeric"]["candidates"])
+            self.assertTrue(source["boot_token"])
+            self.assertGreaterEqual(row["runtime"]["calls"], 20)
+        original = Path(rows[0]["evidence"]["path"])
+        raw = (index.ROOT / original).read_bytes()
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / original
+            dest.parent.mkdir(parents=True)
+            dest.write_bytes(raw)
+            self.assertEqual(index.catalog(tmp, kind="panel"), rows[:1])
+            duplicate = dest.parent.parent / "other" / dest.name
+            duplicate.parent.mkdir()
+            duplicate.write_bytes(raw)
+            with self.assertRaisesRegex(ValueError, "duplicate panel"):
+                index.catalog(tmp)
+            duplicate.unlink()
+            changed = json.loads(raw)
+            changed["key"]["calls"] += 1
+            dest.write_text(json.dumps(changed))
+            with self.assertRaisesRegex(ValueError, "fingerprint"):
+                index.catalog(tmp)
+            dest.write_bytes(raw)
+            dest.rename(dest.with_name("20261227-unrelated.json"))
+            with self.assertRaisesRegex(ValueError, "fingerprint"):
+                index.catalog(tmp)
 
     def test_bad_sources_fail_closed(self):
         for kind, field in (("device", "summary"), ("rt", "blocks")):

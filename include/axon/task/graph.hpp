@@ -33,6 +33,11 @@ public:
     ArrayGraphPlan(const ArrayContext&, std::span<const ArrayNode>,
                    std::span<const Array> inputs, const Array& output,
                    unsigned slots = 1, bool bulk = false);
+    // Select a scheduling mode for this plan only. The context, device
+    // allocations and default mode of other plans remain unchanged.
+    ArrayGraphPlan(const ArrayContext&, std::span<const ArrayNode>,
+                   std::span<const Array> inputs, const Array& output,
+                   unsigned slots, bool bulk, ArrayGraphMode mode);
     [[nodiscard]] int try_execute(std::span<const Array>, Array& output) const;
     [[nodiscard]] std::size_t intermediate_bytes_per_slot() const noexcept;
     [[nodiscard]] std::string diagnostics() const;

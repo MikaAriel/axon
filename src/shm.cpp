@@ -1,6 +1,8 @@
 #include "net/shm.hpp"
+#include "net/constraints.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <climits>
 #include <cstring>
@@ -35,7 +37,11 @@ struct Fd {
     explicit Fd(int fd = -1) : value(fd) {}
     Fd(const Fd&) = delete;
     Fd& operator=(const Fd&) = delete;
-    ~Fd() { if (value >= 0) ::close(value); }
+    ~Fd() { reset(); }
+    void reset(int fd = -1) noexcept {
+        if (value >= 0) ::close(value);
+        value = fd;
+    }
     int value;
 };
 
@@ -67,20 +73,17 @@ bool same_user(int socket) {
            length == sizeof(credentials) && credentials.uid == ::geteuid();
 }
 
-// The listener's stop descriptor also interrupts an idle accepted connection.
-bool readable(int socket, int stop, Clock::time_point deadline) {
-    pollfd events[]{{socket, POLLIN, 0}, {stop, POLLIN, 0}};
+bool poll_until(std::span<pollfd> events, Clock::time_point deadline) {
     for (;;) {
         int timeout = -1;
         if (deadline != Clock::time_point::max()) {
             const auto now = Clock::now();
-            if (now >= deadline) return false;
-            auto ms = std::chrono::ceil<std::chrono::milliseconds>(deadline - now).count();
+            auto ms = std::chrono::ceil<std::chrono::milliseconds>(std::max(deadline - now, Clock::duration::zero())).count();
             timeout = static_cast<int>(std::min<decltype(ms)>(ms, INT_MAX));
         }
-        int n = ::poll(events, 2, timeout);
+        int n = ::poll(events.data(), events.size(), timeout);
         if (n < 0 && errno == EINTR) continue;
-        return n > 0 && !events[1].revents && (events[0].revents & POLLIN);
+        return n >= 0;
     }
 }
 
@@ -182,19 +185,53 @@ struct ShmListener::State {
     }
 
     void run() const noexcept {
-        while (readable(server.value, stop.value, Clock::time_point::max())) {
-            Fd client(::accept4(server.value, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC));
-            if (client.value < 0) {
-                if (errno == EINTR || errno == EAGAIN || errno == ECONNABORTED) continue;
-                return;
+        // A parked connection cannot block other producers. Bound both the
+        // descriptor count and the lifetime of an idle or silent client.
+        std::array<Fd, max_pending> clients;
+        std::array<Clock::time_point, max_pending> expires{};
+        std::array<pollfd, max_pending + 2> events{};
+        Clock::time_point resume{};
+        events[0] = {stop.value, POLLIN, 0};
+        for (;;) {
+            auto until = Clock::time_point::max();
+            auto free = clients.size();
+            for (std::size_t i = 0; i < clients.size(); ++i) {
+                events[i + 2] = {clients[i].value, POLLIN, 0};
+                if (clients[i].value < 0) free = i;
+                else until = std::min(until, expires[i]);
             }
-            if (!same_user(client.value) ||
-                !readable(client.value, stop.value, Clock::now() + std::chrono::seconds(1)))
+            const bool paused = resume > Clock::now();
+            if (paused) until = std::min(until, resume);
+            events[1] = {paused || free == clients.size() ? -1 : server.value, POLLIN, 0};
+            if (!poll_until(events, until) || events[0].revents) return;
+            for (std::size_t i = 0; i < clients.size(); ++i) {
+                auto& client = clients[i];
+                if (client.value < 0) continue;
+                const auto ready = events[i + 2].revents;
+                if (Clock::now() >= expires[i] || (ready && !(ready & POLLIN))) {
+                    client.reset();
+                    continue;
+                }
+                if (!(ready & POLLIN)) continue;
+                unsigned char accepted = 0;
+                try { accepted = stage(client.value, handle); }
+                catch (...) { /* Reject only this ticket. */ }
+                if (::send(client.value, &accepted, 1, MSG_NOSIGNAL) != 1 || !accepted)
+                    client.reset();
+                else expires[i] = Clock::now() + StagingSession::idle;
+            }
+            if (!events[1].revents) continue;
+            if (!(events[1].revents & POLLIN)) return;
+            const int fd = ::accept4(server.value, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC);
+            if (fd < 0) {
+                const auto error = accept_error(errno);
+                if (error == AcceptError::fatal) return;
+                if (error == AcceptError::backoff) resume = Clock::now() + std::chrono::milliseconds(10);
                 continue;
-            unsigned char accepted = 0;
-            try { accepted = stage(client.value, handle); }
-            catch (...) { /* Invalid descriptors and handler failures reject only this ticket. */ }
-            ::send(client.value, &accepted, 1, MSG_NOSIGNAL);
+            }
+            clients[free].reset(fd);
+            if (!same_user(fd)) clients[free].reset();
+            else expires[free] = Clock::now() + StagingSession::idle;
         }
     }
 };
@@ -210,7 +247,7 @@ ShmListener::ShmListener(const std::string& path, Ticketed, DescriptorHandler ha
 ShmListener::~ShmListener() = default;
 
 void send_shm(const std::string& path, std::string_view token,
-              std::span<const std::byte> payload, Clock::time_point deadline) {
+              std::span<const std::byte> payload, Clock::time_point deadline, StagingSession* session) {
     if (token.size() != ticket_size || payload.empty() || payload.size() > max_size)
         throw std::invalid_argument("invalid shm ticket or payload size");
     check_time(deadline);
@@ -223,11 +260,11 @@ void send_shm(const std::string& path, std::string_view token,
         payload = payload.subspan(static_cast<std::size_t>(n));
     }
     checked(::fcntl(fd.value, F_ADD_SEALS, seals), "seal memfd");
-    send_shm_fd(path, token, fd.value, deadline);
+    send_shm_fd(path, token, fd.value, deadline, session);
 }
 
 void send_shm_fd(const std::string& path, std::string_view token,
-                 int sealed_fd, Clock::time_point deadline) {
+                 int sealed_fd, Clock::time_point deadline, StagingSession* session) {
     if (token.size() != ticket_size) throw std::invalid_argument("invalid shm ticket");
     check_time(deadline);
     sealed_size(sealed_fd);
@@ -235,8 +272,16 @@ void send_shm_fd(const std::string& path, std::string_view token,
     struct stat st{};
     if (::lstat(path.c_str(), &st) < 0 || !S_ISSOCK(st.st_mode) || st.st_uid != ::geteuid())
         throw std::runtime_error("missing or untrusted shm socket");
-    Fd client(open_socket());
-    checked(::connect(client.value, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)), "connect shm");
+    Fd client(session ? session->take(st.st_dev, st.st_ino, ::close) : -1);
+    if (client.value >= 0) {
+        // Discard a peer that closed or sent unsolicited data while idle.
+        pollfd event{client.value, POLLIN, 0};
+        if (::poll(&event, 1, 0) != 0) client.reset();
+    }
+    if (client.value < 0) {
+        client.reset(open_socket());
+        checked(::connect(client.value, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)), "connect shm");
+    }
     if (!same_user(client.value)) throw std::runtime_error("untrusted shm peer");
     iovec data{const_cast<char*>(token.data()), token.size()};
     alignas(cmsghdr) char control[CMSG_SPACE(sizeof(int))]{};
@@ -251,11 +296,14 @@ void send_shm_fd(const std::string& path, std::string_view token,
     h->cmsg_len = CMSG_LEN(sizeof(int));
     std::memcpy(CMSG_DATA(h), &sealed_fd, sizeof(int));
     check_time(deadline);
+    const auto sent = Clock::now();
     if (::sendmsg(client.value, &packet, MSG_NOSIGNAL) != ticket_size)
         throw std::runtime_error("shm descriptor send failed");
     unsigned char ack[2]{};
-    if (!readable(client.value, -1, deadline) || Clock::now() >= deadline ||
+    pollfd event{client.value, POLLIN, 0};
+    if (!poll_until({&event, 1}, deadline) || !(event.revents & POLLIN) || Clock::now() >= deadline ||
         ::recv(client.value, ack, sizeof(ack), 0) != 1 || ack[0] != 1)
         throw std::runtime_error("shm staging rejected or not acknowledged");
+    if (session) session->save(std::exchange(client.value, -1), st.st_dev, st.st_ino, ::close, sent);
 }
 }  // namespace axon::bulk::detail

@@ -205,6 +205,46 @@ void try_shared_fft(const Runtime& rt) {
 }
 #endif
 
+void dense_dispatch() {
+    auto shape = numeric_options(AXON_NUMERIC_MATMUL, 32, 512);
+    shape.m = shape.k = shape.n;
+    RuntimeOptions options{.backend=Parallel::serial, .expected_calls=1000, .numeric_only=true};
+    Runtime runtime(options);
+    runtime.initialize();
+    const auto& hw = runtime.plan().hardware;
+    for (unsigned offset : {0u, 16u}) {
+        const NumericAlignment alignment{offset, offset, offset};
+        if (!offset && !(hw.avx2 && hw.fma)) continue; // no large synthetic trial on a board
+        const auto p = runtime.prepare_numeric(shape, alignment);
+        check(p.requirements().calibration_bytes == 4194304 + offset);
+        check(p.diagnostics().contains(R"("calibration_peak_bytes":0)"));
+#if defined(EXPECT_OPENBLAS) || defined(EXPECT_ONEMKL)
+        if (hw.avx2 && hw.fma) {
+            check(p.provider() != AXON_NUMERIC_AXON);
+            check(p.diagnostics().contains(R"("reason":"dense_blas")"));
+        }
+#else
+        check(p.provider() == AXON_NUMERIC_AXON);
+#endif
+    }
+    const NumericAlignment misaligned{16, 16, 16};
+    check(runtime.prepare_numeric(shape, misaligned, 1).provider() == AXON_NUMERIC_AXON);
+    for (unsigned i = 0; i < 5; ++i) {
+        auto restricted = options;
+        if (i == 0) {
+            restricted.pool_policy = PoolPolicy::required;
+            restricted.memory_budget = restricted.frame_bytes;
+        }
+        if (i == 1) restricted.cache_only = true;
+        if (i == 2) restricted.calibration_budget_bytes = 0;
+        if (i == 3) restricted.optimization = Optimization::manual;
+        if (i == 4) restricted.prepare_budget_us = 1;
+        Runtime rt(restricted);
+        rt.initialize();
+        check(rt.prepare_numeric(shape, misaligned).provider() == AXON_NUMERIC_AXON);
+    }
+}
+
 void cache_replay() {
     auto shape = numeric_options(AXON_NUMERIC_MATMUL, 32, 1024);
     shape.m = shape.k = shape.n;
@@ -350,6 +390,7 @@ void policy() {
 
 int main() {
     policy();
+    dense_dispatch();
     cache_replay();
     threaded_policy();
     Runtime rt({.calibration_budget_bytes=65536, .backend=Parallel::serial});

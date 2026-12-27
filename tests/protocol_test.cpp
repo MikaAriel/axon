@@ -56,7 +56,8 @@ int main() {
     hello.set_deadline(WallClock::now() + 5s);
     v1::Capabilities caps;
     check(stub->Hello(&hello, {}, &caps).ok());
-    check(caps.extra() == v1::SHM && caps.generation().size() == 32);
+    check(caps.extra() == v1::SHM && caps.generation().size() == 32 && caps.reusable_staging());
+    check(!v1::Capabilities{}.reusable_staging()); // Legacy Hello defaults to one transfer.
 
     auto reserve = [&](const std::string& generation, v1::Path path, std::size_t size,
                        Code expected, WallClock::time_point until = WallClock::now() + 5s) {

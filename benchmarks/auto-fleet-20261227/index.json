@@ -1,0 +1,322 @@
+{
+  "v100": {
+    "python": [
+      {
+        "profile": "python/xeon-e5-2696-v4-kvm-128-f32-axon/20261227T100134Z.json",
+        "replay": "auto-fleet-20261227/replays/xeon-e5-2696-v4-kvm-128-f32-axon.json"
+      },
+      {
+        "profile": "python/xeon-e5-2696-v4-kvm-128-f32-onemkl/20261227T100157Z.json",
+        "replay": "auto-fleet-20261227/replays/xeon-e5-2696-v4-kvm-128-f32-onemkl.json"
+      },
+      {
+        "profile": "python/xeon-e5-2696-v4-kvm-128-f32-openblas/20261227T100218Z.json",
+        "replay": "auto-fleet-20261227/replays/xeon-e5-2696-v4-kvm-128-f32-openblas.json"
+      },
+      {
+        "profile": "python/xeon-e5-2696-v4-kvm-128-f64-axon/20261227T100243Z.json",
+        "replay": "auto-fleet-20261227/replays/xeon-e5-2696-v4-kvm-128-f64-axon.json"
+      },
+      {
+        "profile": "python/xeon-e5-2696-v4-kvm-128-f64-onemkl/20261227T100309Z.json",
+        "replay": "auto-fleet-20261227/replays/xeon-e5-2696-v4-kvm-128-f64-onemkl.json"
+      },
+      {
+        "profile": "python/xeon-e5-2696-v4-kvm-128-f64-openblas/20261227T100332Z.json",
+        "replay": "auto-fleet-20261227/replays/xeon-e5-2696-v4-kvm-128-f64-openblas.json"
+      },
+      {
+        "profile": "python/xeon-e5-2696-v4-kvm-v100/20261227T100109Z.json",
+        "replay": "auto-fleet-20261227/replays/xeon-e5-2696-v4-kvm-v100.json",
+        "fp64": "auto-fleet-20261227/devices/xeon-e5-2696-v4-kvm-v100-f64.json"
+      }
+    ],
+    "execution": [
+      {
+        "profile": "execution/xeon-e5-2696-v4-kvm-v100/20261227T100404Z.json",
+        "replay": "auto-fleet-20261227/activations/xeon-e5-2696-v4-kvm-v100.json"
+      }
+    ],
+    "panels": [
+      "panels/xeon-e5-2696-v4-kvm-v100-128-f32-1000/20261227-29b40e04f9cdb2baad8789af203fdaa5847e33fc9326758629fdb643fbaef74d.json",
+      "panels/xeon-e5-2696-v4-kvm-v100-128-f32-10000/20261227-80ff44897927ef2bb0746297d90ecd78e9ce4db38590a0334e6291bf050b3cdf.json",
+      "panels/xeon-e5-2696-v4-kvm-v100-128-f64-1000/20261227-0578831e0ecc1e09d8cb26564e1d9fea130a1cb5bf95853c469fd69583025b1d.json",
+      "panels/xeon-e5-2696-v4-kvm-v100-128-f64-10000/20261227-f6fdd091f8d707f8dd1549864c062e7a3cd8567cc0ce4c31a555de8dbdc86377.json"
+    ],
+    "totals": [
+      "auto-fleet-20261227/totals/v100-f32.json",
+      "auto-fleet-20261227/totals/v100-f64.json"
+    ],
+    "periodic": [],
+    "resident": [
+      {
+        "target": "xeon-e5-2696-v4-kvm-v100",
+        "default": "auto-fleet-20261227/resident/xeon-e5-2696-v4-kvm-v100-default.json",
+        "extended": "auto-fleet-20261227/resident/xeon-e5-2696-v4-kvm-v100-1s.json"
+      }
+    ],
+    "panel_checks": [
+      "auto-fleet-20261227/panel-checks/xeon-e5-2696-v4-kvm-v100-128-f32-1000.json",
+      "auto-fleet-20261227/panel-checks/xeon-e5-2696-v4-kvm-v100-128-f32-10000.json",
+      "auto-fleet-20261227/panel-checks/xeon-e5-2696-v4-kvm-v100-128-f64-1000.json",
+      "auto-fleet-20261227/panel-checks/xeon-e5-2696-v4-kvm-v100-128-f64-10000.json"
+    ]
+  },
+  "rtx2080ti": {
+    "python": [
+      {
+        "profile": "python/xeon-e5-2696-v4-kvm-2080ti/20261227T100521Z.json",
+        "replay": "auto-fleet-20261227/replays/xeon-e5-2696-v4-kvm-2080ti.json",
+        "fp64": "auto-fleet-20261227/devices/xeon-e5-2696-v4-kvm-2080ti-f64.json"
+      },
+      {
+        "profile": "python/xeon-e5-2696-v4-kvm-2080ti-128-f32-axon/20261227T100555Z.json",
+        "replay": "auto-fleet-20261227/replays/xeon-e5-2696-v4-kvm-2080ti-128-f32-axon.json"
+      },
+      {
+        "profile": "python/xeon-e5-2696-v4-kvm-2080ti-128-f32-onemkl/20261227T100628Z.json",
+        "replay": "auto-fleet-20261227/replays/xeon-e5-2696-v4-kvm-2080ti-128-f32-onemkl.json"
+      },
+      {
+        "profile": "python/xeon-e5-2696-v4-kvm-2080ti-128-f32-openblas/20261227T100659Z.json",
+        "replay": "auto-fleet-20261227/replays/xeon-e5-2696-v4-kvm-2080ti-128-f32-openblas.json"
+      },
+      {
+        "profile": "python/xeon-e5-2696-v4-kvm-2080ti-128-f64-axon/20261227T100732Z.json",
+        "replay": "auto-fleet-20261227/replays/xeon-e5-2696-v4-kvm-2080ti-128-f64-axon.json"
+      },
+      {
+        "profile": "python/xeon-e5-2696-v4-kvm-2080ti-128-f64-onemkl/20261227T100808Z.json",
+        "replay": "auto-fleet-20261227/replays/xeon-e5-2696-v4-kvm-2080ti-128-f64-onemkl.json"
+      },
+      {
+        "profile": "python/xeon-e5-2696-v4-kvm-2080ti-128-f64-openblas/20261227T100841Z.json",
+        "replay": "auto-fleet-20261227/replays/xeon-e5-2696-v4-kvm-2080ti-128-f64-openblas.json"
+      }
+    ],
+    "execution": [
+      {
+        "profile": "execution/xeon-e5-2696-v4-kvm-2080ti/20261227T100922Z.json",
+        "replay": "auto-fleet-20261227/activations/xeon-e5-2696-v4-kvm-2080ti.json"
+      }
+    ],
+    "panels": [
+      "panels/xeon-e5-2696-v4-kvm-2080ti-128-f32-1000/20261227-72986a4f82ccd2afeaae22588dfdfe10680a00164c2898c8421a25c3c617e1b6.json",
+      "panels/xeon-e5-2696-v4-kvm-2080ti-128-f32-10000/20261227-5946b9ff3a521363dfbdb490ad6495370c5f3f75bfa4f233317b3de616485a03.json",
+      "panels/xeon-e5-2696-v4-kvm-2080ti-128-f64-1000/20261227-87fa1ce571621e2cc7ac76d7d589052286824d73fe59d69fffb4fede8b5af2b3.json",
+      "panels/xeon-e5-2696-v4-kvm-2080ti-128-f64-10000/20261227-1e39caf3369ad0c7d87b437c21a1050dc693f62aa6eea97a9e89fd9720060607.json"
+    ],
+    "totals": [
+      "auto-fleet-20261227/totals/rtx2080ti-f32.json",
+      "auto-fleet-20261227/totals/rtx2080ti-f64.json"
+    ],
+    "periodic": [],
+    "resident": [
+      {
+        "target": "xeon-e5-2696-v4-kvm-2080ti",
+        "default": "auto-fleet-20261227/resident/xeon-e5-2696-v4-kvm-2080ti-default.json",
+        "extended": "auto-fleet-20261227/resident/xeon-e5-2696-v4-kvm-2080ti-1s.json"
+      }
+    ],
+    "panel_checks": [
+      "auto-fleet-20261227/panel-checks/xeon-e5-2696-v4-kvm-2080ti-128-f32-1000.json",
+      "auto-fleet-20261227/panel-checks/xeon-e5-2696-v4-kvm-2080ti-128-f32-10000.json",
+      "auto-fleet-20261227/panel-checks/xeon-e5-2696-v4-kvm-2080ti-128-f64-1000.json",
+      "auto-fleet-20261227/panel-checks/xeon-e5-2696-v4-kvm-2080ti-128-f64-10000.json"
+    ]
+  },
+  "rt": {
+    "python": [
+      {
+        "profile": "python/xeon-e5-2696-v4-kvm-debian13-rt/20261227T100346Z.json",
+        "replay": "auto-fleet-20261227/replays/xeon-e5-2696-v4-kvm-debian13-rt.json"
+      },
+      {
+        "profile": "python/xeon-e5-2696-v4-kvm-debian13-rt-128-f32/20261227T100412Z.json",
+        "replay": "auto-fleet-20261227/replays/xeon-e5-2696-v4-kvm-debian13-rt-128-f32.json"
+      },
+      {
+        "profile": "python/xeon-e5-2696-v4-kvm-debian13-rt-128-f64/20261227T100440Z.json",
+        "replay": "auto-fleet-20261227/replays/xeon-e5-2696-v4-kvm-debian13-rt-128-f64.json"
+      }
+    ],
+    "execution": [],
+    "panels": [
+      "panels/xeon-e5-2696-v4-kvm-debian13-rt-128-f32-1000/20261227-a47a9000987f1ca780fb08f241928f648a7d48ff0252bea5b6ffc757b13950c2.json",
+      "panels/xeon-e5-2696-v4-kvm-debian13-rt-128-f32-10000/20261227-2fd4cafe17f4d06eeeed25c06bcbda8ac8117f68168a3a2b18d6389457a83e0f.json",
+      "panels/xeon-e5-2696-v4-kvm-debian13-rt-128-f64-1000/20261227-9e4fe88cb338a8372dd7c6a1b7daf78724bf48a73590dc2884ae4bfc72624c0b.json",
+      "panels/xeon-e5-2696-v4-kvm-debian13-rt-128-f64-10000/20261227-2e914c334a580fe6cc63ab9886274b8292593c04af522aa18f38319508d60833.json"
+    ],
+    "totals": [
+      "auto-fleet-20261227/totals/rt-f32.json",
+      "auto-fleet-20261227/totals/rt-f64.json"
+    ],
+    "periodic": [
+      "auto-fleet-20261227/periodic/periodic-guard0.json",
+      "auto-fleet-20261227/periodic/periodic-guard100.json"
+    ],
+    "resident": [],
+    "panel_checks": [
+      "auto-fleet-20261227/panel-checks/rt.json"
+    ],
+    "deadline": "auto-fleet-20261227/periodic/rt-deadline.json",
+    "scaling": "rt-scaling/xeon-e5-2696-v4-kvm-debian13-rt/20261227T100523Z.json"
+  },
+  "xeon": {
+    "python": [
+      {
+        "profile": "python/xeon-w3-2423-128-f32-axon/20261227T100239Z.json",
+        "replay": "auto-fleet-20261227/replays/xeon-w3-2423-128-f32-axon.json"
+      },
+      {
+        "profile": "python/xeon-w3-2423-128-f32-onemkl/20261227T100248Z.json",
+        "replay": "auto-fleet-20261227/replays/xeon-w3-2423-128-f32-onemkl.json"
+      },
+      {
+        "profile": "python/xeon-w3-2423-128-f32-openblas/20261227T100258Z.json",
+        "replay": "auto-fleet-20261227/replays/xeon-w3-2423-128-f32-openblas.json"
+      },
+      {
+        "profile": "python/xeon-w3-2423-128-f64-axon/20261227T100308Z.json",
+        "replay": "auto-fleet-20261227/replays/xeon-w3-2423-128-f64-axon.json"
+      },
+      {
+        "profile": "python/xeon-w3-2423-128-f64-onemkl/20261227T100318Z.json",
+        "replay": "auto-fleet-20261227/replays/xeon-w3-2423-128-f64-onemkl.json"
+      },
+      {
+        "profile": "python/xeon-w3-2423-128-f64-openblas/20261227T100329Z.json",
+        "replay": "auto-fleet-20261227/replays/xeon-w3-2423-128-f64-openblas.json"
+      },
+      {
+        "profile": "python/xeon-w3-2423-a4000-0/20261227T100100Z.json",
+        "replay": "auto-fleet-20261227/replays/xeon-w3-2423-a4000-0.json",
+        "fp64": "auto-fleet-20261227/devices/xeon-w3-2423-a4000-0-f64.json"
+      },
+      {
+        "profile": "python/xeon-w3-2423-a4000-2/20261227T100226Z.json",
+        "replay": "auto-fleet-20261227/replays/xeon-w3-2423-a4000-2.json",
+        "fp64": "auto-fleet-20261227/devices/xeon-w3-2423-a4000-2-f64.json"
+      },
+      {
+        "profile": "python/xeon-w3-2423-blackwell-1/20261227T100144Z.json",
+        "replay": "auto-fleet-20261227/replays/xeon-w3-2423-blackwell-1.json",
+        "fp64": "auto-fleet-20261227/devices/xeon-w3-2423-blackwell-1-f64.json"
+      }
+    ],
+    "execution": [
+      {
+        "profile": "execution/xeon-w3-2423-a4000-0/20261227T100349Z.json",
+        "replay": "auto-fleet-20261227/activations/xeon-w3-2423-a4000-0.json"
+      },
+      {
+        "profile": "execution/xeon-w3-2423-a4000-2/20261227T100430Z.json",
+        "replay": "auto-fleet-20261227/activations/xeon-w3-2423-a4000-2.json"
+      },
+      {
+        "profile": "execution/xeon-w3-2423-blackwell-1/20261227T100412Z.json",
+        "replay": "auto-fleet-20261227/activations/xeon-w3-2423-blackwell-1.json"
+      }
+    ],
+    "panels": [
+      "panels/xeon-w3-2423-128-f32-1000/20261227-48cbfe514d811f6d2a605ea88ec99f1ec7325f6a312f2812b9ac08f0e8c169d2.json",
+      "panels/xeon-w3-2423-128-f32-10000/20261227-a048c8eee4c7491a94df1edfbbb5f917a2fe5177efb615bba856625a81d182ef.json",
+      "panels/xeon-w3-2423-128-f64-1000/20261227-3f1c5276da04a52d08e6572818d03d0d0c35260b5be26d15ea2ef1ab54918769.json",
+      "panels/xeon-w3-2423-128-f64-10000/20261227-2d77c5817cbee72441b29ac8b05ad984a1c08619809232da4a6cfe9b4437072f.json"
+    ],
+    "totals": [
+      "auto-fleet-20261227/totals/xeon-f32.json",
+      "auto-fleet-20261227/totals/xeon-f64.json"
+    ],
+    "periodic": [],
+    "resident": [
+      {
+        "target": "xeon-w3-2423-a4000-0",
+        "default": "auto-fleet-20261227/resident/xeon-w3-2423-a4000-0-default.json",
+        "extended": "auto-fleet-20261227/resident/xeon-w3-2423-a4000-0-1s.json"
+      },
+      {
+        "target": "xeon-w3-2423-a4000-2",
+        "default": "auto-fleet-20261227/resident/xeon-w3-2423-a4000-2-default.json",
+        "extended": "auto-fleet-20261227/resident/xeon-w3-2423-a4000-2-1s.json"
+      },
+      {
+        "target": "xeon-w3-2423-blackwell-1",
+        "default": "auto-fleet-20261227/resident/xeon-w3-2423-blackwell-1-default.json",
+        "extended": "auto-fleet-20261227/resident/xeon-w3-2423-blackwell-1-1s.json"
+      }
+    ],
+    "panel_checks": [
+      "auto-fleet-20261227/panel-checks/xeon-w3-2423-128-f32-1000.json",
+      "auto-fleet-20261227/panel-checks/xeon-w3-2423-128-f32-10000.json",
+      "auto-fleet-20261227/panel-checks/xeon-w3-2423-128-f64-1000.json",
+      "auto-fleet-20261227/panel-checks/xeon-w3-2423-128-f64-10000.json"
+    ]
+  },
+  "spark": {
+    "python": [
+      {
+        "profile": "python/dgx-spark-gb10/20261227T100144Z.json",
+        "replay": "auto-fleet-20261227/replays/dgx-spark-gb10.json",
+        "fp64": "auto-fleet-20261227/devices/dgx-spark-gb10-f64.json"
+      },
+      {
+        "profile": "python/dgx-spark-gb10-128-f32/20261227T100205Z.json",
+        "replay": "auto-fleet-20261227/replays/dgx-spark-gb10-128-f32.json"
+      },
+      {
+        "profile": "python/dgx-spark-gb10-128-f64/20261227T100223Z.json",
+        "replay": "auto-fleet-20261227/replays/dgx-spark-gb10-128-f64.json"
+      }
+    ],
+    "execution": [
+      {
+        "profile": "execution/dgx-spark-gb10/20261227T100252Z.json",
+        "replay": "auto-fleet-20261227/activations/dgx-spark-gb10.json"
+      }
+    ],
+    "panels": [
+      "panels/dgx-spark-gb10-128-f32-1000/20261227-72b6fbeaa8da2e0ceb20e35f78361b46f6e890023051af01104a7df119cb4000.json",
+      "panels/dgx-spark-gb10-128-f32-10000/20261227-3791944ecdc2bd2c42d898ebf8fca44fa60db39eb312c859a7e3d6fde6afb927.json",
+      "panels/dgx-spark-gb10-128-f64-1000/20261227-3e2abed89ee598ac4c8a0860197fd96ce17130ac0d9248d835e29395f2f98f72.json",
+      "panels/dgx-spark-gb10-128-f64-10000/20261227-dbc6c9aab2dac8ba3e3b7a3dcc0af9af2f2c797cc7c4f3eacbc7576828bc0a13.json"
+    ],
+    "totals": [
+      "auto-fleet-20261227/totals/spark-f32.json",
+      "auto-fleet-20261227/totals/spark-f64.json"
+    ],
+    "periodic": [],
+    "resident": [
+      {
+        "target": "dgx-spark-gb10",
+        "default": "auto-fleet-20261227/resident/dgx-spark-gb10-default.json",
+        "extended": "auto-fleet-20261227/resident/dgx-spark-gb10-1s.json",
+        "budget_record": "auto-fleet-20261227/resident/dgx-spark-gb10-calibration.json"
+      }
+    ],
+    "panel_checks": [
+      "auto-fleet-20261227/panel-checks/spark.json"
+    ]
+  },
+  "pi": {
+    "python": [
+      {
+        "profile": "python/raspberry-pi-zero-w-32-f32/20261227T100747Z.json"
+      },
+      {
+        "profile": "python/raspberry-pi-zero-w-32-f64/20261227T101341Z.json"
+      }
+    ],
+    "execution": [],
+    "panels": [],
+    "totals": [],
+    "periodic": [],
+    "resident": [],
+    "devices": [
+      "devices/raspberry-pi-zero-w/20261227T100102Z.json",
+      "devices/raspberry-pi-zero-w/20261227T100108Z.json",
+      "devices/raspberry-pi-zero-w/20261227T100117Z.json"
+    ],
+    "deadline": "auto-fleet-20261227/periodic/pi-deadline.json"
+  }
+}

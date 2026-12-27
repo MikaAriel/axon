@@ -1,6 +1,7 @@
 #include <axon/net/shm_slots.hpp>
 
 #include "net/constraints.hpp"
+#include "net/slot_window.hpp"
 
 #include <algorithm>
 #include <array>
@@ -147,7 +148,8 @@ struct TrustedSlots::State {
     memory::Reservation reservation;
     Mapping mapping;
     std::size_t slots, capacity, stride;
-    std::uint64_t generation{}, next = 1, oldest = 1;
+    std::uint64_t generation{};
+    detail::SlotWindow window;
     std::array<std::uint64_t, detail::max_pending> lengths{};
     std::atomic_flag active{};
     std::atomic<bool> failed{};
@@ -218,7 +220,7 @@ TrustedSlots::~TrustedSlots() = default;
 bool TrustedSlots::quarantined() const noexcept { return state_->failed; }
 bool TrustedSlots::idle_producer() const noexcept {
     const auto& s = *state_;
-    return s.role == SlotRole::producer && !s.failed && s.next == s.oldest;
+    return s.role == SlotRole::producer && !s.failed && s.window.idle() && !s.window.exhausted();
 }
 void TrustedSlots::interrupt() noexcept {
     state_->failed = true;
@@ -231,21 +233,27 @@ result<Loan> TrustedSlots::publish(context ctx, std::size_t size, const Producer
     if (!guard.acquired) return reject(status::busy);
     if (s.failed) return reject(status::closed);
     if (s.role != SlotRole::producer || !size || size > s.capacity || !fill) return reject(status::invalid);
-    if (s.next - s.oldest == s.slots) return reject(status::busy);
-    if (s.next > UINT32_MAX) return s.quarantine(status::closed, delivery::not_sent);
-    const auto index = (s.next - 1) % s.slots;
-    const Loan loan{s.generation, index, s.next, size};
+    if (s.window.exhausted()) {
+        // Keep the socket open for acknowledge() until every prior loan drains.
+        if (!s.window.idle()) return reject(status::closed);
+        return s.quarantine(status::closed, delivery::not_sent);
+    }
+    if (s.window.full(s.slots)) return reject(status::busy);
+    const Loan loan = s.window.issue(s.generation, s.slots, size);
+    const auto index = loan.slot;
     try {
         current(ctx);
         fill(s.bytes(index, size));
         current(ctx);
     } catch (status why) { return reject(why); }
       catch (...) { return reject(status::internal); }
-    s.sequence(index).store(static_cast<std::uint32_t>(s.next), std::memory_order_release);
+    // This marker may be zero. A slot's preceding publication differs by
+    // 1..32, and the reader must ACK it before this slot can be rewritten.
+    s.sequence(index).store(s.window.marker(), std::memory_order_release);
     try { transmit(s.socket.fd, {magic, data, loan, 0}, ctx); }
     catch (status why) { return s.quarantine(why, delivery::uncertain); }
     s.lengths[index] = size;
-    ++s.next;
+    ++s.window.next;
     return loan;
 }
 
@@ -254,12 +262,12 @@ result<LoanReply> TrustedSlots::acknowledge(context ctx) {
     Enter guard{s.active};
     if (!guard.acquired) return reject(status::busy);
     if (s.failed) return reject(status::closed);
-    if (s.role != SlotRole::producer || s.oldest == s.next) return reject(status::invalid);
+    if (s.role != SlotRole::producer || s.window.idle()) return reject(status::invalid);
     try {
         auto packet = receive(s.socket.fd, ctx, ack);
-        const auto index = (s.oldest - 1) % s.slots;
-        require(packet.loan == Loan{s.generation, index, s.oldest, s.lengths[index]});
-        ++s.oldest;
+        const auto index = (s.window.oldest - 1) % s.slots;
+        require(s.window.matches_ack(packet.loan, s.generation, s.slots, s.lengths[index]));
+        ++s.window.oldest;
         return LoanReply{packet.loan, packet.reply};
     } catch (status why) { return s.quarantine(why, delivery::uncertain); }
 }
@@ -270,18 +278,17 @@ result<LoanReply> TrustedSlots::consume(context ctx, const Handler& handler) {
     if (!guard.acquired) return reject(status::busy);
     if (s.failed) return reject(status::closed);
     if (s.role != SlotRole::consumer || !handler) return reject(status::invalid);
+    if (s.window.exhausted()) return s.quarantine(status::closed, delivery::not_sent);
     try {
         const auto packet = receive(s.socket.fd, ctx, data);
         const auto& loan = packet.loan;
-        require(!packet.reply && s.next <= UINT32_MAX && loan.generation == s.generation &&
-                loan.slot == (s.next - 1) % s.slots && loan.sequence == s.next &&
-                loan.bytes && loan.bytes <= s.capacity &&
-                s.sequence(loan.slot).load(std::memory_order_acquire) == s.next);
+        require(!packet.reply && s.window.matches(loan, s.generation, s.slots, s.capacity) &&
+                s.sequence(loan.slot).load(std::memory_order_acquire) == s.window.marker());
         current(ctx);
         const auto reply = handler(ctx, s.bytes(loan.slot, loan.bytes));
         // No ACK until the last synchronous reader has returned.
         transmit(s.socket.fd, {magic, ack, loan, reply}, ctx);
-        ++s.next;
+        ++s.window.next;
         return LoanReply{loan, reply};
     } catch (status why) { return s.quarantine(why, delivery::uncertain); }
       catch (...) { return s.quarantine(status::internal, delivery::uncertain); }

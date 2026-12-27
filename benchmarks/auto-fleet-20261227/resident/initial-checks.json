@@ -1,0 +1,56 @@
+{
+  "dgx-spark-gb10": {
+    "assertion": "assert rt.last_selection[\"reason\"]==\"cached\" and rt.last_selection[\"calibration_ns\"]==0",
+    "outcome": "AssertionError",
+    "selections": {
+      "initial": {
+        "cache": "miss",
+        "calibration_ns": 125944802,
+        "cuda_ordinal": 0,
+        "deadline_us": null,
+        "device": "cuda",
+        "expected_calls": 10000,
+        "graph_mode": "chained",
+        "kernel": "cublas",
+        "method": "resident_graph",
+        "policy": "auto",
+        "prepare_ns": 132429094,
+        "provider": "cublas",
+        "reason": "time_budget"
+      },
+      "prepare_budget_us": "default",
+      "second": {
+        "cache": "miss",
+        "calibration_ns": 8307728,
+        "chained_projected_ns": 472320000,
+        "cuda_ordinal": 0,
+        "deadline_us": null,
+        "device": "cuda",
+        "expected_calls": 10000,
+        "graph_mode": "chained",
+        "kernel": "cublas",
+        "method": "resident_graph",
+        "paired_wins": 4,
+        "policy": "auto",
+        "prepare_ns": 10788876,
+        "provider": "cublas",
+        "reason": "measured",
+        "replay_projected_ns": 471414641,
+        "replay_second_call_ns": 112719,
+        "sample_pairs": 7
+      }
+    }
+  },
+  "xeon-w3-2423-a4000-0": {
+    "assertion": "assert rt.last_selection[\"reason\"]==\"cached\" and rt.last_selection[\"calibration_ns\"]==0",
+    "outcome": "AssertionError"
+  },
+  "xeon-w3-2423-a4000-2": {
+    "assertion": "assert rt.last_selection[\"reason\"]==\"cached\" and rt.last_selection[\"calibration_ns\"]==0",
+    "outcome": "AssertionError"
+  },
+  "xeon-w3-2423-blackwell-1": {
+    "assertion": "assert rt.last_selection[\"reason\"]==\"cached\" and rt.last_selection[\"calibration_ns\"]==0",
+    "outcome": "AssertionError"
+  }
+}

@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <strong>AXON</strong> 是面向 Linux 开发板和服务器的 C++23 框架。可预先分配内存池、准备执行计划，将 CPU 与 GPU 计算、通信和数据库写入交给专用工作线程。
+  <strong>AXON</strong> 是面向 Linux 开发板和服务器的 C++23 框架。预先分配输入输出缓冲区并创建计算计划，每个周期只需更新输入并执行同一计划。GPU、网络和数据库模块均可按需构建。
   Python 应用可以将 NumPy 数组直接传给 AXON，一次调用处理多行数据。
 </p>
 
@@ -134,11 +134,33 @@ print(spectrum.shape)  # (129,)
 
 请使用按 C 顺序连续存储的 `float32` 或 `float64` CPU 数组，输出不得与输入重叠。执行期间请勿修改输入或访问输出。执行计划和所有视图释放引用后，内存块会回到池中。
 
-`axon.Runtime(profile="auto", pool=pool)` 的 `prepare_matmul(..., expected_calls=10000)` 会根据预计调用次数和与当前环境匹配的配置选择执行方式。可通过 `plan.method` 和 `plan.device` 查看结果。一维实数 FFT 使用 `axon.prepare_fft(x, op="rfft")`。
+### 复用固定矩阵
+
+如果需要重复使用同一组权重，可用 `rt.constant(B)` 复制一次当前值。若每次计算都需要读取最新值，请直接传入 `B`。
+
+```python
+import axon
+import numpy as np
+
+A = np.ones((128, 128), dtype=np.float64)
+B = np.eye(128, dtype=A.dtype)
+
+rt = axon.Runtime()
+w = rt.constant(B)
+plan = rt.prepare_matmul(A, w, expected_calls=10000)
+result = plan.execute()
+print(rt.last_selection)
+```
+
+`expected_calls` 表示预计调用次数。每次调用 `execute()` 计算一次矩阵乘积。通过 `rt.last_selection` 查看 AXON 选择的执行路径及原因。
+
+`Runtime` 默认为 `policy="auto"`，还可选择 `"latency"`、`"throughput"` 或 `"realtime"`。`memory_limit="64MiB"` 限制 AXON 管理的主机内存。设置 `deadline_us=1000` 后，AXON 会在执行完毕时检查耗时。若耗时达到或超过时限，AXON 会在写入输出后抛出 `TimeoutError`。
+
+[自动选择执行方式（韩文）](docs/automatic-runtime.ko.md) · [C++ 执行策略（韩文）](docs/runtime-policy.ko.md)
 
 [信号处理示例](docs/python.ko.md#행렬곱에서-실수-fft로-연결하기)从内存池分配中间数组和频谱缓冲区。[传感器示例](docs/sensor.ko.md)根据滑动窗口内的温度读数计算频谱。
 
-对于配置中未覆盖的 CPU 运算，默认使用内置内核。使用 `Runtime(calibrate=True)` 可以比较不同后端。`runtime.last_selection` 显示选择原因和缓存命中情况。`runtime.prepare_chain` 在连续矩阵乘法中复用中间缓冲区。使用 `runtime.cuda` 分配[锁页主机内存和 GPU 常驻数组](docs/python-device.ko.md)。
+小型矩阵乘法和实时任务使用内置内核。对于 M、N、K 均不小于 256 且预计执行至少 20 次的常规稠密矩阵乘法，支持 AVX2 和 FMA 的 CPU 优先使用已安装的 BLAS。若不可用，则使用内置内核。使用 `Runtime(calibrate=True)` 可以比较不同后端。`rt.prepare_chain` 在连续矩阵乘法中复用中间缓冲区。使用 `rt.cuda` 分配[锁页主机内存和 GPU 常驻数组](docs/python-device.ko.md)。
 
 将 `AXON_PYTHON_PROFILE` 设为已审核的 [Python 执行策略](profiles/python/)文件路径。
 
@@ -196,7 +218,7 @@ print(spectrum.shape)  # (129,)
 
 ## 构建
 
-独立构建并设置 `AXON_WITH_BULK=OFF` 时可安装 SDK。如需直接集成源码，请将仓库放在应用的 `axon/` 目录下，并将示例中的 `find_package` 替换为以下两行。[统一头文件](include/axon/axon.hpp)会引入已启用的模块。
+独立构建的默认 Bulk 配置和轻量配置均支持安装 [CMake SDK](docs/packaging.ko.md)。运行 `cmake --install build --component sdk --prefix "$PWD/build/sdk"` 即可单独安装 SDK。如需直接集成源码，请将仓库放在应用的 `axon/` 目录下，并将示例中的 `find_package` 替换为以下两行。[统一头文件](include/axon/axon.hpp)会引入已启用的模块。
 
 ```cmake
 set(AXON_WITH_BULK OFF)
@@ -210,7 +232,7 @@ add_subdirectory(axon)
 | `AXON_WITH_PYTHON` | `OFF` | 用于 NumPy 缓冲区的 CPython 扩展模块 |
 | `AXON_WITH_TBB`, `AXON_WITH_OPENBLAS`, `AXON_WITH_ONEMKL` | `AUTO` | 自动查找可用的批处理并行计算和数值计算模块 |
 | `AXON_WITH_ARMV6_TILES` | `OFF` | ARMv6 上连续方阵乘法的分块内核 (16³, 32³, 64³) |
-| `AXON_WITH_AVX512` | `ON` | 在 x86-64 上加入 AVX-512F 矩阵乘法调优候选项 |
+| `AXON_WITH_AVX512` | `ON` | 在 x86-64 上启用 AVX-512F 矩阵乘法内核及调优候选项 |
 | `AXON_WITH_CUDA` | `OFF` | [CUDA 驱动、cuBLAS、cuFFT](docs/cuda-engine.ko.md) |
 | `AXON_WITH_CUDA_OPS` | `OFF` | 在 CUDA 构建中通过 NVRTC 编译 [17 种行运算和批量矩阵乘法](include/axon/abi/operators.h) |
 | `AXON_WITH_LOCAL`, `AXON_WITH_SHM_SLOTS` | `OFF` | 分别启用本地工作线程与共享槽位。使用共享槽位时需单独链接 `axon::shm_slots` |
@@ -249,13 +271,17 @@ C 接口使用 `AXON_RUNTIME_OPTIONS_INIT` 初始化选项，通过 `axon_runtim
 | [数据库校准缓存](docs/database.ko.md) | 选择 SQLite 和 PostgreSQL 的批量大小以及 PostgreSQL 的流水线设置 | `<cache-dir>/axon-db-<key>.profile` |
 | [设备](docs/device-profiles.ko.md) | 按矩阵大小比较直接执行、固定内存池与工作线程 | `benchmarks/devices/<target>/<UTC>.json` |
 | [Python](docs/python.ko.md#python-프로파일) | 按数组形状和调用次数记录执行路径 | `benchmarks/python/<target>/<UTC>.json` |
+| [CPU 分块](benchmarks/panels/) | 比较固定矩阵的分块大小、行跨度和预取距离 | `benchmarks/panels/<target>/<YYYYMMDD>-<fingerprint>.json` |
 | [CUDA 图](benchmarks/execution/) | 比较分步执行、串联执行与图重放 | `benchmarks/execution/<target>/<UTC>.json` |
 | 设备 RT 性能档案 | 记录 Linux PREEMPT_RT 下不同工作进程数对应的周期任务执行情况 | `benchmarks/rt-scaling/<target>/<UTC 时间戳>.json` |
 
-可在[性能档案目录](benchmarks/PROFILES.md)中查看原始 JSON。添加测量文件不会更改运行设置。经过多次独立启动验证的策略分别存放在[设备](profiles/devices/)、[Python](profiles/python/) 和 [CUDA 图](profiles/execution/)目录。
+可在[性能档案目录](benchmarks/PROFILES.md)中查看原始 JSON。添加测量文件不会更改运行设置。经过多次独立启动验证的策略分别存放在[设备](profiles/devices/)、[CPU 分块](profiles/panels/)、[Python](profiles/python/) 和 [CUDA 图](profiles/execution/)目录。
+
+SDK 和 wheel 不包含测量数据。参见[单独打包和验证测量数据 ZIP](docs/benchmark-archive.ko.md)。
 
 ```bash
 python3 tools/profile_catalog.py
+python3 tools/profile_catalog.py --kind panel --json
 python3 tools/profile_catalog.py --kind device --target raspberry-pi-zero-w --json
 ```
 

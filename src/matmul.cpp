@@ -126,6 +126,44 @@ namespace avx2_fma {
 constexpr bool fused = true;
 #define AXON_MM_TARGET [[gnu::target("avx2,fma")]]
 #include "matmul_simd.inc"
+
+// A 128x16 stripe fits the same 16 KiB as a 64x32 slice. Complete each
+// dot product before storing C, with twelve independent vector accumulators
+// for three rows and eight for the two-row tail.
+template<unsigned rows>
+AXON_MM_TARGET [[gnu::always_inline]] inline void stripe_16(
+    const double* a, const double* b, double* c) noexcept {
+    __m256d sums[rows][4]{};
+    for (unsigned p = 0; p < 128; ++p) {
+        __m256d right[4];
+        #pragma GCC unroll 4
+        for (unsigned j = 0; j < 4; ++j)
+            right[j] = _mm256_loadu_pd(b + 16 * p + 4 * j);
+        #pragma GCC unroll 3
+        for (unsigned i = 0; i < rows; ++i) {
+            const auto left = _mm256_broadcast_sd(a + 128 * i + p);
+            #pragma GCC unroll 4
+            for (unsigned j = 0; j < 4; ++j)
+                sums[i][j] = _mm256_fmadd_pd(left, right[j], sums[i][j]);
+        }
+    }
+    for (unsigned i = 0; i < rows; ++i)
+        for (unsigned j = 0; j < 4; ++j)
+            _mm256_storeu_pd(c + 128 * i + 4 * j, sums[i][j]);
+}
+
+AXON_MM_TARGET void snapshot_3x16(const axon_numeric_options&, const void* table,
+                                 const void* a, const void*, void* out) noexcept {
+    const auto& layout = *static_cast<const axon::detail::PanelLayout*>(table);
+    const auto* left = static_cast<const double*>(a);
+    auto* dest = static_cast<double*>(out);
+    for (unsigned j = 0; j < 128; j += 16) {
+        const auto* right = static_cast<const double*>(layout.buffer) + j * 128;
+        for (unsigned i = 0; i < 126; i += 3)
+            stripe_16<3>(left + i * 128, right, dest + i * 128 + j);
+        stripe_16<2>(left + 126 * 128, right, dest + 126 * 128 + j);
+    }
+}
 #undef AXON_MM_TARGET
 }
 #ifdef AXON_WITH_AVX512
@@ -353,8 +391,19 @@ extern "C" bool axon::detail::axon_bind_panel_kernel(
     size_t size, size_t layout_size) noexcept {
     NumericKernel reference;
     if (size != sizeof(result) || layout_size != sizeof(PanelLayout) ||
-        (rows != 4 && rows != 6) || o.kernel || o.n <= 1 ||
+        (rows != 3 && rows != 4 && rows != 6) || o.kernel || o.n <= 1 ||
         !axon_bind_matmul_kernel_v1(o, reference, sizeof(reference))) return false;
+    if (rows == 3) {
+#ifdef AXON_MM_AVX2
+        if (mode == PanelMode::snapshot && o.precision == 64 &&
+            o.m == 128 && o.n == 128 && o.k == 128 && o.lda == 128 && o.ldb == 128 &&
+            reference.run == multiply_unchecked<double, avx2_fma::blocked<double>>) {
+            result = {"packed_b_snapshot_3x16", "none", true, avx2_fma::snapshot_3x16};
+            return true;
+        }
+#endif
+        return false;
+    }
     auto setup = [&]<class T>() {
         const auto name = mode == PanelMode::live ? "packed_b" :
                           mode == PanelMode::snapshot ? "packed_b_snapshot" :

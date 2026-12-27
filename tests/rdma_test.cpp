@@ -42,6 +42,25 @@ void staging() {
         std::memcpy(h.data() + 8, ticket.data(), ticket.size());
         return h;
     };
+    for (const int error : {EMFILE, ENFILE, ENOBUFS, ENOMEM, EPROTO, ECONNABORTED, ECONNRESET})
+        check(accept_error(error) == AcceptError::backoff);
+    check(accept_error(EINTR) == AcceptError::retry &&
+          accept_error(EAGAIN) == AcceptError::retry &&
+          accept_error(EBADF) == AcceptError::fatal);
+    // A positive ACK must cover an entire payload, or the following stream
+    // header could start in the middle of the previous frame.
+    const RdmaReader discard = [](auto, auto) {};
+    check(!stage_rdma_frame(header(8), [](auto, auto, const auto&) { return true; }, discard));
+    for (const auto bytes : {4u, 8u}) {
+        rejects<std::runtime_error>([&] {
+            stage_rdma_frame(header(8), [&](auto, auto, const RdmaReader& read) {
+                std::vector<std::byte> buffer(bytes);
+                read(buffer, Clock::now() + 1s);
+                read(buffer, Clock::now() + 1s);
+                return true;
+            }, discard);
+        });
+    }
     {
         std::optional<Pool> pool{Pool({{128, 1, 1}}, budget)};
         auto rest = budget->reserve(budget->stats().limit_bytes - budget->stats().reserved_bytes);
@@ -162,18 +181,23 @@ int main(int argc, char**) {
         if (n == 3) stalled = resume.wait_for(4s) != std::future_status::ready;
         return n != 2;
     });
-    send_rdma(ip, port, ticket, frame, Clock::now() + 5s);
-    rejects<std::runtime_error>([&] { send_rdma(ip, port, ticket, frame, Clock::now() + 5s); });
+    StagingSession session;
+    send_rdma(ip, port, ticket, frame, Clock::now() + 5s, &session);
+    rejects<std::runtime_error>([&] { send_rdma(ip, port, ticket, frame, Clock::now() + 5s, &session); });
+    check(session.reuse_count() == 1);
     if (received != 2) throw std::runtime_error("unexpected RDMA receive count");
 
     // Withhold the third ACK until the sender's own deadline has fired. The
     // next transfer must still work, including in the same rsockets process.
     const auto until = Clock::now() + 2s;
-    rejects<std::runtime_error>([&] { send_rdma(ip, port, ticket, frame, until); });
+    rejects<std::runtime_error>([&] { send_rdma(ip, port, ticket, frame, until, &session); });
     release.set_value();
     if (received != 3 || Clock::now() < until)
         throw std::runtime_error("sender did not wait for the ACK deadline");
-    send_rdma(ip, port, ticket, frame, Clock::now() + 5s);
-    if (stalled || received != 4) throw std::runtime_error("RDMA timeout recovery failed");
+    send_rdma(ip, port, ticket, frame, Clock::now() + 5s, &session);
+    send_rdma(ip, port, ticket, frame, Clock::now() + 5s, &session);
+    check(session.reuse_count() == 2);
+    send_rdma(ip, port, ticket, frame, Clock::now() + 5s); // A second lane while the first is idle.
+    if (stalled || received != 6) throw std::runtime_error("RDMA timeout recovery failed");
     std::cout << "PASS RDMA round-trip, rejected ticket, ACK timeout and recovery\n";
 }

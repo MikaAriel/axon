@@ -1,0 +1,13 @@
+target,gpu,budget_us,cold_reason,cold_prepare_ns,cache_hit_ns,mode,calls,transferred_bytes,source
+xeon-e5-2696-v4-kvm-v100,Tesla V100-SXM2-16GB,50000,measured,50224287,740921,chained,100,0,auto-fleet-20261227/resident/xeon-e5-2696-v4-kvm-v100-default.json
+xeon-e5-2696-v4-kvm-v100,Tesla V100-SXM2-16GB,1000000,measured,47073493,975714,chained,100,0,auto-fleet-20261227/resident/xeon-e5-2696-v4-kvm-v100-1s.json
+xeon-e5-2696-v4-kvm-2080ti,NVIDIA GeForce RTX 2080 Ti,50000,measured,47171838,616790,replay,100,0,auto-fleet-20261227/resident/xeon-e5-2696-v4-kvm-2080ti-default.json
+xeon-e5-2696-v4-kvm-2080ti,NVIDIA GeForce RTX 2080 Ti,1000000,measured,44501377,742734,replay,100,0,auto-fleet-20261227/resident/xeon-e5-2696-v4-kvm-2080ti-1s.json
+xeon-w3-2423-a4000-0,NVIDIA RTX A4000,50000,time_budget,53265482,805865,replay,100,0,auto-fleet-20261227/resident/xeon-w3-2423-a4000-0-default.json
+xeon-w3-2423-a4000-0,NVIDIA RTX A4000,1000000,measured,56338307,777683,replay,100,0,auto-fleet-20261227/resident/xeon-w3-2423-a4000-0-1s.json
+xeon-w3-2423-a4000-2,NVIDIA RTX A4000,50000,time_budget,51848850,644243,chained,100,0,auto-fleet-20261227/resident/xeon-w3-2423-a4000-2-default.json
+xeon-w3-2423-a4000-2,NVIDIA RTX A4000,1000000,measured,56729378,786518,replay,100,0,auto-fleet-20261227/resident/xeon-w3-2423-a4000-2-1s.json
+xeon-w3-2423-blackwell-1,NVIDIA RTX PRO 4000 Blackwell,50000,time_budget,278722345,632998,replay,100,0,auto-fleet-20261227/resident/xeon-w3-2423-blackwell-1-default.json
+xeon-w3-2423-blackwell-1,NVIDIA RTX PRO 4000 Blackwell,1000000,measured,288112846,790248,chained,100,0,auto-fleet-20261227/resident/xeon-w3-2423-blackwell-1-1s.json
+dgx-spark-gb10,NVIDIA GB10,50000,time_budget,131861337,1265517,replay,100,0,auto-fleet-20261227/resident/dgx-spark-gb10-default.json
+dgx-spark-gb10,NVIDIA GB10,1000000,measured,137888924,1346750,chained,100,0,auto-fleet-20261227/resident/dgx-spark-gb10-1s.json

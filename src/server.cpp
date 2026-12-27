@@ -78,6 +78,7 @@ struct Server::State final : v1::Bulk::Service {
         }
         if (caps.require_extra() && !shm && !rdma)
             throw std::runtime_error("required bulk transport unavailable");
+        caps.set_reusable_staging(shm || rdma);
         if (shm || rdma) reaper = std::jthread([this](std::stop_token stop) {
             std::condition_variable_any timer;
             std::unique_lock guard(lock);

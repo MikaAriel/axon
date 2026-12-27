@@ -1,5 +1,7 @@
 #pragma once
 
+#include "staging.hpp"
+
 #include <axon/memory/pool.hpp>
 
 #include <array>
@@ -54,6 +56,7 @@ private:
 };
 
 void send_rdma(const std::string& ipv4, std::uint16_t port, std::string_view token,
-               std::span<const std::byte> payload, std::chrono::steady_clock::time_point deadline);
+               std::span<const std::byte> payload, std::chrono::steady_clock::time_point deadline,
+               StagingSession* = nullptr);
 
 }  // namespace axon::bulk::detail

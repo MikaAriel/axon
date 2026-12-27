@@ -50,8 +50,9 @@ struct Session {
     unsigned rounds;
     ArrayContext ctx;
     static ArrayContext create(bool tune, std::uint64_t expected, std::size_t bytes, std::uint64_t micros,
-                               int ordinal, bool kernels) {
+                               int ordinal, bool kernels, PythonBudget managed) {
         RuntimeOptions options;
+        options.managed_budget = std::move(managed);
         options.numeric_only = true;
         options.backend = Parallel::serial;
         options.expected_calls = expected;
@@ -64,9 +65,9 @@ struct Session {
                                .graph_mode = ArrayGraphMode::replay});
     }
     Session(bool automatic, std::uint64_t calls, std::size_t bytes = 4 * 1024 * 1024,
-            std::uint64_t micros = 0, int device = 0, unsigned samples = 7, bool kernels = false)
+            std::uint64_t micros = 0, int device = 0, unsigned samples = 7, bool kernels = false, PythonBudget managed = {})
         : tune(automatic), expected(calls), ordinal(device), rounds(samples),
-          ctx(create(tune, expected, bytes, micros, ordinal, kernels)) {}
+          ctx(create(tune, expected, bytes, micros, ordinal, kernels, std::move(managed))) {}
 };
 using Context = std::shared_ptr<Session>;
 struct Buffer { Context owner; Native data; };
@@ -103,16 +104,23 @@ PyObject* create_context(PyObject*, PyObject* args, PyObject* kwargs) {
     const char* target = "cuda";
     Py_ssize_t expected = 1, micros = 0, bytes = 4 * 1024 * 1024;
     int ordinal=0, rounds=7, kernels=0;
+    PyObject* managed = Py_None;
     static const char* names[]{"device", "expected_calls", "prepare_budget_us", "calibration_budget_bytes",
-                               "cuda_ordinal", "tune_rounds", "tune_kernels", nullptr};
-    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "|snnniip:_device_context", const_cast<char**>(names),
-                                     &target, &expected, &micros, &bytes, &ordinal, &rounds, &kernels)) return nullptr;
+                               "cuda_ordinal", "tune_rounds", "tune_kernels", "_budget", nullptr};
+    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "|snnniipO:_device_context", const_cast<char**>(names),
+                                     &target, &expected, &micros, &bytes, &ordinal, &rounds, &kernels, &managed)) return nullptr;
     if (ordinal<0 || rounds<3 || rounds>101)
         throw std::invalid_argument("invalid CUDA ordinal or tuning rounds");
     const bool tune = std::string_view(target) == "auto";
     if ((!tune && std::string_view(target) != "cuda") || expected <= 0 || micros < 0 || bytes < 0)
         throw std::invalid_argument("expected cuda or auto and a positive call count");
-    return Box<Context>::make(std::make_shared<Session>(tune, expected, bytes, micros, ordinal, rounds, kernels));
+    PythonBudget budget;
+    if (managed != Py_None) {
+        auto* shared = python_budget(managed);
+        if (!shared) return nullptr;
+        budget = *shared;
+    }
+    return Box<Context>::make(std::make_shared<Session>(tune, expected, bytes, micros, ordinal, rounds, kernels, std::move(budget)));
 }
 
 const Context& explicit_cuda(PyObject* obj) {
@@ -153,7 +161,7 @@ PyObject* new_buffer(const Context& s, const Descriptor& d) {
     return Box<Buffer>::make({s, s->ctx.empty(d)});
 }
 
-template<bool pinned>
+template<bool pinned, bool zeros = false>
 PyObject* allocate(PyObject* obj, PyObject* args, PyObject* kwargs) {
     const auto& s = explicit_cuda(obj);
     Py_ssize_t m, n;
@@ -170,6 +178,7 @@ PyObject* allocate(PyObject* obj, PyObject* args, PyObject* kwargs) {
     }
     if (code != NPY_FLOAT32 && code != NPY_FLOAT64) throw TypeError("expected native float32 or float64");
     auto d = layout(m, n, code == NPY_FLOAT32 ? 32 : 64, pinned ? -1 : s->ordinal);
+    if constexpr (zeros) return Box<Buffer>::make({s, s->ctx.device_zeros(d)});
     if (!pinned) return new_buffer(s, d);
     auto storage = s->ctx.empty(d, true);
     auto* data = storage.descriptor().data;
@@ -268,15 +277,25 @@ PyObject* prepare(PyObject* obj, PyObject* args, PyObject* kwargs) {
     const auto& s = explicit_cuda(obj);
     std::vector<Native> inputs;
     PyObject *a, *b, *out = Py_None;
+    ArrayGraphMode mode{};
     if constexpr (std::is_same_v<T, Matrix>) {
         static const char* names[]{"a", "b", "out", nullptr};
         if (!PyArg_ParseTupleAndKeywords(args, kwargs, "OO|O:prepare_matmul", const_cast<char**>(names),
                                          &a, &b, &out)) return nullptr;
         inputs = {resident(s, a), resident(s, b)};
     } else {
-        static const char* names[]{"inputs", "out", nullptr};
-        if (!PyArg_ParseTupleAndKeywords(args, kwargs, "O|O:graph", const_cast<char**>(names),
-                                         &a, &out)) return nullptr;
+        static const char* names[]{"inputs", "out", "_mode", nullptr};
+        const char* requested = nullptr;
+        if (!PyArg_ParseTupleAndKeywords(args, kwargs, "O|O$s:graph", const_cast<char**>(names),
+                                         &a, &out, &requested)) return nullptr;
+        mode = s->ctx.graph_mode();
+        if (requested) {
+            const std::string_view name(requested);
+            if (name == "staged") mode = ArrayGraphMode::staged;
+            else if (name == "chained") mode = ArrayGraphMode::chained;
+            else if (name == "replay") mode = ArrayGraphMode::replay;
+            else throw std::invalid_argument("expected staged, chained or replay graph mode");
+        }
         inputs = operands(s, a);
         if (inputs.empty()) return nullptr;
     }
@@ -305,7 +324,7 @@ PyObject* prepare(PyObject* obj, PyObject* args, PyObject* kwargs) {
     auto plan = [&] {
         if constexpr (std::is_same_v<T, Matrix>)
             return s->ctx.prepare_matmul(inputs[0], inputs[1], dest);
-        else return task::ArrayGraphPlan(s->ctx, nodes, inputs, dest);
+        else return task::ArrayGraphPlan(s->ctx, nodes, inputs, dest, 1, false, mode);
     }();
     return Box<T>::make({s, std::move(inputs), std::move(output), std::move(plan)});
 }
@@ -368,6 +387,7 @@ int add(PyObject* module) {
     static PyMethodDef factory[]{method<create_context>("_device_context", "Create a shared CUDA context."), {}};
     static PyMethodDef methods[]{
         method<allocate<false>>("empty", "Reserve an uninitialized device matrix."),
+        method<allocate<false,true>>("_zeros", "Allocate a zeroed resident matrix for calibration."),
         method<allocate<true>>("pinned", "Create a zeroed, pinned NumPy matrix."),
         method<transfer<true,false>>("upload", "Copy a NumPy matrix to a new device array."),
         method<prepare<Matrix>>("prepare_matmul", "Bind two resident matrices."),
@@ -397,7 +417,8 @@ struct DeviceStep {
     axon::Array a, b, out;
     ArrayPlan plan;
 
-    static DeviceStep prepare(const Product& p, bool tune, std::uint64_t calls, PyObject* context = Py_None) {
+    static DeviceStep prepare(const Product& p, bool tune, std::uint64_t calls,
+                              PyObject* context, bool reuse_only) {
         using namespace py_device;
         Context s;
         if (context == Py_None) s = std::make_shared<Session>(tune, calls);
@@ -415,6 +436,12 @@ struct DeviceStep {
             auto op = numeric_options(AXON_NUMERIC_MATMUL, bits, p.n);
             op.m = p.m;
             op.k = p.k;
+            // Python has already declined a new comparison. An empty cost
+            // estimate asks the native selector for verified matches only.
+            // A miss binds the CPU fallback without probing CUDA.
+            if (reuse_only)
+                return {a, b, out, s->ctx.prepare_tuned(op, a, b, out, TuningCosts{},
+                                                        false, s->ordinal, s->rounds)};
             return {a, b, out, s->ctx.prepare_tuned(op, a, b, out, false, s->ordinal, s->rounds)};
         }
         return {a, b, out, s->ctx.prepare_matmul(a, b, out)};

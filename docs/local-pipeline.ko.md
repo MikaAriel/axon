@@ -87,6 +87,19 @@ Bulk의 UDS에서는 `shm_budget`이 별도로 공유 본문 크기를 제한한
 
 `trace_transfers=true`를 켜면 `peer.diagnostics()`가 누적값을 반환한다. YAML의 연결 설정에서도 같은 키를 쓸 수 있다. `path_for`는 준비 시점 예측이다. 실제 전송 시도는 `inline_uds`, `inline_rpc`, `shm_direct`, `shm_copied`, `rdma`에 나뉜다. `copy_bytes`는 AXON이 확인한 본문 복사량만 포함한다. `shm_prepare_ns`는 직접 생성에 든 전체 시간이며 `shm_mapping_ns`와 `shm_seal_ns`는 각각 생성·쓰기 매핑과 봉인·읽기 매핑 시간이다. `queue_ns`와 `dispatch_ns`는 큐 대기와 처리 시간의 합계다. 처리 중에 읽으면 카운터마다 관찰 시점이 다를 수 있다.
 
+## Bulk의 SHM·RDMA 연결 재사용
+
+서버가 `Hello`에서 `reusable_staging`을 알리면 Peer가 같은 서버 세대의 채널마다 보조 연결 하나를 보관한다. 이전 서버가 이 필드를 보내지 않으면 프레임마다 연결한다. 이전 클라이언트도 한 번 전송한 뒤 연결을 닫을 수 있다. 별도 사용자 설정은 필요 없다.
+
+- 매번 `Reserve`로 새 티켓을 받고 SHM 또는 RDMA로 본문을 보낸 뒤, 수신 측이 준비를 확인한 경우에만 `Deliver`를 호출한다. 준비 ACK는 본문 수신 결과이며 애플리케이션 처리 결과는 `Deliver`에서 반환한다.
+- 송신 측은 직전 프레임의 전송 시작부터 500ms 안에 다음 전송을 시작할 때만 보관한 연결을 사용한다. 요청이 실패하거나 대상이 바뀌면 해당 연결을 폐기한다. 이미 전송한 프레임은 자동으로 다시 보내지 않는다.
+- 수신 측은 SHM 연결 최대 32개와 RDMA 스트림 최대 8개를 각각 관리하며, ACK 후 1초 동안 새 요청이 없으면 정리한다. 연결 수락 중 일시적인 파일 디스크립터 부족, 메모리 부족, 연결 중단 등이 발생하면 잠시 대기한 뒤 수락을 재개한다.
+- SHM은 매번 소켓 경로와 소유자를 확인하고, 본문마다 봉인한 파일 디스크립터를 전달한다. 이전 본문 매핑은 별도의 수명을 유지한다. RDMA는 격리된 신뢰망에서만 사용한다. rsocket과 설정한 `rdma_pool`의 수신 버퍼를 재사용한다. 하드웨어 메모리 등록은 rsockets 라이브러리에서 관리한다. AXON은 임의의 사용자 배열을 등록하거나 직접 원격 쓰기 권한을 제공하지 않는다.
+
+[SHM 시험](../tests/shm_test.cpp)은 수락 중 자원 부족, 유휴 연결, 티켓 거절과 재사용을 확인한다. [RDMA 시험](../tests/rdma_test.cpp)은 장치 없이도 길이와 수신 버퍼, 승인 조건을 검사한다. 실제 전송을 확인하려면 RDMA 빌드에서 전용 시험 주소와 포트를 `AXON_RDMA_SMOKE_IPV4`, `AXON_RDMA_SMOKE_PORT`에 설정하고 `ctest --test-dir build -R '^rdma_hardware$' --output-on-failure`를 실행한다.
+
+[64 KiB 왕복 측정과 재현 절차](../benchmarks/shm-session-20261227/README.md)에서 프레임을 미리 봉인한 경로와 매번 복사해 봉인한 경로를 비교할 수 있다.
+
 ## 실험용 공유 슬롯
 
 `-DAXON_WITH_SHM_SLOTS=ON`과 `axon::shm_slots`를 명시한다. 기존 Bulk v1의 봉인 프레임과 별개인 전용 경로다. 보드에서 읽기 전용 보호와 프로세스 장애 테스트를 먼저 실행한다.
@@ -103,6 +116,8 @@ ctest --test-dir build/local -R '^shm_slots$' --output-on-failure
 2. 한쪽은 `SlotRole::producer`, 다른 쪽은 `SlotRole::consumer`를 지정한다. `SlotOptions{slots, slot_bytes, shm_budget}`에서 두 크기가 일치해야 한다. 각 측은 전체 매핑인 `slots * (64 + round_up(slot_bytes, 64))` 바이트를 자기 예산에서 선점한다. 최대 32개, 슬롯당 32MiB, 전체 64MiB까지다. Linux의 memfd, `F_SEAL_FUTURE_WRITE`, `/proc/self/fd`가 필요하다. 협상 실패 시 생성자가 예외를 던진다.
 3. 생산자가 `publish(ctx, bytes, fill)`로 쓴 다음 소비자가 `consume(ctx, handler)`로 읽는다. 생산자는 지정한 범위 전체를 채워야 한다. 콜백 밖으로 쓰기나 읽기 뷰를 넘기지 않는다. 소비자의 마지막 읽기가 끝난 뒤에만 ACK를 보낸다. 생산자의 `acknowledge(ctx)`가 동일한 세대·슬롯·순번·길이를 확인해야 해당 슬롯을 다시 쓸 수 있다. 한쪽 객체에서 동시에 여러 연산을 시작하면 `busy`다.
 4. ACK 유실이나 변조, 처리 중 예외, 대기 시간 만료 등으로 `quarantined()`가 참이면 새 연결과 새 매핑을 만든다. 이전 세대에 미확인 작업이 남을 수 있다. 처리 결과가 불분명한 요청은 자동으로 재전송하지 않는다.
+
+순번은 1부터 시작하며 DATA와 ACK에서 64비트 전체를 검증한다. 공유 메모리의 쓰기 완료 표식만 하위 32비트를 사용하므로 32비트 장치에서도 잠금 없는 원자 연산으로 전달할 수 있다. 순번이 2³²에 도달하면 표식 0도 유효하다. 한 슬롯의 다음 표식은 직전 표식에서 슬롯 개수(1~32)만큼 진행하며, ACK를 받은 슬롯만 다시 쓴다. 양쪽 모두 이 방식을 지원해야 2³² 경계를 넘을 수 있다. 구버전과 연결할 때는 그 전에 대여를 모두 회수하고 새 세대를 만든다. 새 구현에서 `UINT64_MAX`는 종료용으로 남겨 둔다. 이 값에 도달하면 신규 발행은 `closed / not_sent`로 거부하며 남은 ACK를 회수한 뒤 다시 연결한다.
 
 실행 예는 [파이프라인 테스트](../tests/pipeline_test.cpp)와 [프로세스 간 대여 테스트](../tests/shm_slots_test.cpp)에서 확인할 수 있다.
 

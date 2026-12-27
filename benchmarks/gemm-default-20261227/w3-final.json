@@ -1,0 +1,1911 @@
+{
+  "schema": "axon.gemm.default.v1",
+  "rounds": 6,
+  "cases": [
+    {
+      "n": 128,
+      "dtype": "float32",
+      "calls": 1000,
+      "offset": 0,
+      "pairs": [
+        {
+          "order": [
+            "numpy",
+            "axon"
+          ],
+          "numpy": [
+            {
+              "total_ns": 45150505,
+              "prepare_ns": 654,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            },
+            {
+              "total_ns": 24933686,
+              "prepare_ns": 461,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            }
+          ],
+          "axon": [
+            {
+              "total_ns": 21919111,
+              "prepare_ns": 143322,
+              "kernel": "avx512_8_fma",
+              "provider": "axon",
+              "checked": true
+            },
+            {
+              "total_ns": 18278946,
+              "prepare_ns": 35567,
+              "kernel": "avx512_8_fma",
+              "provider": "axon",
+              "checked": true
+            }
+          ]
+        },
+        {
+          "order": [
+            "axon",
+            "numpy"
+          ],
+          "axon": [
+            {
+              "total_ns": 21783015,
+              "prepare_ns": 150293,
+              "kernel": "avx512_8_fma",
+              "provider": "axon",
+              "checked": true
+            },
+            {
+              "total_ns": 18170765,
+              "prepare_ns": 35647,
+              "kernel": "avx512_8_fma",
+              "provider": "axon",
+              "checked": true
+            }
+          ],
+          "numpy": [
+            {
+              "total_ns": 29555032,
+              "prepare_ns": 291,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            },
+            {
+              "total_ns": 24875434,
+              "prepare_ns": 478,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            }
+          ]
+        },
+        {
+          "order": [
+            "numpy",
+            "axon"
+          ],
+          "numpy": [
+            {
+              "total_ns": 29585152,
+              "prepare_ns": 342,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            },
+            {
+              "total_ns": 27262626,
+              "prepare_ns": 449,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            }
+          ],
+          "axon": [
+            {
+              "total_ns": 21801498,
+              "prepare_ns": 148526,
+              "kernel": "avx512_8_fma",
+              "provider": "axon",
+              "checked": true
+            },
+            {
+              "total_ns": 20270913,
+              "prepare_ns": 41925,
+              "kernel": "avx512_8_fma",
+              "provider": "axon",
+              "checked": true
+            }
+          ]
+        },
+        {
+          "order": [
+            "axon",
+            "numpy"
+          ],
+          "axon": [
+            {
+              "total_ns": 21927964,
+              "prepare_ns": 152243,
+              "kernel": "avx512_8_fma",
+              "provider": "axon",
+              "checked": true
+            },
+            {
+              "total_ns": 21205329,
+              "prepare_ns": 41279,
+              "kernel": "avx512_8_fma",
+              "provider": "axon",
+              "checked": true
+            }
+          ],
+          "numpy": [
+            {
+              "total_ns": 29706960,
+              "prepare_ns": 242,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            },
+            {
+              "total_ns": 26838955,
+              "prepare_ns": 458,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            }
+          ]
+        },
+        {
+          "order": [
+            "axon",
+            "numpy"
+          ],
+          "axon": [
+            {
+              "total_ns": 21802526,
+              "prepare_ns": 148697,
+              "kernel": "avx512_8_fma",
+              "provider": "axon",
+              "checked": true
+            },
+            {
+              "total_ns": 18201617,
+              "prepare_ns": 44776,
+              "kernel": "avx512_8_fma",
+              "provider": "axon",
+              "checked": true
+            }
+          ],
+          "numpy": [
+            {
+              "total_ns": 29609483,
+              "prepare_ns": 318,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            },
+            {
+              "total_ns": 24819709,
+              "prepare_ns": 463,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            }
+          ]
+        },
+        {
+          "order": [
+            "numpy",
+            "axon"
+          ],
+          "numpy": [
+            {
+              "total_ns": 29422471,
+              "prepare_ns": 177,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            },
+            {
+              "total_ns": 24703972,
+              "prepare_ns": 384,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            }
+          ],
+          "axon": [
+            {
+              "total_ns": 21938031,
+              "prepare_ns": 159498,
+              "kernel": "avx512_8_fma",
+              "provider": "axon",
+              "checked": true
+            },
+            {
+              "total_ns": 18297045,
+              "prepare_ns": 37169,
+              "kernel": "avx512_8_fma",
+              "provider": "axon",
+              "checked": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "n": 128,
+      "dtype": "float64",
+      "calls": 1000,
+      "offset": 0,
+      "pairs": [
+        {
+          "order": [
+            "numpy",
+            "axon"
+          ],
+          "numpy": [
+            {
+              "total_ns": 57110848,
+              "prepare_ns": 255,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            },
+            {
+              "total_ns": 51504732,
+              "prepare_ns": 387,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            }
+          ],
+          "axon": [
+            {
+              "total_ns": 42444543,
+              "prepare_ns": 150065,
+              "kernel": "avx512_8_fma",
+              "provider": "axon",
+              "checked": true
+            },
+            {
+              "total_ns": 37940329,
+              "prepare_ns": 37982,
+              "kernel": "avx512_8_fma",
+              "provider": "axon",
+              "checked": true
+            }
+          ]
+        },
+        {
+          "order": [
+            "axon",
+            "numpy"
+          ],
+          "axon": [
+            {
+              "total_ns": 44929281,
+              "prepare_ns": 146926,
+              "kernel": "avx512_8_fma",
+              "provider": "axon",
+              "checked": true
+            },
+            {
+              "total_ns": 37964591,
+              "prepare_ns": 37071,
+              "kernel": "avx512_8_fma",
+              "provider": "axon",
+              "checked": true
+            }
+          ],
+          "numpy": [
+            {
+              "total_ns": 57813161,
+              "prepare_ns": 350,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            },
+            {
+              "total_ns": 52981414,
+              "prepare_ns": 449,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            }
+          ]
+        },
+        {
+          "order": [
+            "numpy",
+            "axon"
+          ],
+          "numpy": [
+            {
+              "total_ns": 59127522,
+              "prepare_ns": 309,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            },
+            {
+              "total_ns": 55166813,
+              "prepare_ns": 583,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            }
+          ],
+          "axon": [
+            {
+              "total_ns": 44955740,
+              "prepare_ns": 151280,
+              "kernel": "avx512_8_fma",
+              "provider": "axon",
+              "checked": true
+            },
+            {
+              "total_ns": 38786534,
+              "prepare_ns": 43666,
+              "kernel": "avx512_8_fma",
+              "provider": "axon",
+              "checked": true
+            }
+          ]
+        },
+        {
+          "order": [
+            "axon",
+            "numpy"
+          ],
+          "axon": [
+            {
+              "total_ns": 44119619,
+              "prepare_ns": 148516,
+              "kernel": "avx512_8_fma",
+              "provider": "axon",
+              "checked": true
+            },
+            {
+              "total_ns": 42728549,
+              "prepare_ns": 46336,
+              "kernel": "avx512_8_fma",
+              "provider": "axon",
+              "checked": true
+            }
+          ],
+          "numpy": [
+            {
+              "total_ns": 57187908,
+              "prepare_ns": 311,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            },
+            {
+              "total_ns": 51596609,
+              "prepare_ns": 477,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            }
+          ]
+        },
+        {
+          "order": [
+            "numpy",
+            "axon"
+          ],
+          "numpy": [
+            {
+              "total_ns": 58655660,
+              "prepare_ns": 295,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            },
+            {
+              "total_ns": 53098219,
+              "prepare_ns": 442,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            }
+          ],
+          "axon": [
+            {
+              "total_ns": 51011905,
+              "prepare_ns": 241218,
+              "kernel": "avx512_8_fma",
+              "provider": "axon",
+              "checked": true
+            },
+            {
+              "total_ns": 38783754,
+              "prepare_ns": 42505,
+              "kernel": "avx512_8_fma",
+              "provider": "axon",
+              "checked": true
+            }
+          ]
+        },
+        {
+          "order": [
+            "axon",
+            "numpy"
+          ],
+          "axon": [
+            {
+              "total_ns": 45234004,
+              "prepare_ns": 155880,
+              "kernel": "avx512_8_fma",
+              "provider": "axon",
+              "checked": true
+            },
+            {
+              "total_ns": 39128130,
+              "prepare_ns": 45521,
+              "kernel": "avx512_8_fma",
+              "provider": "axon",
+              "checked": true
+            }
+          ],
+          "numpy": [
+            {
+              "total_ns": 56975656,
+              "prepare_ns": 262,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            },
+            {
+              "total_ns": 53328110,
+              "prepare_ns": 561,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "n": 256,
+      "dtype": "float32",
+      "calls": 100,
+      "offset": 0,
+      "pairs": [
+        {
+          "order": [
+            "axon",
+            "numpy"
+          ],
+          "axon": [
+            {
+              "total_ns": 29504621,
+              "prepare_ns": 11819958,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            },
+            {
+              "total_ns": 18029864,
+              "prepare_ns": 67648,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            }
+          ],
+          "numpy": [
+            {
+              "total_ns": 19737609,
+              "prepare_ns": 377,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            },
+            {
+              "total_ns": 17232599,
+              "prepare_ns": 623,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            }
+          ]
+        },
+        {
+          "order": [
+            "numpy",
+            "axon"
+          ],
+          "numpy": [
+            {
+              "total_ns": 19724436,
+              "prepare_ns": 342,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            },
+            {
+              "total_ns": 17515786,
+              "prepare_ns": 542,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            }
+          ],
+          "axon": [
+            {
+              "total_ns": 30175506,
+              "prepare_ns": 11863400,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            },
+            {
+              "total_ns": 17148770,
+              "prepare_ns": 66558,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            }
+          ]
+        },
+        {
+          "order": [
+            "numpy",
+            "axon"
+          ],
+          "numpy": [
+            {
+              "total_ns": 19783072,
+              "prepare_ns": 234,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            },
+            {
+              "total_ns": 16876059,
+              "prepare_ns": 478,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            }
+          ],
+          "axon": [
+            {
+              "total_ns": 30136599,
+              "prepare_ns": 11834567,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            },
+            {
+              "total_ns": 19414800,
+              "prepare_ns": 71411,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            }
+          ]
+        },
+        {
+          "order": [
+            "axon",
+            "numpy"
+          ],
+          "axon": [
+            {
+              "total_ns": 30460155,
+              "prepare_ns": 12046968,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            },
+            {
+              "total_ns": 18533348,
+              "prepare_ns": 69871,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            }
+          ],
+          "numpy": [
+            {
+              "total_ns": 19740419,
+              "prepare_ns": 356,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            },
+            {
+              "total_ns": 18601342,
+              "prepare_ns": 538,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            }
+          ]
+        },
+        {
+          "order": [
+            "numpy",
+            "axon"
+          ],
+          "numpy": [
+            {
+              "total_ns": 19758260,
+              "prepare_ns": 285,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            },
+            {
+              "total_ns": 18449802,
+              "prepare_ns": 570,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            }
+          ],
+          "axon": [
+            {
+              "total_ns": 30257528,
+              "prepare_ns": 11953200,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            },
+            {
+              "total_ns": 16323777,
+              "prepare_ns": 68054,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            }
+          ]
+        },
+        {
+          "order": [
+            "axon",
+            "numpy"
+          ],
+          "axon": [
+            {
+              "total_ns": 30158362,
+              "prepare_ns": 11856219,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            },
+            {
+              "total_ns": 18738044,
+              "prepare_ns": 67046,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            }
+          ],
+          "numpy": [
+            {
+              "total_ns": 19677696,
+              "prepare_ns": 189,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            },
+            {
+              "total_ns": 18541727,
+              "prepare_ns": 534,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "n": 256,
+      "dtype": "float64",
+      "calls": 100,
+      "offset": 0,
+      "pairs": [
+        {
+          "order": [
+            "axon",
+            "numpy"
+          ],
+          "axon": [
+            {
+              "total_ns": 49059858,
+              "prepare_ns": 11852096,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            },
+            {
+              "total_ns": 33803265,
+              "prepare_ns": 72272,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            }
+          ],
+          "numpy": [
+            {
+              "total_ns": 43690689,
+              "prepare_ns": 343,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            },
+            {
+              "total_ns": 41423767,
+              "prepare_ns": 560,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            }
+          ]
+        },
+        {
+          "order": [
+            "numpy",
+            "axon"
+          ],
+          "numpy": [
+            {
+              "total_ns": 46617791,
+              "prepare_ns": 466,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            },
+            {
+              "total_ns": 40749042,
+              "prepare_ns": 649,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            }
+          ],
+          "axon": [
+            {
+              "total_ns": 48447021,
+              "prepare_ns": 11876661,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            },
+            {
+              "total_ns": 33999425,
+              "prepare_ns": 70390,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            }
+          ]
+        },
+        {
+          "order": [
+            "axon",
+            "numpy"
+          ],
+          "axon": [
+            {
+              "total_ns": 48614859,
+              "prepare_ns": 12032704,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            },
+            {
+              "total_ns": 34103064,
+              "prepare_ns": 70553,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            }
+          ],
+          "numpy": [
+            {
+              "total_ns": 42563898,
+              "prepare_ns": 419,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            },
+            {
+              "total_ns": 39023650,
+              "prepare_ns": 630,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            }
+          ]
+        },
+        {
+          "order": [
+            "numpy",
+            "axon"
+          ],
+          "numpy": [
+            {
+              "total_ns": 42176057,
+              "prepare_ns": 298,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            },
+            {
+              "total_ns": 38972137,
+              "prepare_ns": 614,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            }
+          ],
+          "axon": [
+            {
+              "total_ns": 49171321,
+              "prepare_ns": 11877893,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            },
+            {
+              "total_ns": 34234641,
+              "prepare_ns": 71287,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            }
+          ]
+        },
+        {
+          "order": [
+            "numpy",
+            "axon"
+          ],
+          "numpy": [
+            {
+              "total_ns": 41543129,
+              "prepare_ns": 374,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            },
+            {
+              "total_ns": 39069215,
+              "prepare_ns": 594,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            }
+          ],
+          "axon": [
+            {
+              "total_ns": 46997916,
+              "prepare_ns": 11895411,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            },
+            {
+              "total_ns": 32819326,
+              "prepare_ns": 72069,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            }
+          ]
+        },
+        {
+          "order": [
+            "axon",
+            "numpy"
+          ],
+          "axon": [
+            {
+              "total_ns": 48407229,
+              "prepare_ns": 11921156,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            },
+            {
+              "total_ns": 34868525,
+              "prepare_ns": 77507,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            }
+          ],
+          "numpy": [
+            {
+              "total_ns": 41870153,
+              "prepare_ns": 271,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            },
+            {
+              "total_ns": 38952228,
+              "prepare_ns": 628,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "n": 512,
+      "dtype": "float32",
+      "calls": 32,
+      "offset": 16,
+      "pairs": [
+        {
+          "order": [
+            "axon",
+            "numpy"
+          ],
+          "axon": [
+            {
+              "total_ns": 55717041,
+              "prepare_ns": 11790015,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            },
+            {
+              "total_ns": 42671677,
+              "prepare_ns": 78591,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            }
+          ],
+          "numpy": [
+            {
+              "total_ns": 48639252,
+              "prepare_ns": 659,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            },
+            {
+              "total_ns": 46088304,
+              "prepare_ns": 864,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            }
+          ]
+        },
+        {
+          "order": [
+            "numpy",
+            "axon"
+          ],
+          "numpy": [
+            {
+              "total_ns": 48379654,
+              "prepare_ns": 368,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            },
+            {
+              "total_ns": 44445581,
+              "prepare_ns": 670,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            }
+          ],
+          "axon": [
+            {
+              "total_ns": 57448286,
+              "prepare_ns": 11838519,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            },
+            {
+              "total_ns": 43175367,
+              "prepare_ns": 84581,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            }
+          ]
+        },
+        {
+          "order": [
+            "numpy",
+            "axon"
+          ],
+          "numpy": [
+            {
+              "total_ns": 47906516,
+              "prepare_ns": 555,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            },
+            {
+              "total_ns": 45317273,
+              "prepare_ns": 773,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            }
+          ],
+          "axon": [
+            {
+              "total_ns": 62765495,
+              "prepare_ns": 11834933,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            },
+            {
+              "total_ns": 43251768,
+              "prepare_ns": 85719,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            }
+          ]
+        },
+        {
+          "order": [
+            "axon",
+            "numpy"
+          ],
+          "axon": [
+            {
+              "total_ns": 56573187,
+              "prepare_ns": 11880936,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            },
+            {
+              "total_ns": 42581483,
+              "prepare_ns": 84324,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            }
+          ],
+          "numpy": [
+            {
+              "total_ns": 49280485,
+              "prepare_ns": 432,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            },
+            {
+              "total_ns": 44698596,
+              "prepare_ns": 9769,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            }
+          ]
+        },
+        {
+          "order": [
+            "numpy",
+            "axon"
+          ],
+          "numpy": [
+            {
+              "total_ns": 47072617,
+              "prepare_ns": 560,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            },
+            {
+              "total_ns": 49025119,
+              "prepare_ns": 722,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            }
+          ],
+          "axon": [
+            {
+              "total_ns": 58447460,
+              "prepare_ns": 11860998,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            },
+            {
+              "total_ns": 43481493,
+              "prepare_ns": 83944,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            }
+          ]
+        },
+        {
+          "order": [
+            "axon",
+            "numpy"
+          ],
+          "axon": [
+            {
+              "total_ns": 59612580,
+              "prepare_ns": 11911018,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            },
+            {
+              "total_ns": 43371913,
+              "prepare_ns": 84823,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            }
+          ],
+          "numpy": [
+            {
+              "total_ns": 46242333,
+              "prepare_ns": 462,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            },
+            {
+              "total_ns": 48135565,
+              "prepare_ns": 1110,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "n": 512,
+      "dtype": "float64",
+      "calls": 32,
+      "offset": 16,
+      "pairs": [
+        {
+          "order": [
+            "axon",
+            "numpy"
+          ],
+          "axon": [
+            {
+              "total_ns": 106246361,
+              "prepare_ns": 14932374,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            },
+            {
+              "total_ns": 85751868,
+              "prepare_ns": 93712,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            }
+          ],
+          "numpy": [
+            {
+              "total_ns": 94798782,
+              "prepare_ns": 817,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            },
+            {
+              "total_ns": 93558810,
+              "prepare_ns": 781,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            }
+          ]
+        },
+        {
+          "order": [
+            "numpy",
+            "axon"
+          ],
+          "numpy": [
+            {
+              "total_ns": 96848987,
+              "prepare_ns": 773,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            },
+            {
+              "total_ns": 93950282,
+              "prepare_ns": 1213,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            }
+          ],
+          "axon": [
+            {
+              "total_ns": 99310622,
+              "prepare_ns": 11896125,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            },
+            {
+              "total_ns": 84105576,
+              "prepare_ns": 93294,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            }
+          ]
+        },
+        {
+          "order": [
+            "axon",
+            "numpy"
+          ],
+          "axon": [
+            {
+              "total_ns": 96362052,
+              "prepare_ns": 11892363,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            },
+            {
+              "total_ns": 89112246,
+              "prepare_ns": 93741,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            }
+          ],
+          "numpy": [
+            {
+              "total_ns": 108341014,
+              "prepare_ns": 805,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            },
+            {
+              "total_ns": 96584045,
+              "prepare_ns": 1349,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            }
+          ]
+        },
+        {
+          "order": [
+            "numpy",
+            "axon"
+          ],
+          "numpy": [
+            {
+              "total_ns": 94795453,
+              "prepare_ns": 772,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            },
+            {
+              "total_ns": 92085749,
+              "prepare_ns": 1204,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            }
+          ],
+          "axon": [
+            {
+              "total_ns": 97108408,
+              "prepare_ns": 11936289,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            },
+            {
+              "total_ns": 84935797,
+              "prepare_ns": 96083,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            }
+          ]
+        },
+        {
+          "order": [
+            "axon",
+            "numpy"
+          ],
+          "axon": [
+            {
+              "total_ns": 102113238,
+              "prepare_ns": 12328018,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            },
+            {
+              "total_ns": 83881750,
+              "prepare_ns": 95144,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            }
+          ],
+          "numpy": [
+            {
+              "total_ns": 96462751,
+              "prepare_ns": 674,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            },
+            {
+              "total_ns": 96140512,
+              "prepare_ns": 974,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            }
+          ]
+        },
+        {
+          "order": [
+            "numpy",
+            "axon"
+          ],
+          "numpy": [
+            {
+              "total_ns": 96241230,
+              "prepare_ns": 746,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            },
+            {
+              "total_ns": 113660679,
+              "prepare_ns": 1254,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            }
+          ],
+          "axon": [
+            {
+              "total_ns": 98751348,
+              "prepare_ns": 11841070,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            },
+            {
+              "total_ns": 83058267,
+              "prepare_ns": 96404,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "n": 1024,
+      "dtype": "float32",
+      "calls": 20,
+      "offset": 0,
+      "pairs": [
+        {
+          "order": [
+            "axon",
+            "numpy"
+          ],
+          "axon": [
+            {
+              "total_ns": 208625876,
+              "prepare_ns": 12146749,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            },
+            {
+              "total_ns": 192781487,
+              "prepare_ns": 106105,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            }
+          ],
+          "numpy": [
+            {
+              "total_ns": 201067450,
+              "prepare_ns": 712,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            },
+            {
+              "total_ns": 201385050,
+              "prepare_ns": 1578,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            }
+          ]
+        },
+        {
+          "order": [
+            "numpy",
+            "axon"
+          ],
+          "numpy": [
+            {
+              "total_ns": 228903183,
+              "prepare_ns": 702,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            },
+            {
+              "total_ns": 197757290,
+              "prepare_ns": 1498,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            }
+          ],
+          "axon": [
+            {
+              "total_ns": 209953776,
+              "prepare_ns": 11956975,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            },
+            {
+              "total_ns": 192565662,
+              "prepare_ns": 104065,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            }
+          ]
+        },
+        {
+          "order": [
+            "numpy",
+            "axon"
+          ],
+          "numpy": [
+            {
+              "total_ns": 203728850,
+              "prepare_ns": 719,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            },
+            {
+              "total_ns": 198917852,
+              "prepare_ns": 1149,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            }
+          ],
+          "axon": [
+            {
+              "total_ns": 226335696,
+              "prepare_ns": 11944494,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            },
+            {
+              "total_ns": 192606104,
+              "prepare_ns": 105314,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            }
+          ]
+        },
+        {
+          "order": [
+            "axon",
+            "numpy"
+          ],
+          "axon": [
+            {
+              "total_ns": 206429885,
+              "prepare_ns": 11977419,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            },
+            {
+              "total_ns": 193589054,
+              "prepare_ns": 104130,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            }
+          ],
+          "numpy": [
+            {
+              "total_ns": 209265328,
+              "prepare_ns": 983,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            },
+            {
+              "total_ns": 197634901,
+              "prepare_ns": 1440,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            }
+          ]
+        },
+        {
+          "order": [
+            "numpy",
+            "axon"
+          ],
+          "numpy": [
+            {
+              "total_ns": 228503450,
+              "prepare_ns": 660,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            },
+            {
+              "total_ns": 207079482,
+              "prepare_ns": 1765,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            }
+          ],
+          "axon": [
+            {
+              "total_ns": 207378636,
+              "prepare_ns": 11992312,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            },
+            {
+              "total_ns": 198927549,
+              "prepare_ns": 111138,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            }
+          ]
+        },
+        {
+          "order": [
+            "axon",
+            "numpy"
+          ],
+          "axon": [
+            {
+              "total_ns": 211545561,
+              "prepare_ns": 11938232,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            },
+            {
+              "total_ns": 196672051,
+              "prepare_ns": 104405,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            }
+          ],
+          "numpy": [
+            {
+              "total_ns": 221379195,
+              "prepare_ns": 601,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            },
+            {
+              "total_ns": 200391795,
+              "prepare_ns": 1732,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "n": 1024,
+      "dtype": "float64",
+      "calls": 20,
+      "offset": 0,
+      "pairs": [
+        {
+          "order": [
+            "axon",
+            "numpy"
+          ],
+          "axon": [
+            {
+              "total_ns": 435397519,
+              "prepare_ns": 12092913,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            },
+            {
+              "total_ns": 429811367,
+              "prepare_ns": 105344,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            }
+          ],
+          "numpy": [
+            {
+              "total_ns": 452539325,
+              "prepare_ns": 1297,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            },
+            {
+              "total_ns": 442950150,
+              "prepare_ns": 1424,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            }
+          ]
+        },
+        {
+          "order": [
+            "numpy",
+            "axon"
+          ],
+          "numpy": [
+            {
+              "total_ns": 435209906,
+              "prepare_ns": 1474,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            },
+            {
+              "total_ns": 431043817,
+              "prepare_ns": 1286,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            }
+          ],
+          "axon": [
+            {
+              "total_ns": 442877394,
+              "prepare_ns": 12312129,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            },
+            {
+              "total_ns": 438600212,
+              "prepare_ns": 107441,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            }
+          ]
+        },
+        {
+          "order": [
+            "numpy",
+            "axon"
+          ],
+          "numpy": [
+            {
+              "total_ns": 438249288,
+              "prepare_ns": 1138,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            },
+            {
+              "total_ns": 450410949,
+              "prepare_ns": 1451,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            }
+          ],
+          "axon": [
+            {
+              "total_ns": 442180317,
+              "prepare_ns": 12990064,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            },
+            {
+              "total_ns": 435376746,
+              "prepare_ns": 105032,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            }
+          ]
+        },
+        {
+          "order": [
+            "axon",
+            "numpy"
+          ],
+          "axon": [
+            {
+              "total_ns": 437227530,
+              "prepare_ns": 12109059,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            },
+            {
+              "total_ns": 439235844,
+              "prepare_ns": 102917,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            }
+          ],
+          "numpy": [
+            {
+              "total_ns": 436131453,
+              "prepare_ns": 1247,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            },
+            {
+              "total_ns": 429082237,
+              "prepare_ns": 1457,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            }
+          ]
+        },
+        {
+          "order": [
+            "axon",
+            "numpy"
+          ],
+          "axon": [
+            {
+              "total_ns": 469304593,
+              "prepare_ns": 12132995,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            },
+            {
+              "total_ns": 424014506,
+              "prepare_ns": 105789,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            }
+          ],
+          "numpy": [
+            {
+              "total_ns": 438297867,
+              "prepare_ns": 1036,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            },
+            {
+              "total_ns": 427871766,
+              "prepare_ns": 1729,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            }
+          ]
+        },
+        {
+          "order": [
+            "numpy",
+            "axon"
+          ],
+          "numpy": [
+            {
+              "total_ns": 433795669,
+              "prepare_ns": 944,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            },
+            {
+              "total_ns": 437640655,
+              "prepare_ns": 1735,
+              "kernel": "matmul",
+              "provider": "numpy",
+              "checked": true
+            }
+          ],
+          "axon": [
+            {
+              "total_ns": 436106089,
+              "prepare_ns": 12137955,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            },
+            {
+              "total_ns": 447285463,
+              "prepare_ns": 105153,
+              "kernel": "cblas",
+              "provider": "onemkl",
+              "checked": true
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "host": {
+    "cpu": "Intel(R) Xeon(R) w3-2423",
+    "core": 3,
+    "hypervisor": false,
+    "numpy": "2.5.1",
+    "python": "3.14.4",
+    "blas": [
+      [
+        "openblas",
+        "SkylakeX",
+        "0.3.33.112.0",
+        1
+      ]
+    ],
+    "math": "0d009db0ee3e51bc982d5f4e38e627d0faaea36906f72901ab3930af1da1fa56-Release",
+    "runtime": "14855ce9b7da859f3b3fa5b3383d08b5386216529f51242d38c6fa6190c5bb49-Release"
+  }
+}

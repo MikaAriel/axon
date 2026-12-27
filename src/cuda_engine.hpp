@@ -33,6 +33,7 @@ struct CudaEngine {
     virtual void apply(unsigned, const void*, const void*, const void*, void*, unsigned,
                        int,int,int,int,double,double,void*) { throw NumericError(AXON_NUMERIC_UNAVAILABLE, "operators disabled"); }
     virtual ~CudaEngine() = default;
+    // Device allocations must be zero-filled before returning, including on reuse.
     virtual std::shared_ptr<void> allocate(std::size_t bytes, bool pinned) = 0;
     virtual std::unique_ptr<CudaKernel> prepare(const NumericOptions&, bool bulk) = 0;
     virtual void copy(void* dst, const void* src, std::size_t bytes, Transfer kind, bool bulk) = 0;

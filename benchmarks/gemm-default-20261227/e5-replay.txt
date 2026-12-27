@@ -1,0 +1,8 @@
+f train axon panel_6 323.251 written written reference_retained 294912 [('openblas', 'compute_threshold', 185346), ('onemkl', 'dispatch_threshold', 230330502)]
+f replay axon panel_6 2.853 hit hit cached_reference 0 [('openblas', 'not_requested', 0), ('onemkl', 'not_requested', 0)]
+f replay axon panel_6 2.838 hit hit cached_reference 0 [('openblas', 'not_requested', 0), ('onemkl', 'not_requested', 0)]
+f replay axon panel_6 2.909 hit hit cached_reference 0 [('openblas', 'not_requested', 0), ('onemkl', 'not_requested', 0)]
+d train axon panel_6 375.398 written written reference_retained 557056 [('openblas', 'compute_threshold', 118754), ('onemkl', 'preparation_cost', 206106744)]
+d replay axon panel_6 2.919 hit hit cached_reference 0 [('openblas', 'not_requested', 0), ('onemkl', 'verification_cost', 0)]
+d replay axon panel_6 2.838 hit hit cached_reference 0 [('openblas', 'not_requested', 0), ('onemkl', 'verification_cost', 0)]
+d replay axon panel_6 2.838 hit hit cached_reference 0 [('openblas', 'not_requested', 0), ('onemkl', 'verification_cost', 0)]

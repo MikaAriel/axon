@@ -1,0 +1,13 @@
+path,metric,pairs,base_median_us,session_median_us,median_paired_reduction_pct,session_faster_pairs
+grpc_uds,p50,10,536.5980,521.4870,2.42,5
+grpc_uds,p99,10,921.7560,1009.6235,-15.76,4
+grpc_uds,sender_cpu_per_frame,10,311.7900,320.1600,-1.36,3
+shm_staged,p50,10,904.5360,905.0545,-0.49,4
+shm_staged,p99,10,1424.7380,1381.0685,2.62,6
+shm_staged,sender_cpu_per_frame,10,496.0550,466.1900,7.15,8
+shm_sealed,p50,10,810.9420,764.8005,7.34,7
+shm_sealed,p99,10,1260.7930,1108.5605,14.62,9
+shm_sealed,sender_cpu_per_frame,10,416.4300,359.7050,12.64,8
+grpc_tls_loopback,p50,10,949.1140,923.5650,3.85,8
+grpc_tls_loopback,p99,10,1247.3825,1264.1460,-1.25,3
+grpc_tls_loopback,sender_cpu_per_frame,10,489.4400,483.3850,0.57,6

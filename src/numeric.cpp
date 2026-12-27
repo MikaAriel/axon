@@ -84,6 +84,22 @@ bool automatic_trials(const RuntimeOptions& options, const NumericOptions& o) {
            (!o.axon_only && options.pool_policy != PoolPolicy::required));
 }
 
+// A cold, repeated dense product should not need a synthetic copy of A, B,
+// C and the reference just to reach an installed BLAS. Keep constrained
+// runtimes and requests for calibration on their existing paths.
+bool prefer_dense_blas(const RuntimeOptions& options, const RuntimePlan& plan,
+                       const NumericOptions& o, bool fits) {
+    const auto& hw = plan.hardware;
+    return o.op == AXON_NUMERIC_MATMUL && !o.provider && !o.kernel && !o.axon_only &&
+           o.m >= 256 && o.n >= 256 && o.k >= 256 && o.lda == o.k && o.ldb == o.n &&
+           hw.avx2 && hw.fma && options.expected_calls >= 20 &&
+           options.optimization == Optimization::automatic && options.profile == Profile::balanced &&
+           options.pool_policy != PoolPolicy::required && !options.realtime && !options.managed_budget &&
+           !options.cache_only && options.cache_directory.empty() && !options.prepare_budget_us &&
+           options.calibration_budget_bytes == RuntimeOptions{}.calibration_budget_bytes &&
+           (!fits || (!options.tune_kernels && !options.retune));
+}
+
 bool is_real(const NumericOptions& o) { return o.op >= AXON_NUMERIC_RFFT; }
 bool inverse(const NumericOptions& o) {
     return o.op == AXON_NUMERIC_IFFT || o.op == AXON_NUMERIC_IRFFT;
@@ -388,7 +404,7 @@ struct Preparation {
         o.precision == 32 ? normalize<float>(o) : normalize<double>(o);
         if (!detail::valid_alignment(o, alignment))
             throw NumericError(AXON_BAD_LAYOUT, "invalid numeric alignment");
-        const auto bound = detail::bind_numeric_kernel(o);
+        auto bound = detail::bind_numeric_kernel(o);
         if (!bound.run)
             throw NumericError(AXON_NUMERIC_UNAVAILABLE, "AXON kernel unavailable");
         const bool strict = options.pool_policy == PoolPolicy::required || o.axon_only;
@@ -410,6 +426,7 @@ struct Preparation {
         const auto& budget = options.managed_budget;
         const bool fits = detail::fits_numeric_budget(options, plan, o, alignment);
         const bool can_restore = !options.retune && !options.cache_directory.empty();
+        const bool dense = lp64 && !cost && prefer_dense_blas(options, plan, o, fits);
         std::unique_lock<std::mutex> guard;
         if (budget && automatic_trials(options, o))
             guard = std::unique_lock(budget->calibration_mutex());
@@ -428,6 +445,22 @@ struct Preparation {
             }
             auto& own = ops[AXON_NUMERIC_AXON];
             own = create();
+            // Keep the default and the calibration baseline distinct. A
+            // requested ISA, packed operand or constrained plan is unchanged.
+            if (o.provider == AXON_NUMERIC_AXON && o.op == AXON_NUMERIC_MATMUL &&
+                !o.kernel && !strict && o.m == 128 && o.n == 128 && o.k == 128 &&
+                o.lda == o.k && o.ldb == o.n && options.expected_calls >= 20 &&
+                options.optimization == Optimization::automatic && !options.realtime &&
+                options.calibration_budget_bytes && !options.cache_only && !options.tune_kernels &&
+                plan.hardware.avx2 && plan.hardware.fma) {
+                const auto wide = detail::avx512_kernel(o, 8);
+                if (wide.run) bound = wide;
+                else if (const auto tile = detail::panel_kernel(o, 6, detail::PanelMode::direct); tile.run) {
+                    bound = tile;
+                    own->panel = detail::panel_layout(o, plan.hardware.l1d_bytes,
+                                                      plan.hardware.l2_bytes, detail::PanelMode::direct);
+                }
+            }
             own->bound = bound;
             if (o.precision == 32) own->prepare_axon<float>(budget);
             else own->prepare_axon<double>(budget);
@@ -530,14 +563,29 @@ struct Preparation {
         else if (!lp64) reason = "lp64_overflow";
         else if (options.optimization == Optimization::manual)
             reason = cost && cost->skipped ? cost->skipped : "manual";
-        else if (!fits && !can_restore) reason = "calibration_budget";
+        else if (!fits && !can_restore && !dense) reason = "calibration_budget";
         else if (benchmark::detail::TrialWindow::expired()) reason = "time_budget";
         else if (options.expected_calls && options.expected_calls < 20) reason = "short_lifetime";
         unsigned eligible = 3;
         // A reduced scratch allowance may replay verified samples. Consult
         // the lightweight index before loading any module in this case.
-        if (reason.empty() && (options.cache_only || !fits)) {
-            eligible = detail::cached_providers(options, plan, o, candidates[1], alignment);
+        if (reason.empty() && !dense && (options.cache_only || !fits)) {
+            bool cold = true;
+            if (files) {
+                std::lock_guard lock(files->mutex);
+                cold = files->hashes.empty();
+            }
+            const auto hint = detail::cached_providers(options, plan, o, candidates[1], alignment, cold);
+            for (unsigned i : {2u, 3u})
+                if (hint.cost_mask & (1u << (i - 2))) reasons[i] = "verification_cost";
+            if (hint.retain_axon) {
+                // The index can keep the already bound reference. Do not
+                // report timings for modules we did not load and verify.
+                results.cache = CacheStatus::hit;
+                reason = "cached_reference";
+                return;
+            }
+            eligible = hint.mask;
             if (!eligible) reason = !fits ? "calibration_budget" :
                 cost && cost->skipped ? cost->skipped : "cache_miss";
         }
@@ -546,7 +594,9 @@ struct Preparation {
             return;
         }
 
-        for (unsigned id : {AXON_NUMERIC_OPENBLAS, AXON_NUMERIC_ONEMKL}) {
+        std::array order{AXON_NUMERIC_OPENBLAS, AXON_NUMERIC_ONEMKL};
+        if (dense && plan.hardware.avx512f) std::swap(order[0], order[1]);
+        for (unsigned id : order) {
             if (o.provider && o.provider != id) continue;
             if (!(eligible & (1u << (id - 2)))) continue;
             if (!o.provider && benchmark::detail::TrialWindow::expired()) {
@@ -570,16 +620,23 @@ struct Preparation {
                     !op->descriptors.prepare(module.api, o)) reasons[id] = "descriptor_failed";
                 if (reasons[id].empty()) {
                     auto& c = candidates[id];
-                    if (!o.provider && files) {
+                    if (!o.provider && !dense && files) {
                         const auto fingerprint_start = Clock::now();
                         c.fingerprint = module.fingerprint(*files);
-                        fingerprint_ns[id] = elapsed(fingerprint_start);
+                        c.fingerprint_ns = fingerprint_ns[id] = elapsed(fingerprint_start);
                     }
                     c.extra_bytes = module.binary_bytes;
                     c.prepare_ns = setup[id] = elapsed(start);
                     c.context = op.get();
                     c.run = Operation::trial;
                     reasons[id] = o.provider ? "selected" : "available";
+                    if (dense) {
+                        results.selected = id;
+                        reasons[1] = "fallback";
+                        reasons[id] = "selected";
+                        reason = "dense_blas";
+                        return;
+                    }
                 }
             } catch (benchmark::detail::Timeout) {
                 reason = reasons[id] = "time_budget";
@@ -600,7 +657,7 @@ struct Preparation {
             results = detail::calibrate_numeric(options, plan, o, candidates, alignment);
             if (results.peak_bytes) results.peak_bytes += candidates[1].extra_bytes;
             if (results.cache == CacheStatus::written)
-                detail::remember_providers(options, plan, o, candidates, alignment);
+                detail::remember_providers(options, plan, o, candidates, results, alignment);
             reason = !results.skipped.empty() ? results.skipped :
                      results.selected == AXON_NUMERIC_AXON ? "reference_retained" : "measured";
         } catch (const std::bad_alloc&) { reason = "calibration_allocation_failed"; }
@@ -629,10 +686,11 @@ struct NumericPlan::Impl {
             // missing disk entry turn into a permanent in-memory decision.
             const auto& why = state.reason;
             selection->reusable = why == "explicit" || why == "measured" || why == "reference_retained" ||
+                                  why == "cached_reference" || why == "dense_blas" ||
                                   why == "no_compatible_vendor" || why == "short_lifetime";
             for (unsigned id : {AXON_NUMERIC_OPENBLAS, AXON_NUMERIC_ONEMKL}) {
                 const auto& r = state.reasons[id];
-                if (r != "not_requested" && r != "not_built" && r != "available" &&
+                if (r != "not_requested" && r != "verification_cost" && r != "not_built" && r != "available" &&
                     r != "selected" && r != "unsupported_op" && r != "short_lifetime")
                     selection->reusable = false;
                 if (state.ops[id]) state.ops[id]->module.dependencies(selection->dependencies);

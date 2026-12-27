@@ -16,6 +16,9 @@ message Capabilities {
   Path extra = 4;
   uint32 rdma_port = 5;
   bool require_extra = 6;
+  // Successful SHM or RDMA staging ACKs permit sequential frames on this
+  // connection. Each frame still requires its own Reserve and Deliver.
+  bool reusable_staging = 7;
 }
 message Reservation {
   bytes generation = 1;

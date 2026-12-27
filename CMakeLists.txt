@@ -126,7 +126,7 @@ foreach(config DEBUG RELEASE RELWITHDEBINFO MINSIZEREL)
     string(APPEND runtime_build "|${CMAKE_CXX_FLAGS_${config}}")
 endforeach()
 set(math_build "${runtime_build}|${CMAKE_CXX_COMPILER_TARGET}|${CMAKE_SYSTEM_NAME}")
-foreach(input ${math_sources} src/c_alias.hpp include/axon/abi/math.h include/axon/abi/numeric.h src/numeric_kernel.hpp src/numeric_panels.hpp src/matmul_panels.inc src/matmul_simd.inc src/fft_avx.inc
+foreach(input ${math_sources} src/c_alias.hpp include/axon/abi/math.h include/axon/abi/numeric.h src/numeric_kernel.hpp src/numeric_panels.hpp src/panel_policy.hpp src/matmul_panels.inc src/matmul_simd.inc src/fft_avx.inc
               src/fft_stages.inc src/fft_neon.inc include/axon/numeric.h
               cmake/CPU.cmake src/numeric_validation.hpp include/axon/math.h include/axon/math.hpp
               include/axon/math/kernel.hpp include/axon/math/numeric.hpp)
@@ -158,7 +158,7 @@ foreach(input CMakeLists.txt cmake/Atomic.cmake src/math_origin.hpp src/device.c
               include/axon/net/types.hpp src/numeric_workspace.hpp cmake/NumericProviders.cmake src/numeric.cpp src/numeric_module.cpp
               src/numeric_module.hpp src/numeric_provider.hpp src/numeric_calibration.cpp
               src/numeric_calibration.hpp include/axon/numeric.h include/axon/numeric.hpp
-              src/hardware.cpp src/calibration.cpp src/paired.hpp src/runtime.cpp src/graph.cpp include/axon/task/graph.hpp
+              src/hardware.cpp src/hardware_detail.hpp src/calibration.cpp src/paired.hpp src/runtime.cpp include/axon/runtime_policy.hpp src/graph.cpp include/axon/task/graph.hpp
               src/batch.cpp src/tbb.cpp src/tbb_backend.hpp src/runtime_detail.hpp include/axon/math.h include/axon/runtime.h
               src/profile_cache.cpp src/math.cpp src/peer_calibration.cpp src/peer.cpp src/frame.cpp src/net/request_pool.hpp
               src/pool.cpp src/reservation.hpp include/axon/memory/frame.hpp include/axon/memory/block_ref.hpp include/axon/runtime.hpp include/axon/math/kernel.hpp include/axon/memory/pool.hpp
@@ -189,7 +189,7 @@ endif()
 include(cmake/Database.cmake)
 
 if(BUILD_TESTING AND CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
-    set(runtime_tests device array slot_worker periodic resources graph budget managed_runtime hardware kernel calibration numeric_calibration numeric_runtime runtime runtime_allocations batch counters local_pool completion)
+    set(runtime_tests runtime_policy device array slot_worker periodic resources graph budget managed_runtime hardware kernel calibration numeric_calibration numeric_runtime runtime runtime_allocations batch counters local_pool completion)
     if(AXON_WITH_BULK)
         list(APPEND runtime_tests runtime_config request_pool)
     endif()
@@ -318,7 +318,7 @@ if(BUILD_TESTING AND CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
     add_test(NAME channel COMMAND axon_channel_test)
     set_tests_properties(channel PROPERTIES TIMEOUT 15)
 
-    foreach(name math matmul fft numeric)
+    foreach(name math matmul fft numeric panel_policy)
         add_executable(axon_${name}_test tests/${name}_test.cpp)
         target_link_libraries(axon_${name}_test PRIVATE axon::math)
         target_compile_options(axon_${name}_test PRIVATE -Wall -Wextra -Wpedantic)
@@ -337,6 +337,9 @@ if(BUILD_TESTING AND CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
     target_compile_options(axon_numeric_bench PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 include(cmake/Local.cmake)
+if(TARGET axon_shm_slots)
+    target_link_libraries(axon_all INTERFACE axon_shm_slots)
+endif()
 if(AXON_WITH_LOCAL AND CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
     add_executable(axon_device_bench tests/device_bench.cpp)
     if(NOT BUILD_TESTING)
@@ -376,10 +379,10 @@ if(NOT AXON_WITH_BULK)
 endif()
 option(AXON_WITH_RDMA "Enable rdma-core rsockets for a trusted isolated fabric" OFF)
 find_package(PkgConfig REQUIRED)
-pkg_check_modules(WIRE REQUIRED IMPORTED_TARGET grpc++ protobuf)
-pkg_check_modules(YAML REQUIRED IMPORTED_TARGET yaml-cpp)
-pkg_check_modules(AVAHI QUIET IMPORTED_TARGET avahi-core)
-option(AXON_WITH_MDNS "Enable embedded mDNS/DNS-SD on a selected IPv4 interface" ${AVAHI_FOUND})
+pkg_check_modules(AXON_WIRE REQUIRED IMPORTED_TARGET grpc++ protobuf)
+pkg_check_modules(AXON_YAML REQUIRED IMPORTED_TARGET yaml-cpp)
+pkg_check_modules(AXON_AVAHI QUIET IMPORTED_TARGET avahi-core)
+option(AXON_WITH_MDNS "Enable embedded mDNS/DNS-SD on a selected IPv4 interface" ${AXON_AVAHI_FOUND})
 find_program(PROTOC protoc REQUIRED)
 find_program(GRPC_CPP_PLUGIN grpc_cpp_plugin REQUIRED)
 add_custom_command(
@@ -390,25 +393,26 @@ add_custom_command(
     DEPENDS proto/bulk.proto VERBATIM)
 add_library(axon_wire STATIC bulk.pb.cc bulk.grpc.pb.cc)
 set_target_properties(axon_wire PROPERTIES POSITION_INDEPENDENT_CODE ON)
-target_link_libraries(axon_wire PUBLIC PkgConfig::WIRE)
-target_include_directories(axon_wire PUBLIC ${CMAKE_CURRENT_BINARY_DIR})
+target_link_libraries(axon_wire PUBLIC PkgConfig::AXON_WIRE)
+# The generated protobuf headers are private to the transport and its tests.
+target_include_directories(axon_wire PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}>")
 
 add_library(axon_bulk STATIC src/config.cpp src/discovery.cpp src/shm.cpp src/rdma.cpp
                              src/server.cpp src/peer.cpp $<TARGET_OBJECTS:axon_frame>)
 set_target_properties(axon_bulk PROPERTIES POSITION_INDEPENDENT_CODE ON)
 add_library(axon::bulk ALIAS axon_bulk)
 add_library(axon::net ALIAS axon_bulk)
-target_link_libraries(axon_bulk PUBLIC axon_task PRIVATE axon_wire PkgConfig::YAML)
+target_link_libraries(axon_bulk PUBLIC axon_task PRIVATE axon_wire PkgConfig::AXON_YAML)
 target_compile_definitions(axon_bulk PUBLIC AXON_HAS_BULK=1)
 target_compile_options(axon_bulk PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(axon_all INTERFACE axon_bulk)
-target_link_libraries(axon_runtime PUBLIC axon_bulk PRIVATE PkgConfig::YAML)
+target_link_libraries(axon_runtime PUBLIC axon_bulk PRIVATE PkgConfig::AXON_YAML)
 if(AXON_WITH_MDNS)
-    if(NOT AVAHI_FOUND)
+    if(NOT AXON_AVAHI_FOUND)
         message(FATAL_ERROR "AXON_WITH_MDNS needs avahi-core (libavahi-core-dev)")
     endif()
     target_compile_definitions(axon_bulk PRIVATE AXON_WITH_MDNS)
-    target_link_libraries(axon_bulk PRIVATE PkgConfig::AVAHI)
+    target_link_libraries(axon_bulk PRIVATE PkgConfig::AXON_AVAHI)
 endif()
 if(AXON_WITH_RDMA)
     find_path(RDMA_INCLUDE rdma/rsocket.h REQUIRED)
@@ -416,7 +420,9 @@ if(AXON_WITH_RDMA)
     find_library(IBVERBS ibverbs REQUIRED)
     target_compile_definitions(axon_bulk PRIVATE AXON_WITH_RDMA)
     target_include_directories(axon_bulk SYSTEM PRIVATE ${RDMA_INCLUDE})
-    target_link_libraries(axon_bulk PRIVATE ${RDMA_CM} ${IBVERBS})
+    target_link_libraries(axon_bulk PRIVATE
+        "$<BUILD_INTERFACE:${RDMA_CM};${IBVERBS}>"
+        "$<INSTALL_INTERFACE:axon::rdmacm;axon::ibverbs>")
 endif()
 # Consumers of add_subdirectory(axon) should not inherit the standalone
 # test targets or depend on the Python test interpreter.
@@ -489,4 +495,5 @@ if(BUILD_TESTING AND CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
         $<TARGET_FILE:integration> ${CMAKE_CURRENT_SOURCE_DIR}/bulk.example.yaml)
     set_tests_properties(shm rdma protocol integration PROPERTIES TIMEOUT 60)
 endif()
+include(cmake/Board.cmake)
 include(cmake/FeatureTests.cmake)

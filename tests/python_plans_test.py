@@ -12,6 +12,32 @@ import axon
 
 
 class RuntimeTests(unittest.TestCase):
+    def test_dense_default_and_constraints(self):
+        if not axon._dense_blas:
+            self.skipTest("requires AVX2 and FMA")
+        for dtype in (np.float32, np.float64):
+            a = np.eye(256, dtype=dtype)
+            b = np.arange(a.size, dtype=dtype).reshape(a.shape)
+            out = np.empty_like(a)
+            rt = axon.Runtime()
+            p = rt.prepare_matmul(a, b, out=out, expected_calls=1000)
+            self.assertEqual(rt.last_selection["reason"], "dense_default")
+            info = json.loads(p.diagnostics())
+            self.assertEqual(info["calibration_peak_bytes"], 0)
+            self.assertIn(info["reason"], ("dense_blas", "no_compatible_vendor"))
+            self.assertEqual(p.provider == "axon", info["reason"] == "no_compatible_vendor")
+            np.testing.assert_array_equal(p.execute(), b)
+            b[1] += 1
+            np.testing.assert_array_equal(p.execute(), b)
+            q = rt.prepare_matmul(a, b, out=out, provider="axon", expected_calls=1000)
+            self.assertEqual(q.provider, "axon")
+            self.assertFalse(q.cache_hit)
+            for options in (dict(realtime=True), dict(profile="off"), dict(cache_only=True),
+                            dict(memory_limit="8MiB"), dict(calibration_budget_bytes=0)):
+                p = axon.Runtime(**options).prepare_matmul(a, b, out=out, expected_calls=1000)
+                self.assertEqual(p.provider, "axon")
+                self.assertEqual(json.loads(p.diagnostics())["calibration_peak_bytes"], 0)
+
     def test_default_does_not_calibrate_or_retain_leases(self):
         pool = axon.BufferPool(4096, 3)
         rt = axon.Runtime(pool=pool)

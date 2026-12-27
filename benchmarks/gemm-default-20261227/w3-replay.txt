@@ -1,0 +1,8 @@
+f train axon avx512_8_fma 140.642 written written reference_retained 294912 [('openblas', 'compute_threshold', 47095), ('onemkl', 'compute_threshold', 88278277)]
+f replay axon avx512_8_fma 0.535 hit hit cached_reference 0 [('openblas', 'not_requested', 0), ('onemkl', 'not_requested', 0)]
+f replay axon avx512_8_fma 0.523 hit hit cached_reference 0 [('openblas', 'not_requested', 0), ('onemkl', 'not_requested', 0)]
+f replay axon avx512_8_fma 0.525 hit hit cached_reference 0 [('openblas', 'not_requested', 0), ('onemkl', 'not_requested', 0)]
+d train axon avx512_8_fma 167.865 written written reference_retained 557056 [('openblas', 'compute_threshold', 48480), ('onemkl', 'compute_threshold', 88824298)]
+d replay axon avx512_8_fma 0.566 hit hit cached_reference 0 [('openblas', 'not_requested', 0), ('onemkl', 'not_requested', 0)]
+d replay axon avx512_8_fma 0.545 hit hit cached_reference 0 [('openblas', 'not_requested', 0), ('onemkl', 'not_requested', 0)]
+d replay axon avx512_8_fma 0.547 hit hit cached_reference 0 [('openblas', 'not_requested', 0), ('onemkl', 'not_requested', 0)]

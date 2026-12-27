@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <charconv>
 #include <cmath>
 #include <cstring>
@@ -12,6 +13,7 @@
 #include <fstream>
 #include <climits>
 #include <limits>
+#include <map>
 #include <sstream>
 #include <string_view>
 #include <sys/inotify.h>
@@ -166,13 +168,24 @@ bool Profile::has_compatible(std::string_view token) const noexcept {
     return !token.empty() && std::ranges::find(compatible, token) != compatible.end();
 }
 
-void detail::read_cache(Profile& p, const fs::path& root, long (*query)(int)) {
+void detail::read_cache(Profile& p, const fs::path& root, long (*query)(int),
+                        CacheGeometry* geometry) {
+    if (geometry) *geometry = {};
+    const auto count = [](const fs::path& file) -> std::size_t {
+        const auto value = number(read_line(file));
+        return value && *value <= SIZE_MAX ? static_cast<std::size_t>(*value) : 0;
+    };
+    const auto line_size = [&](const fs::path& path) {
+        const auto bytes = count(path / "coherency_line_size");
+        return std::has_single_bit(bytes) ? bytes : 0;
+    };
     auto record = [](std::size_t& bytes, CacheSource& source, std::size_t value) {
         if (!value) return;
         bytes = value;
         source = CacheSource::sysfs;
     };
     std::error_code ec;
+    bool seen_l1 = false;
     for (fs::directory_iterator it(root, ec); !ec && it != fs::directory_iterator(); it.increment(ec)) {
         const auto& path = it->path();
         if (!path.filename().native().starts_with("index")) continue;
@@ -181,10 +194,34 @@ void detail::read_cache(Profile& p, const fs::path& root, long (*query)(int)) {
         const auto level = read_line(path / "level");
         const auto size = cache_size(read_line(path / "size"));
         if (level == "1") {
+            const auto line = line_size(path);
             record(p.l1d_bytes, p.l1d_source, size);
-            record(p.line_bytes, p.line_source, cache_size(read_line(path / "coherency_line_size")));
-        } else if (level == "2") record(p.l2_bytes, p.l2_source, size);
-        else if (level == "3") record(p.l3_bytes, p.l3_source, size);
+            record(p.line_bytes, p.line_source, line);
+            if (geometry) {
+                const auto sets = count(path / "number_of_sets");
+                const auto ways = count(path / "ways_of_associativity");
+                // Never combine unrelated entries or multiply untrusted
+                // sizes. The simple set model needs one line per partition.
+                const auto partitions = read_line(path / "physical_line_partition");
+                if (!seen_l1 && line && sets && ways && size && size % line == 0 &&
+                    size / line % ways == 0 && size / line / ways == sets &&
+                    (partitions.empty() || partitions == "1")) {
+                    geometry->l1d_sets = sets;
+                    geometry->l1d_ways = ways;
+                    geometry->l1d_geometry_source = CacheSource::sysfs;
+                } else {
+                    geometry->l1d_sets = geometry->l1d_ways = 0;
+                    geometry->l1d_geometry_source = CacheSource::unknown;
+                }
+                seen_l1 = true;
+            }
+        } else if (level == "2") {
+            record(p.l2_bytes, p.l2_source, size);
+            if (geometry) geometry->l2_line_bytes = line_size(path);
+        } else if (level == "3") {
+            record(p.l3_bytes, p.l3_source, size);
+            if (geometry) geometry->l3_line_bytes = line_size(path);
+        }
     }
     [[maybe_unused]] auto fallback = [&](std::size_t& bytes, CacheSource& source, int key) {
         if (bytes) return;
@@ -204,6 +241,22 @@ void detail::read_cache(Profile& p, const fs::path& root, long (*query)(int)) {
 #endif
 #ifdef _SC_LEVEL3_CACHE_SIZE
     fallback(p.l3_bytes, p.l3_source, _SC_LEVEL3_CACHE_SIZE);
+#endif
+    if (!geometry) return;
+    if (std::has_single_bit(p.line_bytes)) geometry->l1d_line_bytes = p.line_bytes;
+#ifdef _SC_LEVEL1_DCACHE_ASSOC
+    // Derive sets from sysconf only when all three values come from
+    // sysconf. A guest may report different topology in the two interfaces.
+    if (!seen_l1 && p.l1d_source == CacheSource::sysconf && p.line_source == CacheSource::sysconf &&
+        geometry->l1d_line_bytes && p.l1d_bytes % p.line_bytes == 0) {
+        const auto assoc = query(_SC_LEVEL1_DCACHE_ASSOC);
+        const auto lines = p.l1d_bytes / p.line_bytes;
+        if (assoc > 0 && lines && lines % static_cast<std::size_t>(assoc) == 0) {
+            geometry->l1d_ways = static_cast<std::size_t>(assoc);
+            geometry->l1d_sets = lines / geometry->l1d_ways;
+            geometry->l1d_geometry_source = CacheSource::sysconf;
+        }
+    }
 #endif
 }
 
@@ -289,7 +342,12 @@ std::size_t Profile::worker_limit() const noexcept {
     return static_cast<std::size_t>(std::ceil(*cpu_quota));
 }
 
-Profile detect() {
+namespace {
+fs::path cpu_cache(int cpu) {
+    return "/sys/devices/system/cpu/cpu" + std::to_string(cpu) + "/cache";
+}
+
+Profile detect_impl(CacheGeometry* geometry) {
     Profile p;
     read_isa(p);
     std::ifstream compatible("/sys/firmware/devicetree/base/compatible", std::ios::binary);
@@ -316,7 +374,7 @@ Profile detect() {
     std::ranges::sort(p.numa_nodes, {}, &NumaNode::id);
     if (!p.cpus.empty()) {
         if (p.model.empty()) p.model = model_name(p.cpus.front());
-        detail::read_cache(p, "/sys/devices/system/cpu/cpu" + std::to_string(p.cpus.front()) + "/cache", sysconf);
+        detail::read_cache(p, cpu_cache(p.cpus.front()), sysconf, geometry);
     }
     const auto pages = sysconf(_SC_PHYS_PAGES);
     const auto unit = sysconf(_SC_PAGESIZE);
@@ -328,6 +386,49 @@ Profile detect() {
     std::ifstream mounts("/proc/self/mountinfo");
     detail::read_cgroup_limits(p, membership, mounts);
     return p;
+}
+} // namespace
+
+Profile detect() { return detect_impl(nullptr); }
+
+Profile detect(CacheGeometry& geometry) {
+    geometry = {};
+    return detect_impl(&geometry);
+}
+
+CacheGeometry cache_geometry(const Profile& p) {
+    if (p.cpus.empty() || p.cpus.front() < 0) return {};
+    Profile actual;
+    CacheGeometry geometry;
+    detail::read_cache(actual, cpu_cache(p.cpus.front()), sysconf, &geometry);
+    if (actual.line_bytes != p.line_bytes || actual.l1d_bytes != p.l1d_bytes ||
+        actual.l2_bytes != p.l2_bytes || actual.l3_bytes != p.l3_bytes) return {};
+    return geometry;
+}
+
+std::vector<CoreGroup> detail::read_core_groups(const Profile& p, const fs::path& root) {
+    std::map<std::array<int, 3>, std::vector<int>> by_core;
+    for (const auto cpu : p.cpus) {
+        if (cpu < 0) return {};
+        const auto path = root / ("cpu" + std::to_string(cpu)) / "topology";
+        const auto package = number(read_line(path / "physical_package_id"));
+        const auto core = number(read_line(path / "core_id"));
+        if (!package || *package > INT_MAX || !core || *core > INT_MAX) return {};
+        const auto text = read_line(path / "die_id");
+        const auto die = number(text);
+        if (!text.empty() && text != "-1" && (!die || *die > INT_MAX)) return {};
+        by_core[{static_cast<int>(*package), die ? static_cast<int>(*die) : -1,
+                 static_cast<int>(*core)}].push_back(cpu);
+    }
+    std::vector<CoreGroup> groups;
+    groups.reserve(by_core.size());
+    for (auto& [ids, cpus] : by_core)
+        groups.push_back({ids[0], ids[1], ids[2], std::move(cpus)});
+    return groups;
+}
+
+std::vector<CoreGroup> core_groups(const Profile& p) {
+    return detail::read_core_groups(p, "/sys/devices/system/cpu");
 }
 
 }  // namespace axon::hardware

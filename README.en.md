@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <strong>AXON</strong> is a C++23 framework for Linux boards and servers. Prepare memory pools and execution plans ahead of time, then delegate CPU and GPU computation, communication and database writes to dedicated workers.
+  <strong>AXON</strong> is a C++23 framework for recurring work on Linux boards and servers. Prepare buffers and a computation plan once, update the inputs each cycle and run the same plan. GPU, network and database modules are optional.
   Python applications can pass NumPy arrays to AXON and process many rows in a single call.
 </p>
 
@@ -134,11 +134,33 @@ print(spectrum.shape)  # (129,)
 
 Use C-contiguous `float32` or `float64` CPU arrays with an output that does not overlap the inputs. While a call is running, keep the inputs unchanged and avoid accessing the output. Pool blocks return when the plan and all array views release their references.
 
-`axon.Runtime(profile="auto", pool=pool)` selects a path using the expected call count and a matching profile when you call `prepare_matmul(..., expected_calls=10000)`. Inspect `plan.method` and `plan.device` for the result. Use `axon.prepare_fft(x, op="rfft")` for a one-dimensional real FFT.
+### Reuse a fixed matrix
+
+Use `rt.constant(B)` to copy the current weights once. Pass `B` directly if each call should read its latest values.
+
+```python
+import axon
+import numpy as np
+
+A = np.ones((128, 128), dtype=np.float64)
+B = np.eye(128, dtype=A.dtype)
+
+rt = axon.Runtime()
+w = rt.constant(B)
+plan = rt.prepare_matmul(A, w, expected_calls=10000)
+result = plan.execute()
+print(rt.last_selection)
+```
+
+`expected_calls` estimates how often you will use the plan. Each `execute()` computes one product. Inspect `rt.last_selection` to see which path AXON chose and why.
+
+The `Runtime` policy defaults to `policy="auto"`. Other choices are `"latency"`, `"throughput"` and `"realtime"`. Set `memory_limit="64MiB"` to cap AXON-managed host memory. With `deadline_us=1000`, AXON checks elapsed time after execution. If it reaches or exceeds the deadline, AXON raises `TimeoutError` after writing the output.
+
+[Automatic execution (Korean)](docs/automatic-runtime.ko.md) · [C++ runtime policies (Korean)](docs/runtime-policy.ko.md)
 
 The [signal processing example](docs/python.ko.md#행렬곱에서-실수-fft로-연결하기) allocates the intermediate array and spectrum from a pool. The [sensor example](docs/sensor.ko.md) computes a spectrum from a sliding window of temperature readings.
 
-Unprofiled CPU operations use the built-in kernel by default. Use `Runtime(calibrate=True)` to compare providers. Check `runtime.last_selection` for the selection reason and cache status. `runtime.prepare_chain` reuses temporary arrays across a CPU matrix chain. Use `runtime.cuda` for [pinned host memory and device-resident arrays](docs/python-device.ko.md).
+Small products and real-time plans use built-in kernels. For a regular dense CPU product with M, N and K each at least 256 and at least 20 expected calls, AXON tries an installed BLAS on AVX2/FMA systems and falls back to the built-in kernel. Use `Runtime(calibrate=True)` to compare providers. `rt.prepare_chain` reuses temporary arrays across a CPU matrix chain. Use `rt.cuda` for [pinned host memory and device-resident arrays](docs/python-device.ko.md).
 
 Set `AXON_PYTHON_PROFILE` to the path of a reviewed [Python policy](profiles/python/).
 
@@ -198,7 +220,7 @@ Enable a driver to build `axon::db`. Each `db::Pool` uses one driver and one dat
 
 ## Build
 
-SDK installation is available in standalone builds with `AXON_WITH_BULK=OFF`. To build AXON from source in your application, place the repository in its `axon/` directory and replace `find_package` above with these two lines. The [umbrella header](include/axon/axon.hpp) includes the enabled modules.
+Both default Bulk and lightweight standalone builds install the [CMake SDK](docs/packaging.ko.md). Run `cmake --install build --component sdk --prefix "$PWD/build/sdk"` to install the SDK alone. To build AXON from source in your application, place the repository in its `axon/` directory and replace `find_package` above with these two lines. The [umbrella header](include/axon/axon.hpp) includes the enabled modules.
 
 ```cmake
 set(AXON_WITH_BULK OFF)
@@ -212,7 +234,7 @@ add_subdirectory(axon)
 | `AXON_WITH_PYTHON` | `OFF` | CPython extension for NumPy buffers |
 | `AXON_WITH_TBB`, `AXON_WITH_OPENBLAS`, `AXON_WITH_ONEMKL` | `AUTO` | Detect available modules for parallel batch processing and numerical operations |
 | `AXON_WITH_ARMV6_TILES` | `OFF` | Tiled kernels for packed square GEMM on ARMv6 (16³, 32³, 64³) |
-| `AXON_WITH_AVX512` | `ON` | Include AVX-512F GEMM tuning candidates on x86-64 |
+| `AXON_WITH_AVX512` | `ON` | Include AVX-512F GEMM kernels and tuning candidates on x86-64 |
 | `AXON_WITH_CUDA` | `OFF` | Enable the [CUDA driver, cuBLAS and cuFFT](docs/cuda-engine.ko.md) |
 | `AXON_WITH_CUDA_OPS` | `OFF` | Compile [17 row and batched matrix operations](include/axon/abi/operators.h) with NVRTC in CUDA builds |
 | `AXON_WITH_LOCAL`, `AXON_WITH_SHM_SLOTS` | `OFF` | Enable local workers and shared slots independently. Link `axon::shm_slots` separately for shared slots |
@@ -251,13 +273,17 @@ In C, initialize options with `AXON_RUNTIME_OPTIONS_INIT` and use `axon_runtime_
 | [Database calibration cache](docs/database.ko.md) | Select batch sizes for SQLite and PostgreSQL and pipeline settings for PostgreSQL | `<cache-dir>/axon-db-<key>.profile` |
 | [Device](docs/device-profiles.ko.md) | Compare direct calls, fixed pools and workers by matrix size | `benchmarks/devices/<target>/<UTC>.json` |
 | [Python](docs/python.ko.md#python-프로파일) | Record execution paths by shape and call count | `benchmarks/python/<target>/<UTC>.json` |
+| [CPU panels](benchmarks/panels/) | Compare tile sizes, row strides and prefetch distances for constant weights | `benchmarks/panels/<target>/<YYYYMMDD>-<fingerprint>.json` |
 | [CUDA graphs](benchmarks/execution/) | Compare staged, chained and replay modes | `benchmarks/execution/<target>/<UTC>.json` |
 | Device RT profile | Record how periodic tasks behave as the worker count changes on Linux PREEMPT_RT | `benchmarks/rt-scaling/<target>/<UTC-timestamp>.json` |
 
-Browse the original JSON files in the [profile catalog](benchmarks/PROFILES.md). Measurements leave runtime settings unchanged. Policies validated across independent boots are managed separately for [devices](profiles/devices/), [Python](profiles/python/) and [CUDA graphs](profiles/execution/).
+Browse the original JSON files in the [profile catalog](benchmarks/PROFILES.md). Measurements leave runtime settings unchanged. Policies validated across independent boots are managed separately for [devices](profiles/devices/), [CPU panels](profiles/panels/), [Python](profiles/python/) and [CUDA graphs](profiles/execution/).
+
+The SDK and wheel exclude measurement files. [Build and verify a separate evidence ZIP](docs/benchmark-archive.ko.md).
 
 ```bash
 python3 tools/profile_catalog.py
+python3 tools/profile_catalog.py --kind panel --json
 python3 tools/profile_catalog.py --kind device --target raspberry-pi-zero-w --json
 ```
 

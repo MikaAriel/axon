@@ -154,6 +154,30 @@ for name in ("cuda", "auto"):
                 with self.assertRaises(ValueError):
                     axon.Runtime(**{name: value})
 
+    def test_reuse_only_miss_never_opens_cuda(self):
+        import axon
+        import numpy as np
+        a = np.eye(8, dtype="f")
+        out = np.full_like(a, -1)
+        ctx = axon._device_context(device="auto", expected_calls=100, calibration_budget_bytes=1)
+        def lookup(calls, target="auto", reuse=True):
+            return axon.prepare_matmul(a, a, out, device=target, expected_calls=calls,
+                                       _context=ctx, _reuse_only=reuse)
+        for target in ("cuda", "cpu"):
+            with self.assertRaises(ValueError):
+                lookup(100, target)
+        with self.assertRaisesRegex(RuntimeError, "expected call count"):
+            lookup(101)
+        with self.assertRaises(TypeError):
+            lookup(100, reuse=1)
+        plan = lookup(100)
+        self.assertFalse(plan.cache_hit)
+        self.assertEqual(plan.device, "cpu")
+        self.assertEqual(json.loads(plan.diagnostics())["calibration_rounds"], 0)
+        np.testing.assert_array_equal(out, -1)
+        np.testing.assert_array_equal(plan.execute(), a)
+        self.assertIsNone(json.loads(ctx.diagnostics())["cuda"])
+
     def test_invalid_shapes(self):
         result = subprocess.run(self.command + ["--shape", "1", "0", "8"], capture_output=True)
         self.assertNotEqual(result.returncode, 0)
@@ -181,6 +205,20 @@ for name in ("cuda", "auto"):
         self.assertEqual(reused["calibration_ns"], 0)
         if second.device == "cpu":
             self.assertTrue(reused["numeric_plan_reused"])
+        # A declined search should use a matching result without running a
+        # new comparison. Unknown costs and a known loss both take this path.
+        for costs in ({}, dict(baseline_ns=10, candidate_ns=20, fixed_ns=0, transfer_ns=0)):
+            out.fill(-1)
+            cached = rt.prepare_matmul(a, a, out, expected_calls=100, tuning_costs=costs)
+            self.assertTrue(cached.cache_hit)
+            self.assertEqual(cached.device, second.device)
+            self.assertEqual(rt.last_selection["cache"], "hit")
+            detail = json.loads(cached.diagnostics())
+            self.assertEqual(detail["calibration_action"], "reused")
+            self.assertEqual(detail["calibration_ns"], 0)
+            self.assertEqual(detail["calibration_revision"], reused["calibration_revision"])
+            np.testing.assert_array_equal(out, -1)
+            np.testing.assert_array_equal(cached.execute(), a)
         rt.clear_cache()
         self.assertFalse(bind().cache_hit)
         from unittest.mock import patch
@@ -368,6 +406,46 @@ class DeviceBufferTests(unittest.TestCase):
             self.assertIs(plan.execute(inputs=(x, z), out=alt), alt)
             np.testing.assert_array_equal(alt.to_host(), a @ (2 * b))
             np.testing.assert_array_equal(plan.execute().to_host(), a @ b)
+
+    def test_resident_graph_modes_share_context(self):
+        np = self.np
+        a = np.arange(12, dtype=np.float32).reshape(3, 4)
+        b = np.ones((4, 2), dtype=np.float32)
+        c = np.arange(6, dtype=np.float32).reshape(2, 3)
+        inputs = [self.ctx.upload(x) for x in (a, b, c)]
+        out = self.ctx.empty((3, 3))
+        with self.assertRaises(ValueError):
+            self.ctx.graph(inputs, _mode="auto")
+        with self.assertRaises(TypeError):
+            self.ctx.graph(inputs, _mode=None)
+        with self.assertRaises(TypeError):
+            self.ctx.graph(inputs, out, "staged")
+        with self.assertRaises(TypeError):
+            self.ctx.prepare_matmul(*inputs[:2], _mode="staged")
+
+        # All three plans are live simultaneously. Mode changes must not
+        # replace the session or mutate its default for subsequent plans.
+        plans = {mode: self.ctx.graph(inputs, out=out, _mode=mode)
+                 for mode in ("replay", "staged", "chained")}
+        self.assertEqual(json.loads(self.ctx.graph(inputs).diagnostics())["mode"], "replay")
+        for i in range(1, 4):
+            inputs[1].copy_from(b * i)
+            for mode, plan in plans.items():
+                before = self.counters()
+                self.assertIs(plan.execute(), out)
+                after = self.counters()
+                for key in (*bench.TRAFFIC, "device_reserved_bytes"):
+                    self.assertEqual(after[key], before[key], key)
+                self.assertEqual(after["calls"] - before["calls"], 2)
+                np.testing.assert_array_equal(out.to_host(), a @ (b * i) @ c)
+                stats = json.loads(plan.diagnostics())
+                self.assertEqual(stats["mode"], mode)
+                self.assertEqual(stats["staged_calls"], i if mode == "staged" else 0)
+                self.assertEqual(stats["chained_calls"] + stats["replay_calls"],
+                                 0 if mode == "staged" else i)
+                if mode != "replay":
+                    self.assertEqual(stats["captures"] + stats["capture_failures"] +
+                                     stats["replay_calls"], 0)
 
     def test_graph_replay_and_rebinding(self):
         np = self.np

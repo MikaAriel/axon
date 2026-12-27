@@ -5,7 +5,7 @@
 #include <numpy/arrayobject.h>
 #include <axon/runtime.hpp>
 #include <axon/counters.hpp>
-#include "numeric_panels.hpp"
+#include "panel_policy.hpp"
 #include "numeric_reuse.hpp"
 #include <axon/device.hpp>
 #include <axon/array.hpp>
@@ -26,6 +26,8 @@
 #include <utility>
 #include <vector>
 
+#include <chrono>
+#include "python_budget.hpp"
 #include "python_graph.hpp"
 int axon_python_register_pool(PyObject* module);
 
@@ -206,12 +208,14 @@ PyObject* matmul(PyObject*, PyObject* const* args, Py_ssize_t nargs, PyObject* n
     return failure(status);
 }
 
+#include "python_policy.inc"
 #include "python_device.inc"
 #include "python_panels.inc"
 
 // Prepared plans retain their arrays. A graph retains plans and writes the
 // caller's actual intermediate arrays in order, including independent outputs.
 struct Step {
+    PlanTiming timing;
     Product product;
     std::optional<NumericPlan> plan;
     std::optional<DeviceStep> device;
@@ -232,7 +236,7 @@ struct Step {
     }
     PyObject* output() const { return reinterpret_cast<PyObject*>(product.out.array); }
 };
-using Steps = std::vector<AxonPythonStep>;
+struct Steps : std::vector<AxonPythonStep> { PlanTiming timing; };
 
 template<class State>
 struct Handle {
@@ -271,6 +275,36 @@ struct Handle {
 };
 using Plan = Handle<Step>;
 using Graph = Handle<Steps>;
+
+template<class H>
+PyObject* timing(PyObject* obj, void*) {
+    return reinterpret_cast<H*>(obj)->state->timing.report();
+}
+
+PyObject* set_deadline(PyObject* module, PyObject* args) {
+    PyObject* obj;
+    Py_ssize_t us;
+    if (!PyArg_ParseTuple(args, "On:_deadline", &obj, &us)) return nullptr;
+    if (us < 1 || std::uint64_t(us) > INT64_MAX / 1000)
+        return PyErr_Format(PyExc_ValueError, "invalid deadline_us");
+    const auto* types = static_cast<Module*>(PyModule_GetState(module));
+    const auto* type = reinterpret_cast<PyObject*>(Py_TYPE(obj));
+    PlanTiming* target{};
+    if (type == types->plan) {
+        auto& step = *reinterpret_cast<Plan*>(obj)->state;
+        if (step.running) return PyErr_Format(PyExc_BlockingIOError, "plan already executing");
+        target = &step.timing;
+    } else if (type == types->graph) {
+        auto& steps = *reinterpret_cast<Graph*>(obj)->state;
+        if (*steps.front().running) return PyErr_Format(PyExc_BlockingIOError, "graph already executing");
+        target = &steps.timing;
+        // Runtime.prepare_chain may confirm the inherited deadline.
+        if (target->deadline_ns == std::uint64_t(us) * 1000) Py_RETURN_NONE;
+    } else return PyErr_Format(PyExc_TypeError, "expected a bound plan or graph");
+    if (target->deadline_ns) return PyErr_Format(PyExc_ValueError, "deadline already bound");
+    target->deadline_ns = std::uint64_t(us) * 1000;
+    Py_RETURN_NONE;
+}
 
 PyObject* kernel(PyObject* obj, void*) {
     const auto& step = *reinterpret_cast<Plan*>(obj)->state;
@@ -324,6 +358,7 @@ bool ready(const Step& step) {
 
 PyObject* execute_plan(PyObject* obj, PyObject*) {
     auto& step = *reinterpret_cast<Plan*>(obj)->state;
+    const auto since = step.timing.start();
     if (!ready(step)) return nullptr;
     step.running = true;
     int status;
@@ -331,7 +366,9 @@ PyObject* execute_plan(PyObject* obj, PyObject*) {
     status = step.run();
     Py_END_ALLOW_THREADS
     step.running = false;
-    return status ? failure(status) : Py_NewRef(step.output());
+    if (status) return failure(status);
+    if (step.timing.late(since)) return step.timing.timeout();
+    return Py_NewRef(step.output());
 }
 
 PyObject* plan_counters(PyObject* obj, PyObject* arg) {
@@ -382,7 +419,8 @@ PyObject* plan_counters(PyObject* obj, PyObject* arg) {
 }
 
 PyObject* execute_graph(PyObject* obj, PyObject*) {
-    const auto& steps = *reinterpret_cast<Graph*>(obj)->state;
+    auto& steps = *reinterpret_cast<Graph*>(obj)->state;
+    const auto since = steps.timing.start();
     // Check the entire sequence before writing its first output.
     for (const auto& step : steps) if (!step.ready(step.state)) return nullptr;
     for (const auto& step : steps) *step.running = true;
@@ -392,7 +430,9 @@ PyObject* execute_graph(PyObject* obj, PyObject*) {
         if ((status = step.run(step.state)) != AXON_OK) break;
     Py_END_ALLOW_THREADS
     for (const auto& step : steps) *step.running = false;
-    return status ? failure(status) : Py_NewRef(steps.back().output);
+    if (status) return failure(status);
+    if (steps.timing.late(since)) return steps.timing.timeout();
+    return Py_NewRef(steps.back().output);
 }
 
 PyObject* make_graph(PyObject* module, PyObject* sequence) {
@@ -412,6 +452,11 @@ PyObject* make_graph(PyObject* module, PyObject* sequence) {
                 steps->push_back(axon_python_fft_step(obj));
             } else if (type == types->plan) {
                 auto* state = reinterpret_cast<Plan*>(obj)->state;
+                // A graph is one request. Use the tightest nonzero bound
+                // across its members and measure once for the whole graph.
+                const auto ns = state->timing.deadline_ns;
+                auto& deadline = steps->timing.deadline_ns;
+                if (ns && (!deadline || ns < deadline)) deadline = ns;
                 steps->push_back({state, &state->running, state->output(),
                     [](const void* p) { return ready(*static_cast<const Step*>(p)); },
                     [](void* p) noexcept { return static_cast<Step*>(p)->run(); }});
@@ -448,15 +493,39 @@ PyObject* runtime_ready(PyObject* module, PyObject*) {
 
 #include "python_runtime.inc"
 
+// Reuse the runtime's hardware snapshot. Inspecting a candidate alone does
+// not turn the next actual preparation into a warm preparation.
+const hardware::Profile* panel_hardware(PyObject* module, PyObject* context) {
+    auto* cpu = context == Py_None ? nullptr : get_cpu_context(context);
+    if (PyErr_Occurred()) return nullptr;
+    const auto& rt = cpu && cpu->configured ? *cpu->configured :
+        get_runtime(*static_cast<Module*>(PyModule_GetState(module)), false);
+    return &rt.plan().hardware;
+}
+
+hardware::CacheGeometry panel_geometry(PyObject* context, const hardware::Profile& hw) {
+    // Cache geometry describes the first allowed CPU at detection time.
+    // Suppress the diagnostic if the preparing thread has moved elsewhere.
+    cpu_set_t mask{};
+    if (hw.cpus.empty() || hw.cpus.front() < 0 || hw.cpus.front() >= CPU_SETSIZE ||
+        sched_getaffinity(0, sizeof(mask), &mask)) return {};
+    for (int i = 0; i <= hw.cpus.front(); ++i)
+        if (bool(CPU_ISSET(i, &mask)) != (i == hw.cpus.front())) return {};
+    if (context == Py_None) return hardware::cache_geometry(hw);
+    auto& cached = get_cpu_context(context)->panel_geometry; // validated by panel_hardware
+    if (!cached) cached = hardware::cache_geometry(hw);
+    return *cached;
+}
+
 NumericPlan prepare_product(Module& module, const Product& p, unsigned provider, std::uint64_t expected,
-                            CpuRuntime* context, bool& hit) {
+                            CpuRuntime* context, bool& hit, bool reuse_only) {
     auto op = numeric_options(AXON_NUMERIC_MATMUL, p.type == NPY_FLOAT32 ? 32 : 64, p.n);
     op.m = p.m;
     op.k = p.k;
     op.provider = provider;
     auto offset = [](const View& v) { return unsigned(reinterpret_cast<uintptr_t>(v.data) % 64); };
     const NumericAlignment offsets{offset(p.a), offset(p.b), offset(p.out)};
-    if (context) return context->get(module, p, op, offsets, expected, hit);
+    if (context) return context->get(module, p, op, offsets, expected, hit, reuse_only);
     return get_runtime(module).prepare_numeric(op, offsets, expected);
 }
 
@@ -465,16 +534,21 @@ PyObject* prepare_matmul(PyObject* module, PyObject* args, PyObject* kwargs) {
     const char* provider = nullptr;
     const char* mode = "prepared";
     const char* device = "cpu";
-    PyObject *context = Py_None, *packing = Py_None;
+    PyObject *context = Py_None, *packing = Py_None, *reuse_only = Py_False;
     Py_ssize_t expected = 0;
-    static const char* names[] = {"a", "b", "out", "provider", "method", "device", "expected_calls", "_context", "_packing", nullptr};
-    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "OO|O$sssnOO:prepare_matmul", const_cast<char**>(names),
-                                     &a, &b, &output, &provider, &mode, &device, &expected, &context, &packing)) return nullptr;
+    static const char* names[] = {"a", "b", "out", "provider", "method", "device", "expected_calls",
+                                  "_context", "_packing", "_reuse_only", nullptr};
+    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "OO|O$sssnOOO:prepare_matmul", const_cast<char**>(names),
+                                     &a, &b, &output, &provider, &mode, &device, &expected, &context, &packing,
+                                     &reuse_only)) return nullptr;
     const std::string_view target(device);
+    if (!PyBool_Check(reuse_only)) return PyErr_Format(PyExc_TypeError, "expected a bool for _reuse_only");
     if ((target != "cpu" && target != "cuda" && target != "auto") ||
         (expected < 1 && kwargs && PyDict_GetItemString(kwargs, "expected_calls")))
         return PyErr_Format(PyExc_ValueError, "invalid device or expected_calls");
     if (!provider) provider = target == "cpu" ? "axon" : "auto";
+    if (reuse_only == Py_True && (target == "cuda" || std::string_view(provider) != "auto" || context == Py_None))
+        return PyErr_Format(PyExc_ValueError, "reuse needs an existing automatic selection context");
     if (target != "cpu" && std::string_view(provider) != "auto")
         return PyErr_Format(PyExc_ValueError, "device comparison or CUDA conflicts with a CPU provider");
     const bool direct = std::string_view(mode) == "direct";
@@ -513,10 +587,12 @@ PyObject* prepare_matmul(PyObject* module, PyObject* args, PyObject* kwargs) {
             }
         } else if (target != "cpu") {
             if (product.b.rank == 3) throw std::invalid_argument("device plans require a shared right operand");
-            step->device.emplace(DeviceStep::prepare(product, target == "auto", expected, context));
+            step->device.emplace(DeviceStep::prepare(product, target == "auto", expected, context,
+                                                     reuse_only == Py_True));
             step->cache_hit = step->device->plan.calibration_reused();
         } else if (!direct) {
-            step->plan.emplace(prepare_product(*types, product, unsigned(it-providers.begin()), expected, cpu, step->cache_hit));
+            step->plan.emplace(prepare_product(*types, product, unsigned(it-providers.begin()), expected, cpu,
+                                               step->cache_hit, reuse_only == Py_True));
         }
         result = Plan::make(types->plan, refs, std::move(step));
     } catch (const std::bad_alloc&) { PyErr_NoMemory(); }
@@ -530,6 +606,7 @@ PyObject* cache_hit(PyObject* obj, void*) {
 }
 
 PyGetSetDef properties[] = {
+    {"timing", timing<Plan>, nullptr, "Deadline and last completed execution time.", nullptr},
     {"cache_hit", cache_hit, nullptr, "Reused a native plan without retaining previous buffers.", nullptr},
     {"device", device_name, nullptr, "Selected execution device.", nullptr},
     {"method", method, nullptr, "Bound direct call or reusable numeric plan.", nullptr},
@@ -549,6 +626,7 @@ PyObject* graph_output(PyObject* obj, void*) {
 }
 
 PyGetSetDef graph_properties[] = {
+    {"timing", timing<Graph>, nullptr, "Deadline and last completed execution time.", nullptr},
     {"out", graph_output, nullptr, "The last output of the graph.", nullptr},
     {}
 };
@@ -572,12 +650,20 @@ PyObject* new_type(const char* name, PyMethodDef* methods, PyGetSetDef* getters 
     return PyType_FromSpec(&spec);
 }
 
+#include "python_hardware.inc"
+
 PyMethodDef methods[] = {
+    {"_hardware_profile", hardware_profile, METH_NOARGS, "Hardware and resource hints."},
+    {"_memory_budget", new_budget, METH_O, "Shared memory budget for a runtime."},
+    {"_budget_stats", budget_info, METH_O, "Read managed budget statistics."},
+    {"_deadline", set_deadline, METH_VARARGS, "Set a preparation-time deadline."},
     {"matmul", reinterpret_cast<PyCFunction>(reinterpret_cast<void(*)()>(matmul)), METH_FASTCALL | METH_KEYWORDS,
      "matmul(a, b, /, out=None)\nMultiply packed matrices or stacks without copying inputs."},
     {"prepare_matmul", reinterpret_cast<PyCFunction>(reinterpret_cast<void(*)()>(prepare_matmul)), METH_VARARGS | METH_KEYWORDS,
      "prepare_matmul(a, b, out=None, *, provider='axon', method='prepared', device='cpu', expected_calls=...)\nBind arrays and select a reusable plan."},
     {"_packing_width", packing_width, METH_VARARGS, "CPU stripe width in elements."},
+    {"_panel_info", panel_info, METH_VARARGS, "Inspect a supported CPU snapshot layout without allocating it."},
+    {"_pack_constant", pack_constant, METH_VARARGS, "Create a shared, read-only CPU matrix panel."},
     {"_cpu_context", make_cpu_context, METH_VARARGS, "Create private CPU preparation state."},
     {"_runtime_ready", runtime_ready, METH_NOARGS, "Whether the default CPU runtime has prepared a plan."},
     {"graph", make_graph, METH_O, "graph(plans)\nRun a sequence of bound plans in one native invocation."},
@@ -625,7 +711,9 @@ static int register_policy(PyObject* module) {
     if (result < 0) return -1;
     try {
         auto& state = *static_cast<Module*>(PyModule_GetState(module));
-        const auto key = axon::device::hardware_key(get_runtime(state, false).plan().hardware);
+        const auto& hardware = get_runtime(state, false).plan().hardware;
+        const auto key = axon::device::hardware_key(hardware);
+        if (PyModule_AddIntConstant(module, "_dense_blas", hardware.avx2 && hardware.fma) < 0) return -1;
         if (PyModule_AddStringConstant(module, "hardware_key", key.c_str()) < 0) return -1;
         return PyModule_AddStringConstant(module, "runtime_build_id", axon::device::runtime_build_id().data());
     } catch (const std::exception& e) {

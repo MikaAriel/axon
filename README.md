@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <strong>AXON</strong>은 Linux 보드와 서버를 위한 C++23 프레임워크입니다. 메모리 풀과 실행 계획을 미리 준비하고 CPU·GPU 연산, 통신, DB 쓰기를 별도 작업자에 맡길 수 있습니다.
+  <strong>AXON</strong>은 Linux 보드와 서버에서 반복 작업을 실행하는 C++23 프레임워크입니다. 입력·출력 버퍼와 계산 계획을 한 번 준비하고, 제어 주기마다 입력값만 바꿔 같은 계획을 실행합니다. GPU, 네트워크와 DB 모듈은 필요한 기능만 빌드할 수 있습니다.
   Python에서는 NumPy 배열을 AXON에 넘겨 여러 행의 계산을 한 번의 호출로 처리할 수 있습니다.
 </p>
 
@@ -134,11 +134,33 @@ print(spectrum.shape)  # (129,)
 
 이 API는 C 순서로 연속된 `float32` 또는 `float64` CPU 배열을 받습니다. 입력과 출력은 겹치지 않아야 합니다. 실행 중에는 입력을 변경하거나 출력을 읽고 쓰지 마세요. 풀 블록은 실행 계획과 모든 뷰가 참조를 놓으면 반환됩니다.
 
-`axon.Runtime(profile="auto", pool=pool)`의 `prepare_matmul(..., expected_calls=10000)`은 예상 호출 횟수와 일치하는 프로파일을 사용해 실행 경로를 선택합니다. `plan.method`와 `plan.device`에서 결과를 확인합니다. `axon.prepare_fft(x, op="rfft")`는 1차원 실수 입력의 FFT 계획을 만듭니다.
+### 고정 행렬 재사용
+
+같은 가중치를 반복해서 쓸 때는 `rt.constant(B)`로 현재 값을 복사합니다. 원본 `B`의 변경을 매번 반영하려면 `B`를 직접 넘기세요.
+
+```python
+import axon
+import numpy as np
+
+A = np.ones((128, 128), dtype=np.float64)
+B = np.eye(128, dtype=A.dtype)
+
+rt = axon.Runtime()
+w = rt.constant(B)
+plan = rt.prepare_matmul(A, w, expected_calls=10000)
+result = plan.execute()
+print(rt.last_selection)
+```
+
+`expected_calls`는 예상 호출 횟수입니다. `execute()`는 한 번 계산합니다. `rt.last_selection`에서 실행 경로와 선택 이유를 확인합니다.
+
+`Runtime`의 기본 설정은 `policy="auto"`입니다. `"latency"`, `"throughput"`, `"realtime"`도 선택할 수 있습니다. `memory_limit="64MiB"`는 AXON이 관리하는 호스트 메모리의 상한입니다. `deadline_us=1000`을 지정하면 실행이 끝난 뒤 기한을 확인합니다. 기한에 도달하거나 넘기면 출력이 기록된 상태에서 `TimeoutError`가 발생합니다.
+
+[자동 실행 설정](docs/automatic-runtime.ko.md) · [C++ 실행 정책](docs/runtime-policy.ko.md)
 
 [신호 처리 예제](docs/python.ko.md#행렬곱에서-실수-fft로-연결하기)에서는 중간 배열과 스펙트럼을 풀에서 확보합니다. [센서 예제](docs/sensor.ko.md)는 실제 온도 값을 순서대로 읽고 주파수별 진폭을 계산합니다.
 
-프로파일에 없는 CPU 작업은 기본으로 내장 커널을 사용합니다. `Runtime(calibrate=True)`로 공급자 비교를 요청할 수 있습니다. `runtime.last_selection`에서 선택 이유와 캐시 적중 여부를 확인합니다. [CPU 계획과 작업 공간](docs/python.ko.md#작업-공간과-입력-수명)의 `prepare_chain`은 중간 배열을 재사용합니다. [고정 메모리와 GPU 상주 배열](docs/python-device.ko.md)은 `runtime.cuda`에서 만듭니다.
+작은 행렬과 실시간 작업은 내장 커널을 사용합니다. 일반 CPU 계획에서 M·N·K가 모두 256 이상이고 20회 이상 반복하면 AVX2·FMA 환경에서 설치된 BLAS를 우선 시도합니다. 사용할 수 없으면 내장 커널로 실행합니다. `Runtime(calibrate=True)`로 공급자 비교를 요청할 수 있습니다. [CPU 계획과 작업 공간](docs/python.ko.md#작업-공간과-입력-수명)의 `rt.prepare_chain`은 중간 배열을 재사용합니다. [고정 메모리와 GPU 상주 배열](docs/python-device.ko.md)은 `rt.cuda`에서 만듭니다.
 
 검토한 [Python 실행 정책](profiles/python/) 파일은 `AXON_PYTHON_PROFILE`로 지정합니다.
 
@@ -196,7 +218,7 @@ print(spectrum.shape)  # (129,)
 
 ## 빌드
 
-SDK 설치 규칙은 `AXON_WITH_BULK=OFF`인 독립 빌드에서 제공됩니다. 소스를 직접 포함하려면 애플리케이션의 `axon/`에 저장소를 두고 위 예제의 `find_package`를 다음 두 줄로 바꿉니다. [통합 헤더](include/axon/axon.hpp)는 활성화한 모듈을 포함합니다.
+독립 빌드에서는 기본 Bulk 구성과 경량 구성 모두 [CMake SDK](docs/packaging.ko.md)를 설치할 수 있습니다. `cmake --install build --component sdk --prefix "$PWD/build/sdk"`로 SDK만 설치합니다. 소스를 직접 포함하려면 애플리케이션의 `axon/`에 저장소를 두고 위 예제의 `find_package`를 다음 두 줄로 바꿉니다. [통합 헤더](include/axon/axon.hpp)는 활성화한 모듈을 포함합니다.
 
 ```cmake
 set(AXON_WITH_BULK OFF)
@@ -210,7 +232,7 @@ add_subdirectory(axon)
 | `AXON_WITH_PYTHON` | `OFF` | CPython 확장 모듈과 NumPy 버퍼 연동 |
 | `AXON_WITH_TBB`, `AXON_WITH_OPENBLAS`, `AXON_WITH_ONEMKL` | `AUTO` | 사용 가능한 배치 병렬화·수치 연산 모듈 탐색 |
 | `AXON_WITH_ARMV6_TILES` | `OFF` | ARMv6 전용 연속 정방 행렬곱 타일 커널 (16³, 32³, 64³) |
-| `AXON_WITH_AVX512` | `ON` | x86-64의 AVX-512F 행렬곱 보정 후보 포함 |
+| `AXON_WITH_AVX512` | `ON` | x86-64의 AVX-512F 행렬곱 커널과 보정 후보 포함 |
 | `AXON_WITH_CUDA` | `OFF` | [CUDA 드라이버, cuBLAS, cuFFT](docs/cuda-engine.ko.md) |
 | `AXON_WITH_CUDA_OPS` | `OFF` | CUDA 빌드에서 NVRTC로 [행 연산과 배치 행렬곱 17종](include/axon/abi/operators.h)을 컴파일 |
 | `AXON_WITH_LOCAL`, `AXON_WITH_SHM_SLOTS` | `OFF` | 로컬 작업자와 공유 슬롯을 개별 활성화. 공유 슬롯은 `axon::shm_slots`를 별도로 링크 |
@@ -249,13 +271,17 @@ C에서는 `AXON_RUNTIME_OPTIONS_INIT`으로 옵션을 초기화하고 `axon_run
 | [DB 보정 캐시](docs/database.ko.md) | SQLite·PostgreSQL 배치 크기와 PostgreSQL 파이프라인 선택 | `<cache-dir>/axon-db-<key>.profile` |
 | [장치](docs/device-profiles.ko.md) | 행렬 크기별 직접 실행, 고정 풀과 작업자 비교 | `benchmarks/devices/<target>/<UTC>.json` |
 | [Python](docs/python.ko.md#python-프로파일) | 배열 형상과 호출 횟수별 실행 경로 기록 | `benchmarks/python/<target>/<UTC>.json` |
+| [CPU 패널](benchmarks/panels/) | 고정 행렬의 타일 크기, 행 간격, 선행 읽기 후보 비교 | `benchmarks/panels/<target>/<YYYYMMDD>-<fingerprint>.json` |
 | [CUDA 그래프](benchmarks/execution/) | 노드별 대기, 연결 실행, 재생 비교 | `benchmarks/execution/<target>/<UTC>.json` |
 | 장비별 RT 프로파일 | Linux PREEMPT_RT에서 작업자 수에 따른 주기 실행 특성 기록 | `benchmarks/rt-scaling/<target>/<UTC 시각>.json` |
 
-[장치별 프로파일 목록](benchmarks/PROFILES.md)에서 원본 JSON을 확인할 수 있습니다. 측정 파일은 실행 설정을 바꾸지 않습니다. 여러 부팅에서 검증한 설정은 [장치](profiles/devices/), [Python](profiles/python/), [CUDA 그래프](profiles/execution/)별로 관리합니다.
+[장치별 프로파일 목록](benchmarks/PROFILES.md)에서 원본 JSON을 확인할 수 있습니다. 측정 파일은 실행 설정을 바꾸지 않습니다. 여러 부팅에서 검증한 설정은 [장치](profiles/devices/), [CPU 패널](profiles/panels/), [Python](profiles/python/), [CUDA 그래프](profiles/execution/)별로 관리합니다.
+
+SDK와 wheel은 측정 자료를 포함하지 않습니다. [별도 자료 ZIP 만들기와 검증](docs/benchmark-archive.ko.md)을 참고하세요.
 
 ```bash
 python3 tools/profile_catalog.py
+python3 tools/profile_catalog.py --kind panel --json
 python3 tools/profile_catalog.py --kind device --target raspberry-pi-zero-w --json
 ```
 

@@ -1,4 +1,5 @@
 #include "net/rdma.hpp"
+#include "net/constraints.hpp"
 
 #include <arpa/inet.h>
 #include <cstring>
@@ -43,7 +44,7 @@ sockaddr_in endpoint(const std::string& ipv4, std::uint16_t port) {
 }
 
 struct Stream {
-    const int fd;
+    int fd;
     explicit Stream(int handle = rsocket(AF_INET, SOCK_STREAM, 0)) : fd(handle) {
         if (fd < 0) fail("RDMA stream");
         if (rfcntl(fd, F_SETFL, O_NONBLOCK) < 0) {
@@ -54,7 +55,7 @@ struct Stream {
     }
     Stream(const Stream&) = delete;
     Stream& operator=(const Stream&) = delete;
-    ~Stream() { rclose(fd); }
+    ~Stream() { if (fd >= 0) rclose(fd); }
 };
 
 // In rdma-core 50, a positive rpoll timeout can leave later polls stuck
@@ -131,10 +132,10 @@ struct Transfer {
     void read(std::span<std::byte> bytes) const { transfer(bytes); }
 };
 
-// One frame per connection. AXR1 | big-endian length | binary ticket | data.
-void receive_frame(Transfer&& stream, const RdmaHandler& handler) {
-    RdmaHeader header;
-    stream.read(header);
+// Each reservation still carries AXR1 | big-endian length | binary ticket |
+// data. Only a complete, successfully acknowledged frame permits reuse.
+bool receive_frame(Transfer&& stream, const RdmaHandler& handler, RdmaHeader& header, std::size_t prefix) {
+    stream.read(std::span(header).subspan(prefix));
     const bool accepted = stage_rdma_frame(header, handler, [&](auto out, auto until) {
         if (until < stream.deadline) {
             stream.deadline = until;
@@ -145,6 +146,7 @@ void receive_frame(Transfer&& stream, const RdmaHandler& handler) {
     });
     const std::byte ack{static_cast<unsigned char>(accepted)};
     stream.write({&ack, 1});
+    return accepted;
 }
 #endif
 }  // namespace
@@ -155,7 +157,15 @@ bool stage_rdma_frame(const RdmaHeader& header, const RdmaHandler& handler, cons
     length = ntohl(length);
     if (std::memcmp(header.data(), "AXR1", 4) || !length || length > max_bytes) return false;
     const std::string_view ticket(reinterpret_cast<const char*>(header.data() + 8), ticket_size);
-    return handler(ticket, length, read);
+    bool started = false, complete = false;
+    const bool accepted = handler(ticket, length, [&](auto bytes, auto deadline) {
+        if (started || bytes.size() != length)
+            throw std::runtime_error("invalid RDMA payload read");
+        started = true;
+        read(bytes, deadline);
+        complete = true;
+    });
+    return accepted && complete;
 }
 
 std::expected<RdmaPayload, status> RdmaPayload::reserve(
@@ -219,22 +229,51 @@ struct RdmaListener::State {
         worker = std::jthread([this, handler = std::move(handler)](std::stop_token stop) {
             // A listening rsocket can queue an accept without waking rpoll.
             // Check its nonblocking accept queue directly with bounded backoff.
+            // Keep a fixed number of idle streams. Waiting for a header on a
+            // reusable connection must not block acceptance of another lane.
+            std::array<std::optional<Stream>, max_channels> peers;
+            std::array<Clock::time_point, max_channels> expires{};
             auto pause = 10us;
+            Clock::time_point resume{};
             while (!stop.stop_requested()) {
-                const int fd = raccept(listener.fd, nullptr, nullptr);
-                if (fd < 0) {
-                    if (errno == EINTR) continue;
-                    if (errno != EAGAIN && errno != EWOULDBLOCK) break;
+                bool progress = false;
+                auto free = peers.size();
+                for (std::size_t i = 0; i < peers.size() && !stop.stop_requested(); ++i) {
+                    auto& peer = peers[i];
+                    if (!peer) { free = i; continue; }
+                    RdmaHeader header{};
+                    const auto n = rrecv(peer->fd, header.data(), header.size(), MSG_DONTWAIT);
+                    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)
+                        && Clock::now() < expires[i]) continue;
+                    progress = true;
+                    try {
+                        if (n > 0 && receive_frame({peer->fd, Clock::now() + 5s, stop}, handler,
+                                                   header, static_cast<std::size_t>(n))) {
+                            expires[i] = Clock::now() + StagingSession::idle;
+                            continue;
+                        }
+                    } catch (...) { /* A failed frame poisons only this stream. */ }
+                    peer.reset();
+                    free = i;
+                }
+                if (free < peers.size() && Clock::now() >= resume && !stop.stop_requested()) {
+                    const int fd = raccept(listener.fd, nullptr, nullptr);
+                    if (fd < 0) {
+                        const auto error = accept_error(errno);
+                        if (error == AcceptError::fatal) break;
+                        if (error == AcceptError::backoff) resume = Clock::now() + 10ms;
+                    } else {
+                        try {
+                            peers[free].emplace(fd);
+                            expires[free] = Clock::now() + 5s;
+                            progress = true;
+                        } catch (...) { /* Stream construction closes the descriptor. */ }
+                    }
+                }
+                if (progress) pause = 10us;
+                else {
                     std::this_thread::sleep_for(pause);
                     pause = std::min(pause * 2, 250us);
-                    continue;
-                }
-                pause = 10us;
-                try {
-                    Stream peer(fd);
-                    receive_frame({peer.fd, Clock::now() + 5s, stop}, handler);
-                } catch (const std::exception&) {
-                    // No ACK on a malformed, stalled or failed transfer.
                 }
             }
         });
@@ -258,17 +297,30 @@ RdmaListener::RdmaListener(const std::string& ipv4, std::uint16_t port, RdmaHand
 RdmaListener::~RdmaListener() = default;
 
 void send_rdma(const std::string& ipv4, std::uint16_t port, std::string_view token,
-               std::span<const std::byte> payload, Clock::time_point deadline) {
+               std::span<const std::byte> payload, Clock::time_point deadline, StagingSession* session) {
     const auto addr = endpoint(ipv4, port);
     if (token.size() != ticket_size || payload.empty() || payload.size() > max_bytes)
         throw std::invalid_argument("invalid RDMA frame");
     if (deadline <= Clock::now()) throw std::runtime_error("RDMA deadline expired");
 #ifdef AXON_WITH_RDMA
-    if (!rdma_available()) throw std::runtime_error("no active RDMA port");
-    if (deadline <= Clock::now()) throw std::runtime_error("RDMA deadline expired");
-    Stream socket;
+    int fd = session ? session->take(addr.sin_addr.s_addr, port, rclose) : -1;
+    if (fd >= 0) {
+        std::byte unexpected;
+        const auto n = rrecv(fd, &unexpected, 1, MSG_DONTWAIT);
+        if (n >= 0 || (errno != EAGAIN && errno != EWOULDBLOCK)) {
+            rclose(fd);
+            fd = -1;
+        }
+    }
+    const bool connecting = fd < 0;
+    if (connecting) {
+        if (!rdma_available()) throw std::runtime_error("no active RDMA port");
+        if (deadline <= Clock::now()) throw std::runtime_error("RDMA deadline expired");
+        fd = rsocket(AF_INET, SOCK_STREAM, 0);
+    }
+    Stream socket(fd);
     const Transfer stream{socket.fd, deadline};
-    if (rconnect(socket.fd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) < 0) {
+    if (connecting && rconnect(socket.fd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) < 0) {
         if (errno != EINPROGRESS) fail("rconnect");
         stream.wait(POLLOUT);
         int error = 0;
@@ -281,13 +333,16 @@ void send_rdma(const std::string& ipv4, std::uint16_t port, std::string_view tok
     std::memcpy(header.data(), "AXR1", 4);
     std::memcpy(header.data() + 4, &length, sizeof(length));
     std::memcpy(header.data() + 8, token.data(), ticket_size);
+    const auto sent = Clock::now();
     stream.write(header);
     stream.write(payload);
     std::byte ack{};
     stream.read({&ack, 1});
     if (ack != std::byte{1}) throw std::runtime_error("RDMA ticket rejected");
+    if (session) session->save(std::exchange(socket.fd, -1), addr.sin_addr.s_addr, port, rclose, sent);
 #else
     (void)addr;
+    (void)session;
     throw std::runtime_error("RDMA support not built");
 #endif
 }

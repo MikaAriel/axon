@@ -51,9 +51,10 @@ struct ArrayGraphPlan::Storage {
     axon::detail::GraphCounts counts;
 
     Storage(const ArrayContext& ctx,std::span<const ArrayNode> nodes,
-            std::span<const Array> inputs,const Array& output,unsigned slots,bool bulk)
+            std::span<const Array> inputs,const Array& output,unsigned slots,bool bulk,ArrayGraphMode requested)
         : steps(BudgetAllocator<Step>{ctx.managed_budget()}),
-          frames(BudgetAllocator<FrameSlot>{ctx.managed_budget()}),count(inputs.size()),mode(ctx.graph_mode()) {
+          frames(BudgetAllocator<FrameSlot>{ctx.managed_budget()}),count(inputs.size()),mode(requested) {
+        expect(mode==ArrayGraphMode::staged || mode==ArrayGraphMode::chained || mode==ArrayGraphMode::replay);
         expect(!nodes.empty() && slots && slots<=64 && count && output);
         int target=ctx.preferred_device();
         auto observe=[&](const Array& v) {
@@ -148,8 +149,13 @@ struct ArrayGraphPlan::Storage {
 
 ArrayGraphPlan::ArrayGraphPlan(const ArrayContext& ctx,std::span<const ArrayNode> nodes,
                                std::span<const Array> inputs,const Array& output,unsigned slots,bool bulk)
+    : ArrayGraphPlan(ctx,nodes,inputs,output,slots,bulk,ctx.graph_mode()) {}
+
+ArrayGraphPlan::ArrayGraphPlan(const ArrayContext& ctx,std::span<const ArrayNode> nodes,
+                               std::span<const Array> inputs,const Array& output,unsigned slots,bool bulk,
+                               ArrayGraphMode mode)
     : state_(std::allocate_shared<Storage>(BudgetAllocator<Storage>{ctx.managed_budget()},
-                                          ctx,nodes,inputs,output,slots,bulk)) {}
+                                          ctx,nodes,inputs,output,slots,bulk,mode)) {}
 
 std::size_t ArrayGraphPlan::intermediate_bytes_per_slot() const noexcept { return state_->bytes; }
 

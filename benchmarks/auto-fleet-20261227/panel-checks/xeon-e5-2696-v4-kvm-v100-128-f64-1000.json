@@ -1,0 +1,1 @@
+{"precision": 64, "calls": 1000, "winner": "tile3x16", "fingerprint": "0578831e0ecc1e09d8cb26564e1d9fea130a1cb5bf95853c469fd69583025b1d", "reason": "local", "reuse": "cached", "verified_outputs": 3, "cache_only": true, "offsets": [0, 0, 0], "affinity": [11]}

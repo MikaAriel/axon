@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <strong>AXON</strong> は Linux ボードとサーバー向けの C++23 フレームワークです。メモリプールと実行計画を事前に準備し、CPU・GPU での計算、通信、データベースへの書き込みを専用ワーカーに任せられます。
+  <strong>AXON</strong> は Linux ボードとサーバーで周期的な処理を実行する C++23 フレームワークです。入出力バッファと計算プランを一度準備し、各周期で入力値を更新して同じプランを実行します。GPU、通信、データベースは必要なモジュールだけをビルドできます。
   Python からは NumPy 配列を AXON に渡し、複数行を 1 回の呼び出しで処理できます。
 </p>
 
@@ -134,11 +134,33 @@ print(spectrum.shape)  # (129,)
 
 C 順序で連続した `float32` または `float64` の CPU 配列を使い、出力は入力と重ならないようにします。実行中は入力の変更や出力へのアクセスを避けてください。実行計画とすべてのビューが参照を解放すると、ブロックがプールに戻ります。
 
-`axon.Runtime(profile="auto", pool=pool)` の `prepare_matmul(..., expected_calls=10000)` は、予想実行回数と環境に一致するプロファイルを使って実行方法を選びます。選択結果は `plan.method` と `plan.device` で確認できます。1 次元の実数 FFT には `axon.prepare_fft(x, op="rfft")` を使います。
+### 固定行列の再利用
+
+同じ重みを繰り返し使う場合は、`rt.constant(B)` で現在の値を一度コピーします。元の行列の変更を毎回反映する場合は、`B` を直接渡します。
+
+```python
+import axon
+import numpy as np
+
+A = np.ones((128, 128), dtype=np.float64)
+B = np.eye(128, dtype=A.dtype)
+
+rt = axon.Runtime()
+w = rt.constant(B)
+plan = rt.prepare_matmul(A, w, expected_calls=10000)
+result = plan.execute()
+print(rt.last_selection)
+```
+
+`expected_calls` は予想実行回数です。`execute()` は呼び出すたびに 1 回計算します。選択された実行経路とその理由は `rt.last_selection` で確認できます。
+
+`Runtime` の既定値は `policy="auto"` です。`"latency"`、`"throughput"`、`"realtime"` も選べます。`memory_limit="64MiB"` は AXON が管理するホストメモリの上限です。`deadline_us=1000` を指定すると、実行後に経過時間を確認します。指定時間以上かかった場合は、出力を書き込んだ後に `TimeoutError` が発生します。
+
+[実行方法の自動選択（韓国語）](docs/automatic-runtime.ko.md) · [C++ の実行ポリシー（韓国語）](docs/runtime-policy.ko.md)
 
 [信号処理の例](docs/python.ko.md#행렬곱에서-실수-fft로-연결하기)では中間配列とスペクトルをプールから確保します。[センサーの例](docs/sensor.ko.md)では直近の温度データから周波数ごとの振幅を計算します。
 
-プロファイルにない CPU 演算には既定で内蔵カーネルを使います。`Runtime(calibrate=True)` でプロバイダーを比較できます。選択理由とキャッシュの状態は `runtime.last_selection` で確認できます。`runtime.prepare_chain` は連続した行列積の中間バッファを再利用します。[固定ホストメモリと GPU 常駐配列](docs/python-device.ko.md)は `runtime.cuda` で確保します。
+小さな行列積とリアルタイム処理には内蔵カーネルを使います。AVX2 と FMA に対応した CPU で M・N・K がすべて 256 以上、実行予定が 20 回以上の通常の密行列積では、利用可能な BLAS を優先し、使えない場合は内蔵カーネルを使います。`Runtime(calibrate=True)` でプロバイダーを比較できます。`rt.prepare_chain` は連続した行列積の中間バッファを再利用します。[固定ホストメモリと GPU 常駐配列](docs/python-device.ko.md)は `rt.cuda` で確保します。
 
 検証した [Python 実行ポリシー](profiles/python/)のパスを `AXON_PYTHON_PROFILE` に指定します。
 
@@ -196,7 +218,7 @@ C 順序で連続した `float32` または `float64` の CPU 配列を使い、
 
 ## ビルド
 
-SDK のインストールには `AXON_WITH_BULK=OFF` の単独ビルドを使用します。ソースから組み込む場合は、アプリケーションの `axon/` にリポジトリを配置し、上の例の `find_package` を次の 2 行に置き換えます。[統合ヘッダー](include/axon/axon.hpp) から有効なモジュールを利用できます。
+単独ビルドでは標準の Bulk 構成と軽量構成のどちらでも [CMake SDK](docs/packaging.ko.md) をインストールできます。SDK のみをインストールするには `cmake --install build --component sdk --prefix "$PWD/build/sdk"` を実行します。ソースから組み込む場合は、アプリケーションの `axon/` にリポジトリを配置し、上の例の `find_package` を次の 2 行に置き換えます。[統合ヘッダー](include/axon/axon.hpp) から有効なモジュールを利用できます。
 
 ```cmake
 set(AXON_WITH_BULK OFF)
@@ -210,7 +232,7 @@ add_subdirectory(axon)
 | `AXON_WITH_PYTHON` | `OFF` | CPython 拡張モジュールによる NumPy バッファの利用 |
 | `AXON_WITH_TBB`, `AXON_WITH_OPENBLAS`, `AXON_WITH_ONEMKL` | `AUTO` | 利用可能なバッチ並列処理・数値計算モジュールの自動検出 |
 | `AXON_WITH_ARMV6_TILES` | `OFF` | ARMv6 向けの連続した正方行列用タイル積 (16³, 32³, 64³) |
-| `AXON_WITH_AVX512` | `ON` | x86-64 で AVX-512F の行列積を調整候補に追加 |
+| `AXON_WITH_AVX512` | `ON` | x86-64 で AVX-512F 行列積カーネルと調整候補を組み込む |
 | `AXON_WITH_CUDA` | `OFF` | [CUDA ドライバー、cuBLAS、cuFFT](docs/cuda-engine.ko.md) |
 | `AXON_WITH_CUDA_OPS` | `OFF` | CUDA ビルドで NVRTC を使い、[行演算とバッチ行列積の計 17 種](include/axon/abi/operators.h)をコンパイル |
 | `AXON_WITH_LOCAL`, `AXON_WITH_SHM_SLOTS` | `OFF` | ローカルワーカーと共有スロットを個別に有効化。共有スロットには `axon::shm_slots` を別途リンク |
@@ -249,13 +271,17 @@ C では `AXON_RUNTIME_OPTIONS_INIT` でオプションを初期化し、`axon_r
 | [DB キャリブレーションキャッシュ](docs/database.ko.md) | SQLite と PostgreSQL のバッチサイズ、PostgreSQL のパイプライン設定を選択 | `<cache-dir>/axon-db-<key>.profile` |
 | [デバイス](docs/device-profiles.ko.md) | 行列サイズ別に直接実行・固定プール・ワーカーを比較 | `benchmarks/devices/<target>/<UTC>.json` |
 | [Python](docs/python.ko.md#python-프로파일) | 形状と呼び出し回数ごとの実行経路を記録 | `benchmarks/python/<target>/<UTC>.json` |
+| [CPU パネル](benchmarks/panels/) | 固定行列のタイルサイズ、行間隔、先読み距離を比較 | `benchmarks/panels/<target>/<YYYYMMDD>-<fingerprint>.json` |
 | [CUDA グラフ](benchmarks/execution/) | 段階実行・連続実行・再生を比較 | `benchmarks/execution/<target>/<UTC>.json` |
 | 機器別 RT プロファイル | Linux PREEMPT_RT でワーカー数ごとの周期処理の特性を記録 | `benchmarks/rt-scaling/<target>/<UTC 時刻>.json` |
 
-[プロファイル一覧](benchmarks/PROFILES.md)から元の JSON を参照できます。記録を追加しても実行設定は変わりません。複数回の起動で検証した設定は[デバイス](profiles/devices/)、[Python](profiles/python/)、[CUDA グラフ](profiles/execution/)ごとに管理します。
+[プロファイル一覧](benchmarks/PROFILES.md)から元の JSON を参照できます。記録を追加しても実行設定は変わりません。複数回の起動で検証した設定は[デバイス](profiles/devices/)、[CPU パネル](profiles/panels/)、[Python](profiles/python/)、[CUDA グラフ](profiles/execution/)ごとに管理します。
+
+SDK と wheel には測定データを含めません。[測定データの ZIP の作成と検証](docs/benchmark-archive.ko.md)を参照してください。
 
 ```bash
 python3 tools/profile_catalog.py
+python3 tools/profile_catalog.py --kind panel --json
 python3 tools/profile_catalog.py --kind device --target raspberry-pi-zero-w --json
 ```
 

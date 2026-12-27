@@ -1,0 +1,43 @@
+{
+  "prepare_budget_us": 1000000,
+  "initial": {
+    "policy": "auto",
+    "method": "resident_graph",
+    "reason": "measured",
+    "cache": "miss",
+    "device": "cuda",
+    "cuda_ordinal": 0,
+    "provider": "cublas",
+    "kernel": "cublas",
+    "expected_calls": 10000,
+    "deadline_us": null,
+    "prepare_ns": 137888924,
+    "calibration_ns": 131563880,
+    "graph_mode": "chained",
+    "paired_wins": 4,
+    "sample_pairs": 7,
+    "replay_second_call_ns": 170336,
+    "chained_projected_ns": 467200000,
+    "replay_projected_ns": 466204304
+  },
+  "second": {
+    "policy": "auto",
+    "method": "resident_graph",
+    "reason": "cached",
+    "cache": "hit",
+    "device": "cuda",
+    "cuda_ordinal": 0,
+    "provider": "cublas",
+    "kernel": "cublas",
+    "expected_calls": 10000,
+    "deadline_us": null,
+    "prepare_ns": 1346750,
+    "calibration_ns": 0,
+    "graph_mode": "chained",
+    "paired_wins": 4,
+    "sample_pairs": 7,
+    "replay_second_call_ns": 170336,
+    "chained_projected_ns": 467200000,
+    "replay_projected_ns": 466204304
+  }
+}

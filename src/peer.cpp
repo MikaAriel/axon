@@ -43,13 +43,14 @@ grpc::Status call(context ctx, Invoke invoke) {
     return invoke(&rpc);
 }
 
-// Immutable after negotiation. Work accepted before a change never switches
-// destinations while queued or in flight.
+// Routing is immutable after negotiation. Only the owning dispatch worker
+// touches a lane's staging connection, and only within this generation.
 struct Link {
     Config config;
     std::vector<std::unique_ptr<v1::Bulk::Stub>> stubs;
     mutable std::atomic<bool> revoked{false};
     v1::Capabilities caps;
+    std::unique_ptr<detail::StagingSession[]> sessions;
     bool use_shm = false, use_rdma = false;
     Link(Config cfg, const Credentials& tls, std::stop_token stop = {}, bool discovered = false)
         : config(std::move(cfg)) {
@@ -78,6 +79,7 @@ struct Link {
             if (i == 0) caps = std::move(hello);
             else if (hello.generation() != caps.generation() || hello.max_bytes() != caps.max_bytes() ||
                      hello.inline_bytes() != caps.inline_bytes() || hello.extra() != caps.extra() ||
+                     hello.reusable_staging() != caps.reusable_staging() ||
                      hello.require_extra() != caps.require_extra() || hello.rdma_port() != caps.rdma_port())
                 throw std::runtime_error("server capabilities changed during channel setup");
             stubs.push_back(std::move(stub));
@@ -96,6 +98,8 @@ struct Link {
             (config.mode == net::bulk_mode::require_rdma && !use_rdma) ||
             (caps.require_extra() && (!detail::strict(config.mode) || (!use_shm && !use_rdma))))
             throw std::runtime_error("required transport was not negotiated");
+        if (caps.reusable_staging() && (use_shm || use_rdma))
+            sessions = std::make_unique<detail::StagingSession[]>(channels);
     }
 
     // Preflight predicts the path. Reserve must issue an actual single-use
@@ -290,14 +294,15 @@ struct Peer::State {
                 if (auto error = interrupted(ctx)) return reject(*error);
                 if (link->revoked) return reject(status::unavailable);
                 state = delivery::uncertain;
+                auto* session = link->sessions ? &link->sessions[lane] : nullptr;
                 if (path == v1::RDMA) {
                     if (queue.tracing) ++queue.trace.rdma;
-                    detail::send_rdma(config.rdma_ipv4, config.rdma_port, ticket.token(), bytes, ctx.deadline);
+                    detail::send_rdma(config.rdma_ipv4, config.rdma_port, ticket.token(), bytes, ctx.deadline, session);
                 } else if (frame.descriptor() >= 0) {
                     if (queue.tracing) ++queue.trace.shm_direct;
-                    detail::send_shm_fd(config.target + ".shm", ticket.token(), frame.descriptor(), ctx.deadline);
+                    detail::send_shm_fd(config.target + ".shm", ticket.token(), frame.descriptor(), ctx.deadline, session);
                 } else {
-                    detail::send_shm(config.target + ".shm", ticket.token(), bytes, ctx.deadline);
+                    detail::send_shm(config.target + ".shm", ticket.token(), bytes, ctx.deadline, session);
                     if (queue.tracing) {
                         ++queue.trace.shm_copied;
                         queue.trace.copy_bytes += bytes.size();
@@ -319,7 +324,11 @@ struct Peer::State {
     }
 
     void run(std::size_t lane) {
-        queue.run([this, lane](const Work& work) { return dispatch(work, lane); },
+        queue.run([this, lane](const Work& work) {
+            auto result = dispatch(work, lane);
+            if (!result && work.link->sessions) work.link->sessions[lane].reset();
+            return result;
+        },
                   [this](const Work& work, failure error) {
             if (error.reason == status::unavailable && config.target.empty()) {
                 std::unique_lock guard(mutex);

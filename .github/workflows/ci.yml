@@ -1,9 +1,14 @@
-name: CPU and ARM checks
+name: AXON build and SDK checks
 
 on:
   push:
   pull_request:
   workflow_dispatch:
+    inputs:
+      accelerators:
+        description: Run CUDA, OpenBLAS and oneMKL on the dedicated Linux runner
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -55,6 +60,21 @@ jobs:
           cp LICENSE "$RUNNER_TEMP/axon-sdk/"
           mkdir dist
           tar -C "$RUNNER_TEMP" -czf dist/axon-sdk-linux-x86_64.tar.gz axon-sdk
+      - name: Verify the standalone benchmark evidence archive
+        if: matrix.python == 'OFF'
+        run: |
+          python3 tools/benchmark_archive.py pack dist/axon-evidence.zip
+          python3 tools/benchmark_archive.py verify dist/axon-evidence.zip --compare
+          mkdir evidence
+          mv dist/axon-evidence.zip evidence/
+          cd evidence && sha256sum *.zip > SHA256SUMS && sha256sum -c SHA256SUMS
+      - uses: actions/upload-artifact@v7
+        if: matrix.python == 'OFF' && (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/'))
+        with:
+          name: axon-evidence
+          path: evidence/
+          compression-level: 0
+          if-no-files-found: error
       - name: Build sdist, then build and install its wheel
         if: matrix.python == 'ON'
         env:
@@ -75,26 +95,132 @@ jobs:
           path: dist/
           if-no-files-found: error
 
-  arm32:
-    name: ARMv6 compile and link only
+  features:
+    name: ${{ matrix.name }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Default Bulk SDK
+            deps: libgrpc++-dev libprotobuf-dev protobuf-compiler-grpc protobuf-compiler libyaml-cpp-dev
+            flags: ""
+            required: public_api config shm protocol integration bulk_network
+          - name: Bulk, local, SHM slots, RDMA and mDNS
+            deps: >-
+              libgrpc++-dev libprotobuf-dev protobuf-compiler-grpc protobuf-compiler
+              libyaml-cpp-dev libavahi-core-dev librdmacm-dev libibverbs-dev
+            flags: >-
+              -DAXON_WITH_LOCAL=ON -DAXON_WITH_SHM_SLOTS=ON
+              -DAXON_WITH_RDMA=ON -DAXON_WITH_MDNS=ON
+            required: local_peer shm_slots slot_hub rdma mdns_live mdns_interop integration
+          - name: SQLite, PostgreSQL and oneTBB
+            deps: libsqlite3-dev libpq-dev postgresql-16 libtbb-dev
+            flags: >-
+              -DAXON_WITH_BULK=OFF -DAXON_WITH_LOCAL=ON -DAXON_WITH_TBB=ON
+              -DAXON_WITH_SQLITE=ON -DAXON_WITH_POSTGRESQL=ON
+            required: db db_postgresql db_sqlite db_custom db_profile_postgresql db_profile_sqlite batch
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Install the ARM32 cross compiler
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install feature dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y g++-arm-linux-gnueabihf
-      - name: Compile and link ARMv6 targets
+          sudo apt-get install --no-install-recommends -y pkg-config openssl ${{ matrix.deps }}
+      - name: Install the mDNS interoperability client
+        if: contains(matrix.flags, 'AXON_WITH_MDNS=ON')
+        run: python -m pip install zeroconf
+      - name: Build and exercise the installed SDK
         run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON \
+            -DPython3_EXECUTABLE="$(command -v python)" ${{ matrix.flags }}
+          cmake --build build --parallel 2
+          ctest --test-dir build --output-on-failure --no-tests=error --output-junit "$RUNNER_TEMP/results.xml"
+          python .github/require_ctest.py "$RUNNER_TEMP/results.xml" sdk_consumer sdk_installed ${{ matrix.required }}
+          cmake --install build --prefix "$RUNNER_TEMP/axon-sdk"
+          "$RUNNER_TEMP/axon-sdk/bin/axon_profile" --inspect
+
+  arm:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: ARMv6 compile and link only
+            cpu: armv6
+            triplet: arm-linux-gnueabihf
+            extra: ""
+          - name: AArch64 cross build and QEMU math
+            cpu: aarch64
+            triplet: aarch64-linux-gnu
+            extra: qemu-user
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install cross compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y g++-${{ matrix.triplet }} ${{ matrix.extra }}
+      - name: Compile and link targets and installed SDK
+        run: |
+          if [[ "${{ matrix.cpu }}" == armv6 ]]; then
+            flags=(-DCMAKE_CXX_FLAGS="-marm -mcpu=arm1176jzf-s -mfpu=vfp -mfloat-abi=hard" -DAXON_WITH_ARMV6_TILES=ON)
+            tests='^sdk_installed$'
+            machine=ARM
+          else
+            flags=("-DCMAKE_CROSSCOMPILING_EMULATOR=qemu-aarch64;-cpu;cortex-a53;-L;/usr/aarch64-linux-gnu")
+            tests='^(sdk_installed|matmul|fft)$'
+            machine=AArch64
+          fi
           cmake -S . -B build-arm -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON \
-            -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=armv6 \
-            -DCMAKE_CXX_COMPILER=arm-linux-gnueabihf-g++ \
-            -DCMAKE_CXX_FLAGS="-marm -mcpu=arm1176jzf-s -mfpu=vfp -mfloat-abi=hard" \
+            -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=${{ matrix.cpu }} \
+            -DCMAKE_CXX_COMPILER=${{ matrix.triplet }}-g++ "${flags[@]}" \
             -DAXON_WITH_BULK=OFF -DAXON_WITH_LOCAL=ON -DAXON_WITH_TBB=OFF \
-            -DAXON_WITH_OPENBLAS=OFF -DAXON_WITH_ONEMKL=OFF -DAXON_WITH_ARMV6_TILES=ON
+            -DAXON_WITH_OPENBLAS=OFF -DAXON_WITH_ONEMKL=OFF
           cmake --build build-arm --parallel 2 --target axon_profile axon_counters \
+            axon_rt_profile axon_memory_c axon_runtime_c axon_matmul_test axon_fft_test \
             axon_device_bench axon_periodic_bench axon_numeric_bench axon_batch_test axon_sdk_test
-          arm-linux-gnueabihf-readelf -h build-arm/axon_device_bench | grep -E 'Machine: +ARM$'
+          ${{ matrix.triplet }}-readelf -h build-arm/axon_device_bench | grep -E "Machine: +$machine$"
+          ctest --test-dir build-arm -R "$tests" --no-tests=error --output-on-failure \
+            --output-junit "$RUNNER_TEMP/results.xml"
+          python3 .github/require_ctest.py "$RUNNER_TEMP/results.xml" sdk_installed \
+            ${{ matrix.cpu == 'aarch64' && 'matmul fft' || '' }}
+
+  accelerators:
+    name: CUDA, OpenBLAS and oneMKL
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.accelerators
+    runs-on: [self-hosted, linux, x64, axon-accelerators]
+    timeout-minutes: 45
+    env:
+      AXON_TEST_CUDA: "1"
+      AXON_TEST_CUDA_REFERENCE: "1"
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build and test both CPU providers and CUDA on hardware
+        run: |
+          nvidia-smi -L
+          build=$(mktemp -d "$RUNNER_TEMP/axon-accelerators.XXXXXXXX")
+          cmake -S . -B "$build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON \
+            -DAXON_WITH_BULK=OFF -DAXON_WITH_LOCAL=ON -DAXON_WITH_TBB=OFF \
+            -DAXON_WITH_CUDA=ON -DAXON_WITH_CUDA_OPS=ON -DAXON_WITH_PYTHON=ON \
+            -DAXON_WITH_OPENBLAS=ON -DAXON_WITH_ONEMKL=ON \
+            -DAXON_CUDA_ROOT="${AXON_CUDA_ROOT:-}" -DAXON_CUDA_HEADERS="${AXON_CUDA_HEADERS:-}" \
+            -DAXON_OPENBLAS_ROOT="$AXON_OPENBLAS_ROOT" -DAXON_ONEMKL_ROOT="${AXON_ONEMKL_ROOT:-$MKLROOT}" \
+            -DPython3_EXECUTABLE="$(command -v python3)"
+          cmake --build "$build" --parallel 2
+          ctest --test-dir "$build" --output-on-failure --no-tests=error --output-junit "$build/results.xml"
+          python3 .github/require_ctest.py "$build/results.xml" cuda_engine array_graph_cuda \
+            numeric_loader numeric_runtime python_device sdk_installed

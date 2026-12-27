@@ -185,6 +185,16 @@ void json_report(const hardware::Profile& h, const RuntimePlan* p = nullptr,
     cache("l1d", h.l1d_bytes, h.l1d_source);
     cache("l2", h.l2_bytes, h.l2_source);
     cache("l3", h.l3_bytes, h.l3_source);
+    const auto geometry = hardware::cache_geometry(h);
+    const auto cores = hardware::core_groups(h);
+    const auto optional_size = [](std::size_t size) { return size ? std::to_string(size) : "null"; };
+    std::cout << R"(,"core_count":)" << optional_size(cores.size())
+              << R"(,"l1d_sets":)" << optional_size(geometry.l1d_sets)
+              << R"(,"l1d_ways":)" << optional_size(geometry.l1d_ways)
+              << R"(,"l1d_line_bytes":)" << optional_size(geometry.l1d_line_bytes)
+              << R"(,"l2_line_bytes":)" << optional_size(geometry.l2_line_bytes)
+              << R"(,"l3_line_bytes":)" << optional_size(geometry.l3_line_bytes)
+              << R"(,"l1d_geometry_source":")" << hardware::cache_source(geometry.l1d_geometry_source) << '"';
     if (suggestion) {
         const auto& r = *suggestion;
         std::cout << R"(,"recommendation":{"target":")" << r.target << R"(","reason":")" << r.reason
@@ -215,15 +225,21 @@ void json_report(const hardware::Profile& h, const RuntimePlan* p = nullptr,
 }
 
 void inspect(const hardware::Profile& h) {
+    const auto geometry = hardware::cache_geometry(h);
+    const auto cores = hardware::core_groups(h);
     std::cout << "arch=" << h.arch << " model=" << (h.model.empty() ? "unknown" : h.model)
               << " hypervisor_flag=" << h.hypervisor << "\nallowed_cpus=";
     for (auto id : h.cpus) std::cout << (id == h.cpus.front() ? "" : ",") << id;
     std::cout << " worker_ceiling=" << h.worker_limit()
+              << " core_count=" << (cores.empty() ? "unknown" : std::to_string(cores.size()))
               << " cpu_quota=" << (h.cpu_quota ? std::to_string(*h.cpu_quota) : "unknown_or_max")
               << "\nphysical_bytes=" << h.physical_memory
               << " memory_limit=" << (h.memory_limit ? std::to_string(*h.memory_limit) : "unknown_or_max")
               << "\nline_bytes=" << h.line_bytes << " l1d_bytes=" << h.l1d_bytes
               << " l2_bytes=" << h.l2_bytes << " l3_bytes=" << h.l3_bytes
+              << "\nl1d_sets=" << geometry.l1d_sets << " l1d_ways=" << geometry.l1d_ways
+              << " l1d_geometry_source=" << hardware::cache_source(geometry.l1d_geometry_source)
+              << " l2_line_bytes=" << geometry.l2_line_bytes << " l3_line_bytes=" << geometry.l3_line_bytes
               << "\navx2=" << h.avx2 << " fma=" << h.fma << " bmi1=" << h.bmi1 << " bmi2=" << h.bmi2 << " avx512f=" << h.avx512f
               << " neon=" << h.neon << " sve=" << h.sve << " sve2=" << h.sve2 << '\n';
     std::cout << "preempt_rt=" << (h.realtime_kernel ? (*h.realtime_kernel ? "yes" : "no") : "unknown")

@@ -1,15 +1,19 @@
 #include "net/shm.hpp"
 
 #include <algorithm>
+#include <array>
+#include <cerrno>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <iostream>
 #include <stdexcept>
+#include <thread>
 #include <vector>
 
 #include <fcntl.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -39,13 +43,76 @@ auto fd_count() {
                          std::filesystem::directory_iterator{});
 }
 
-int connect_local(const std::string& path) {
-    int fd = ::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+int connect_local(const std::string& path, int fd = -1) {
+    if (fd < 0) fd = ::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
     sockaddr_un addr{};
     addr.sun_family = AF_UNIX;
     std::memcpy(addr.sun_path, path.c_str(), path.size() + 1);
     check(::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
     return fd;
+}
+
+void descriptor_pressure(const std::string& path) {
+    // Change only the disposable child's soft FD limit.
+    const pid_t pid = ::fork();
+    check(pid >= 0);
+    if (!pid) {
+        try {
+            rlimit limit{};
+            check(::getrlimit(RLIMIT_NOFILE, &limit) == 0);
+            limit.rlim_cur = std::min<rlim_t>(limit.rlim_cur, 64);
+            check(::setrlimit(RLIMIT_NOFILE, &limit) == 0);
+            {
+                ShmListener listener(path, [](auto, SharedView) { return true; });
+                int idle = ::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+                check(idle >= 0);
+                std::array<int, 64> files{};
+                std::size_t n = 0;
+                while (n < files.size() && (files[n] = ::open("/dev/null", O_RDONLY)) >= 0) ++n;
+                check(n && errno == EMFILE);
+                connect_local(path, idle);
+                std::this_thread::sleep_for(50ms);
+                while (n) ::close(files[--n]);
+                ::close(idle);
+                const std::array payload{std::byte{9}};
+                send_shm(path, ticket, payload, Clock::now() + 2s);
+            }
+            ::_exit(0);
+        } catch (...) { ::_exit(1); }
+    }
+    int status{};
+    check(::waitpid(pid, &status, 0) == pid && WIFEXITED(status) && !WEXITSTATUS(status));
+}
+
+void test_session(const std::string& path) {
+    const std::string other = path + ".other";
+    StagingSession session;
+    SharedView first;
+    unsigned staged = 0;
+    {
+        ShmListener listener(path, [&](std::string_view key, SharedView view) {
+            if (key.front() == 'x') return false;
+            if (++staged == 1) first = view;
+            return view->bytes().front() == std::byte{static_cast<unsigned char>(key.front())};
+        });
+        ShmListener second(other, [](auto, SharedView view) { return view->bytes().size() == 1; });
+        const int silent = connect_local(path);
+        auto submit = [&](const std::string& target, char value) {
+            const std::array payload{std::byte{static_cast<unsigned char>(value)}};
+            send_shm(target, std::string(32, value), payload, Clock::now() + 700ms, &session);
+        };
+        submit(path, 'a');
+        submit(path, 'b');
+        check(session.reuse_count() == 1);
+        rejects([&] { submit(path, 'x'); });
+        const auto after_rejection = session.reuse_count();
+        submit(path, 'c');
+        check(session.reuse_count() == after_rejection);
+        submit(other, 'd'); // Never route a descriptor to an old socket inode.
+        check(session.reuse_count() == after_rejection);
+        ::close(silent);
+    }
+    check(staged == 3 && first && first->bytes().front() == std::byte{'a'});
 }
 
 // Bypass sender validation to exercise the receiver's own checks.
@@ -148,7 +215,9 @@ int main() {
     check(::mkdtemp(dir) != nullptr);
     std::string path = std::string(dir) + "/socket";
     rejects([&] { ShmListener missing_handler(path, {}); });
+    descriptor_pressure(path);
     test_transport(path);
+    test_session(path);
     test_validation(path);
     check(::chmod(dir, 0755) == 0);
     rejects([&] { ShmListener insecure(path, refuse); });

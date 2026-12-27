@@ -66,9 +66,9 @@ struct Row {
     }
 };
 
-template<size_t rows, size_t packets, class T>
+template<size_t rows, size_t packets, bool prefetched = false, class T>
 AXON_MM_TARGET [[gnu::always_inline]] inline void tile(const Product<T>& x, size_t i, size_t j,
-                                        size_t first, size_t last) noexcept {
+                                        size_t first, size_t last, size_t distance = 0) noexcept {
     static_assert(rows == 1 || rows == 4 || rows == 6 || rows == 8);
     Row<T, packets> c0, c1, c2, c3, c4, c5, c6, c7;
     T* dest = x.c + i * x.n + j;
@@ -91,6 +91,11 @@ AXON_MM_TARGET [[gnu::always_inline]] inline void tile(const Product<T>& x, size
     const T* a = x.a + i * x.as;
     for (size_t p = first; p < last; ++p) {
         Row<T, packets> b;
+        if constexpr (prefetched) {
+            // Form an address only inside this K block, including the final stripe.
+            if (distance < last - p)
+                __builtin_prefetch(x.b + (p + distance) * x.bs + j, 0, 3);
+        }
         b.load(x.b + p * x.bs + j);
         c0.update(a[p], b);
         if constexpr (rows >= 4) {
@@ -200,14 +205,15 @@ AXON_MM_TARGET [[gnu::always_inline]] inline void masked_tail(const Product<T>& 
 }
 #endif
 
-template<size_t rows, class T>
+template<size_t rows, bool prefetched = false, class T>
 AXON_MM_TARGET [[gnu::always_inline]] inline void row_tiles(const Product<T>& x, size_t i,
-                                             size_t j, size_t end, size_t first, size_t last) noexcept {
+                                             size_t j, size_t end, size_t first, size_t last,
+                                             size_t distance = 0) noexcept {
     constexpr size_t lanes = packet_bytes / sizeof(T);
     for (; j + 2 * lanes <= end; j += 2 * lanes)
-        tile<rows, 2>(x, i, j, first, last);
+        tile<rows, 2, prefetched>(x, i, j, first, last, distance);
     if (j + lanes <= end) {
-        tile<rows, 1>(x, i, j, first, last);
+        tile<rows, 1, prefetched>(x, i, j, first, last, distance);
         j += lanes;
     }
 #ifdef AXON_MM_AVX2
@@ -226,8 +232,68 @@ AXON_MM_TARGET [[gnu::always_inline]] inline void row_tiles(const Product<T>& x,
     }
 }
 
+#if defined(AXON_MM_AVX2) && !defined(AXON_MM_ZMM)
+// Build two adjacent K-by-cache-line stripes of B at a time. C is dense,
+// validated and disjoint from both inputs. Its last few rows are available
+// until we compute them, so packing needs no allocation or per-thread state.
+// Return the first row left for the regular kernel to overwrite in full.
+template<class T>
+AXON_MM_TARGET [[gnu::noinline]] size_t packed_prefix(const Product<T>& x) noexcept {
+    constexpr size_t width = 64 / sizeof(T), depth = 256, stripes = 2, rows = 6;
+    auto* scratch = x.c + x.m * x.n - width * depth * stripes;
+    scratch -= (reinterpret_cast<std::uintptr_t>(scratch) % 64) / sizeof(T);
+    const size_t head = size_t(scratch - x.c) / x.n / rows * rows;
+    const size_t full = x.n / width * width;
+    for (size_t first = 0; first < x.k; first += depth) {
+        const auto length = std::min(depth, x.k - first);
+        for (size_t j = 0; j < full; j += width * stripes) {
+            const auto count = std::min(stripes, (full - j) / width);
+            for (size_t s = 0; s < count; ++s) {
+                auto* packed = scratch + s * length * width;
+                for (size_t k = 0; k < length; ++k)
+                    std::memcpy(packed + k * width, x.b + (first + k) * x.bs + j + s * width, 64);
+            }
+            for (size_t i = 0; i < head; i += rows) {
+                for (size_t s = 0; s < count; ++s) {
+                    const auto* a = x.a + i * x.as + first;
+                    const auto* b = scratch + s * length * width;
+                    auto* c = x.c + i * x.n + j + s * width;
+                    // Twelve independent FMA chains. Preserve K order and
+                    // reload partial sums only at a depth boundary.
+                    Row<T, 2> sums[rows];
+                    if (first) {
+                        #pragma GCC unroll 6
+                        for (size_t r = 0; r < rows; ++r) sums[r].load(c + r * x.n);
+                    }
+                    #pragma GCC unroll 2
+                    for (size_t k = 0; k < length; ++k) {
+                        Row<T, 2> right;
+                        right.load(b + k * width);
+                        #pragma GCC unroll 6
+                        for (size_t r = 0; r < rows; ++r) sums[r].update(a[r * x.as + k], right);
+                    }
+                    #pragma GCC unroll 6
+                    for (size_t r = 0; r < rows; ++r) sums[r].store(c + r * x.n);
+                }
+            }
+        }
+        if (full != x.n)
+            for (size_t i = 0; i < head; i += rows)
+                row_tiles<rows>(x, i, full, x.n, first, first + length);
+    }
+    return head;
+}
+#endif
+
 template<class T, size_t rows = 4>
 AXON_MM_TARGET [[gnu::noinline]] void blocked(const Product<T>& x) noexcept {
+    size_t first_row = 0;
+#if defined(AXON_MM_AVX2) && !defined(AXON_MM_ZMM)
+    // The smallest eligible C is 256 KiB. Reserve 32 KiB plus alignment.
+    if constexpr (fused)
+        if (x.m >= 256 && x.n >= 256 && x.k >= 256)
+            first_row = packed_prefix(x);
+#endif
     // Reuse up to 16 KiB of B across rows, without packing. Reduce the
     // panel depth when successive rows are at least one 4 KiB page apart.
     const size_t depth = x.bs >= 4096 / sizeof(T) ? 32 : 64;
@@ -236,7 +302,7 @@ AXON_MM_TARGET [[gnu::noinline]] void blocked(const Product<T>& x) noexcept {
         const size_t end = std::min(x.n, j + columns);
         for (size_t p = 0; p < x.k; p += depth) {
             const size_t last = std::min(x.k, p + depth);
-            size_t i = 0;
+            size_t i = first_row;
             for (; i + rows <= x.m; i += rows) row_tiles<rows>(x, i, j, end, p, last);
             if constexpr (rows > 4)
                 if (i + 4 <= x.m) {

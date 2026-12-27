@@ -6,7 +6,9 @@
 #include <numpy/arrayobject.h>
 
 #include <axon/memory/pool.hpp>
+#include "python_budget.hpp"
 
+#include <limits>
 #include <memory>
 #include <stdexcept>
 
@@ -25,6 +27,7 @@ struct PythonPool {
     Pool pool;
     std::size_t bytes;
     std::size_t slots;
+    std::size_t managed_bytes;
 };
 
 void release_lease(PyObject* self) {
@@ -65,20 +68,33 @@ PyObject* create_pool(PyTypeObject* type, PyObject* args, PyObject* kwargs) try 
         return nullptr;
     }
     std::shared_ptr<MemoryBudget> budget;
-    if (limit != Py_None) {
+    if (PyCapsule_CheckExact(limit)) {
+        auto* shared = python_budget(limit);
+        if (!shared) return nullptr;
+        budget = *shared;
+    } else if (limit != Py_None) {
         auto n = PyNumber_AsSsize_t(limit, PyExc_OverflowError);
         if (n < 0) {
             if (!PyErr_Occurred()) PyErr_SetString(PyExc_ValueError, "budget_bytes cannot be negative");
             return nullptr;
         }
         budget = std::make_shared<MemoryBudget>(static_cast<std::size_t>(n));
+    } else {
+        // A separately created pool may be supplied to a limited Runtime
+        // later. Count its native metadata even without an initial limit.
+        budget = std::make_shared<MemoryBudget>(std::numeric_limits<std::size_t>::max());
     }
-    Pool pool({{capacity, count, count}}, std::move(budget));
+    // These fixed pools cannot grow. Record just this pool's charge while
+    // holding the GIL, even when several pools use the same Python budget.
+    const auto before = budget->stats().reserved_bytes;
+    Pool pool({{capacity, count, count}}, budget);
+    const auto managed_bytes = budget->stats().reserved_bytes - before;
     auto* obj = PyObject_New(PythonPool, type);
     if (!obj) return nullptr;
     std::construct_at(&obj->pool, std::move(pool));
     obj->bytes = bytes;
     obj->slots = count;
+    obj->managed_bytes = managed_bytes;
     return reinterpret_cast<PyObject*>(obj);
 } catch (const std::bad_alloc& e) {
     PyErr_SetString(PyExc_MemoryError, e.what());
@@ -150,10 +166,14 @@ PyObject* empty(PyObject* self, PyObject* args, PyObject* kwargs) try {
     return nullptr;
 }
 
-PyObject* stats(PyObject* self, PyObject*) try {
+PyObject* stats(PyObject* self, PyObject* args, PyObject* kwargs) try {
+    static const char* names[] = {"include_metadata", nullptr};
+    int include_metadata = 0;
+    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "|$p:stats", const_cast<char**>(names),
+                                     &include_metadata)) return nullptr;
     auto& pool = *reinterpret_cast<PythonPool*>(self);
     auto s = pool.pool.stats();
-    return Py_BuildValue("{s:n,s:n,s:n,s:n,s:n,s:n,s:n,s:K,s:K,s:K}",
+    auto* result = Py_BuildValue("{s:n,s:n,s:n,s:n,s:n,s:n,s:n,s:K,s:K,s:K}",
         "block_bytes", static_cast<Py_ssize_t>(pool.bytes),
         "slots", static_cast<Py_ssize_t>(pool.slots),
         "free_slots", static_cast<Py_ssize_t>(pool.slots - s.in_use_blocks),
@@ -164,6 +184,15 @@ PyObject* stats(PyObject* self, PyObject*) try {
         "hits", static_cast<unsigned long long>(s.hits),
         "misses", static_cast<unsigned long long>(s.misses),
         "growths", static_cast<unsigned long long>(s.growths));
+    if (!result || !include_metadata) return result;
+    auto* bytes = PyLong_FromSize_t(pool.managed_bytes);
+    if (!bytes || PyDict_SetItemString(result, "managed_bytes", bytes) < 0) {
+        Py_XDECREF(bytes);
+        Py_DECREF(result);
+        return nullptr;
+    }
+    Py_DECREF(bytes);
+    return result;
 } catch (const std::exception& e) {
     PyErr_SetString(PyExc_RuntimeError, e.what());
     return nullptr;
@@ -173,7 +202,9 @@ PyMethodDef methods[] = {
     {"empty", reinterpret_cast<PyCFunction>(reinterpret_cast<void(*)(void)>(empty)),
      METH_VARARGS | METH_KEYWORDS,
      "empty(shape, dtype='float32')\n\nBorrow a zeroed, aligned ndarray. Raises BlockingIOError when full."},
-    {"stats", stats, METH_NOARGS, "Return slot and payload statistics, excluding metadata."},
+    {"stats", reinterpret_cast<PyCFunction>(reinterpret_cast<void(*)(void)>(stats)),
+     METH_VARARGS | METH_KEYWORDS, "stats(*, include_metadata=False)\n\nReturn slot and payload statistics. "
+     "Set include_metadata to include the total native reservation as managed_bytes."},
     {nullptr, nullptr, 0, nullptr}
 };
 

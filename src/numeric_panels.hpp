@@ -3,20 +3,30 @@
 #include <algorithm>
 
 namespace axon::detail {
-// Keep complete K columns in a compact stripe. There is no padding, even on
-// the last stripe. The live variant only needs storage for one stripe.
+// Default snapshots keep compact K-by-width stripes. The optional padded
+// snapshot instead stores full rows. Live packing always uses one stripe.
 enum class PanelMode { direct, live, snapshot };
 struct PanelLayout {
     std::size_t width{}, depth{};
     PanelMode mode{};
     void* buffer{};
+    std::size_t pitch{};  // Elements between full rows, zero for compact stripes.
+    unsigned prefetch{};  // Distance in K rows, zero disables software prefetch.
     std::size_t bytes(const axon_numeric_options& o) const noexcept {
         if (mode == PanelMode::direct) return 0;
-        return (o.precision / 8) * o.k * (mode == PanelMode::snapshot ? o.n : width);
+        return (o.precision / 8) * o.k * (mode == PanelMode::snapshot ? (pitch ? pitch : o.n) : width);
     }
     template<class T>
     void snapshot(const axon_numeric_options& o, const T* b) const noexcept {
         auto* dest = static_cast<T*>(buffer);
+        if (pitch) {
+            for (std::size_t p = 0; p < o.k; ++p) {
+                auto* row = dest + p * pitch;
+                std::copy_n(b + p * o.ldb, o.n, row);
+                std::fill(row + o.n, row + pitch, T{});
+            }
+            return;
+        }
         for (std::size_t j = 0; j < o.n; j += width) {
             const auto count = std::min<std::size_t>(width, o.n - j);
             for (std::size_t p = 0; p < o.k; ++p)

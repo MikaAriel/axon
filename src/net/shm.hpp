@@ -1,5 +1,7 @@
 #pragma once
 
+#include "staging.hpp"
+
 #include <chrono>
 #include <cstddef>
 #include <functional>
@@ -47,10 +49,10 @@ private:
 // Absolute socket path under a private directory, 32 opaque ticket bytes.
 void send_shm(const std::string& path, std::string_view token,
               std::span<const std::byte> payload,
-              std::chrono::steady_clock::time_point deadline);
+              std::chrono::steady_clock::time_point deadline, StagingSession* = nullptr);
 
 // Borrows a memfd sealed against writes, growth, shrinkage and further seals.
 void send_shm_fd(const std::string& path, std::string_view token, int sealed_fd,
-                 std::chrono::steady_clock::time_point deadline);
+                 std::chrono::steady_clock::time_point deadline, StagingSession* = nullptr);
 
 }  // namespace axon::bulk::detail

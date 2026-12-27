@@ -235,6 +235,51 @@ void check_boundaries(auto multiply) {
 }
 
 template<class T>
+void check_large_gemm(auto multiply) {
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+    if (!(axon_math_kernels_v1(1) & AXON_MATH_KERNEL_AVX2) || !__builtin_cpu_supports("fma")) return;
+    // Include partial K and row tiles, an odd number of complete stripes,
+    // a masked column tail, unaligned C, and the smallest eligible output.
+    // A and B may be the very same view. Their final row has no padding.
+    for (size_t n : {256, 267, 279}) {
+        const size_t pitch = n + 7, span = (n - 1) * pitch + n;
+        Guarded<T> input(span), output(n * n + 1);
+        std::fill_n(input.data, span, std::numeric_limits<T>::quiet_NaN());
+        for (size_t i = 0; i < n; ++i)
+            for (size_t j = 0; j < n; ++j)
+                input.data[i * pitch + j] = T(int((i * 19 + (j % 7) * 3) % 17) - 8) / 13;
+        const std::vector<T> original(input.data, input.data + span);
+        std::fill_n(output.data, n * n + 1, std::numeric_limits<T>::quiet_NaN());
+        check(multiply(n, n, n, input.data, span, pitch, input.data, span, pitch, output.data,
+                       n * n, AXON_MATH_KERNEL_AUTO) == AXON_OK, "large GEMM failed");
+        check(std::isnan(output.data[n * n]), "large GEMM overran C");
+        check(std::equal(original.begin(), original.end(), input.data,
+                         [](T x, T y) { return x == y || (std::isnan(x) && std::isnan(y)); }),
+              "large GEMM modified an input");
+        const size_t full = n - n % (32 / sizeof(T));
+        for (size_t i = 0; i < n; ++i) {
+            // Only seven distinct columns. Check every cell, including all
+            // rows borrowed for temporary storage before they are computed.
+            T fused[7]{}, tail[7]{};
+            for (size_t p = 0; p < n; ++p) {
+                for (size_t j = 0; j < 7; ++j) {
+                    const auto a = input.data[i * pitch + p], b = input.data[p * pitch + j];
+                    fused[j] = std::fma(a, b, fused[j]);
+                    const volatile T product = a * b; // Reference the non-fused masked tail.
+                    tail[j] += product;
+                }
+            }
+            for (size_t j = 0; j < n; ++j)
+                check(output.data[i * n + j] == (j < full ? fused[j % 7] : tail[j % 7]),
+                      "large GEMM changed reduction order or tail contraction");
+        }
+    }
+#else
+    (void)multiply;
+#endif
+}
+
+template<class T>
 bool check_wide() {
     using namespace axon::detail;
     constexpr size_t m = 15, k = 65, lanes = 64 / sizeof(T);
@@ -410,6 +455,7 @@ template<class T>
 void exercise(auto multiply, auto path) {
     reject<T>(multiply, path);
     check_boundaries<T>(multiply);
+    check_large_gemm<T>(multiply);
     check_panels<T>(multiply);
     for (size_t n : {1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129}) {
         compare<T>(multiply, path, 1, n, 1, 0);

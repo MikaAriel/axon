@@ -7,6 +7,7 @@
 #include "net/features.hpp"
 #include "runtime.hpp"
 #include "device.hpp"
+#include "runtime_policy.hpp"
 #include "array.hpp"
 #include "task.hpp"
 #include "task/isolation.hpp"

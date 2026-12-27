@@ -1,0 +1,13 @@
+{
+  "math_sha256": "8055af87985dba17092d0ee1c44644ba2f83204821411aed62999fe3ee6557a0",
+  "examples": {
+    "avx2_fma/float/4": "vfmadd231ps ymm11,ymm2,ymm1",
+    "avx2_fma/double/4": "vfmadd231pd ymm11,ymm2,ymm1",
+    "avx512/float/4": "vfmadd231ps zmm12,zmm3,zmm1",
+    "avx512/float/6": "vfmadd231ps zmm12,zmm3,zmm1",
+    "avx512/float/8": "vfmadd231ps zmm19,zmm3,zmm1",
+    "avx512/double/4": "vfmadd231pd zmm11,zmm2,zmm1",
+    "avx512/double/6": "vfmadd231pd zmm15,zmm3,zmm1",
+    "avx512/double/8": "vfmadd231pd zmm19,zmm3,zmm1"
+  }
+}
