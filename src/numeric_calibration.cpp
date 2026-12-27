@@ -406,6 +406,16 @@ void remember_providers(const RuntimeOptions& o, const RuntimePlan& p, const Sha
     cache::save(o, key, encode_hint(key, mask, costs, cache_key(o, p, s, candidates, alignment)));
 }
 
+void rerank_cached_numeric(NumericCalibration& result, const Candidates& candidates,
+                           const RuntimeOptions& o) {
+    if (result.cache != CacheStatus::hit) return;
+    // A complete restored record contains only validated measurements. The
+    // prior reasons were ranking outcomes, not measurement failures.
+    result.selected = base;
+    result.reasons = {};
+    select(result, candidates, o);
+}
+
 NumericCalibration calibrate_numeric(const RuntimeOptions& o, const RuntimePlan& p, const Shape& s,
                                      const Candidates& candidates, NumericAlignment alignment) {
     NumericCalibration result;

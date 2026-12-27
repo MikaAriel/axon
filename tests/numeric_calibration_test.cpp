@@ -4,9 +4,13 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <barrier>
+#include <thread>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <limits>
 #include <sched.h>
 #include <source_location>
@@ -596,6 +600,166 @@ void runtime_narrowed_replay() {
     check(std::ranges::all_of(out, [](float v) { return v == -192; }));
 }
 
+void cache_only_lazy_stripe() {
+    Temp directory;
+    constexpr std::size_t limit = 2 * 1024 * 1024;
+    RuntimeOptions options{.cache_directory = directory.path, .calibration_budget_bytes = 1024 * 1024,
+                           .backend = Parallel::serial, .tune_kernels = true, .numeric_only = true};
+    auto s = numeric_options(AXON_NUMERIC_MATMUL, 64, 67);
+    s.m = 17; s.k = s.lda = 257; s.ldb = s.n;
+    if (!panel_kernel(s, 4, PanelMode::live).run) return;
+    options.managed_budget = std::make_shared<memory::MemoryBudget>(limit);
+    std::size_t stripe_bytes{};
+    {
+        Runtime runtime(options);
+        runtime.initialize();
+        const auto& hw = runtime.plan().hardware;
+        stripe_bytes = panel_layout(s, hw.l1d_bytes, hw.l2_bytes, PanelMode::live).bytes(s);
+        const auto measured = runtime.prepare_numeric(s);
+        check(measured.diagnostics().contains(R"("kernel_cache":"written")"));
+        check(measured.diagnostics().contains(R"("packed_b":{)"));
+    }
+    check(stripe_bytes >= 64 * 257);
+    // Construct test-only timing fixtures using the measured full record's
+    // exact key and candidate order. The live candidate is added last.
+    // Remove unrelated records so a vendor cannot mask AXON's selection.
+    fs::path full;
+    std::string header;
+    std::size_t challengers{};
+    const auto packed_id = "=" + std::to_string(cache::checksum("internal/packed_b")) + " ";
+    for (const auto& entry : fs::directory_iterator(directory.path)) {
+        std::ifstream in(entry.path());
+        std::string first, second, line;
+        if (std::getline(in, first) && std::getline(in, second) &&
+            first.starts_with("AXON-numeric/4 ") && second.find(packed_id) != std::string::npos) {
+            check(full.empty());
+            full = entry.path();
+            header = first + '\n' + second + '\n';
+            std::size_t lines{};
+            while (std::getline(in, line)) ++lines;
+            check(lines >= 3 && (lines - 1) % 2 == 0);
+            challengers = (lines - 1) / 2;
+        }
+    }
+    check(!full.empty() && challengers >= 3);
+    for (const auto& entry : fs::directory_iterator(directory.path))
+        if (entry.path() != full) check(fs::remove(entry.path()));
+    auto fixture = [&](bool packed_wins) {
+        const benchmark::Samples lose{1000, 1100, 1000, 1100, 0, 20};
+        const benchmark::Samples win{1000, 1100, 10, 11, 20, 20};
+        std::ostringstream text;
+        text << header;
+        for (std::size_t i = 0; i < challengers; ++i) {
+            const bool wide = packed_wins && i + 1 == challengers;
+            cache::write_sample(text, wide ? win : lose);
+            cache::write_sample(text, wide ? win : benchmark::Samples{});
+        }
+        text << cache::checksum(text.view()) << '\n';
+        std::ofstream(full) << text.str();
+    };
+    auto execute = [&](const NumericPlan& plan) {
+        std::barrier sync(2);
+        std::atomic<unsigned> successes{};
+        auto worker = [&](int seed) {
+            auto copy = plan;
+            const auto req = copy.requirements();
+            std::vector<double> a(req.a_count), b(req.b_count), out(req.output_count);
+            for (int round = 0; round < 4; ++round) {
+                for (std::size_t i = 0; i < a.size(); ++i) a[i] = double(int((i + round + seed) % 11) - 5);
+                for (std::size_t i = 0; i < b.size(); ++i) b[i] = double(int((7 * i + round + seed) % 13) - 6);
+                sync.arrive_and_wait();
+                bool correct = copy.execute(a.data(), a.size(), b.data(), b.size(), out.data(), out.size()) == AXON_OK;
+                for (std::size_t row = 0; row < s.m; ++row)
+                    for (std::size_t col = 0; col < s.n; ++col) {
+                        double expected{};
+                        for (std::size_t k = 0; k < s.k; ++k)
+                            expected += a[row * s.lda + k] * b[k * s.ldb + col];
+                        correct = correct && out[row * s.n + col] == expected;
+                    }
+                if (correct) ++successes;
+            }
+        };
+        { std::jthread first(worker, 1), second(worker, 2); }
+        check(successes == 8);
+    };
+    options.cache_only = true;
+    auto replay = [&](bool winner, bool miss, bool denied) {
+        options.managed_budget = std::make_shared<memory::MemoryBudget>(limit);
+        Runtime runtime(options);
+        runtime.initialize();
+        // Keep enough free space for ordinary plan/diagnostic metadata but
+        // less than one stripe. The budget's identity itself is unchanged.
+        auto hold = denied ? options.managed_budget->reserve(limit - stripe_bytes + 1024) : memory::Reservation{};
+        const auto before = options.managed_budget->stats().reserved_bytes;
+        {
+            const auto plan = runtime.prepare_numeric(s);
+            auto made = options.managed_budget->stats();
+            std::cout << "lazy stripe mode=" << (denied ? "denied" : miss ? "miss" : winner ? "winner" : "loser")
+                      << " stripe_bytes=" << stripe_bytes << " managed_peak_bytes=" << made.peak_bytes
+                      << " execution_scratch_bytes=" << plan.requirements().execution_scratch_bytes
+                      << " selected=" << plan.kernel_name() << " managed_failures=" << made.failures << std::endl;
+            check(plan.provider() == AXON_NUMERIC_AXON);
+            check(plan.diagnostics().contains(R"("calibration_peak_bytes":0)"));
+            if (denied) {
+                check(plan.diagnostics().contains(R"("kernel_comparison":"allocation_failed")"));
+                check(plan.diagnostics().contains(R"("kernel_cache":"disabled")"));
+                check(std::string_view(plan.kernel_name()) == bind_numeric_kernel(s).name);
+                check(made.failures > 0 && !plan.requirements().execution_scratch_bytes);
+            } else if (miss) {
+                check(plan.diagnostics().contains(R"("kernel_comparison":"cache_miss")"));
+                check(made.peak_bytes < stripe_bytes && !plan.requirements().execution_scratch_bytes);
+            } else {
+                check(plan.diagnostics().contains(R"("kernel_cache":"hit")"));
+                check(plan.requirements().execution_scratch_bytes == (winner ? stripe_bytes : 0));
+                check(winner ? made.peak_bytes >= stripe_bytes : made.peak_bytes < stripe_bytes);
+            }
+            execute(plan);
+            const auto ran = options.managed_budget->stats();
+            check(made.reserved_bytes == ran.reserved_bytes && made.peak_bytes == ran.peak_bytes);
+        }
+        check(options.managed_budget->stats().reserved_bytes == before);
+    };
+    fixture(false); replay(false, false, false); // non-winning scratch candidate
+    fixture(true); replay(true, false, false);   // selected scratch candidate
+    replay(false, false, true);                  // insufficient remaining managed storage
+    std::ofstream(full) << "corrupt";
+    replay(false, true, false);                   // cache miss, no allocation or retune
+    std::ifstream in(full);
+    std::string unchanged;
+    check(bool(std::getline(in, unchanged)) && unchanged == "corrupt");
+    auto forbidden = options;
+    forbidden.retune = true;
+    try { Runtime invalid(forbidden); check(false); }
+    catch (const std::invalid_argument&) {}
+}
+
+void cached_reranking() {
+    // Synthetic timings are unit fixtures, never exported as benchmark results.
+    MatrixRunner runner;
+    Candidates c{};
+    c[AXON_NUMERIC_AXON] = {&runner, MatrixRunner::run, "axon", 0, 100};
+    c[internal_kernel] = {&runner, MatrixRunner::run, "direct", 0, 100};
+    c[internal_kernel + 1] = {&runner, MatrixRunner::run, "packed", 256, 100};
+    RuntimeOptions options{.expected_calls = 20};
+    NumericCalibration result;
+    result.cache = CacheStatus::hit;
+    const benchmark::Samples direct{100, 110, 70, 75, 20, 20};
+    const benchmark::Samples packed{100, 110, 50, 55, 20, 20};
+    result.compute[internal_kernel] = result.dispatch[internal_kernel] = direct;
+    result.compute[internal_kernel + 1] = result.dispatch[internal_kernel + 1] = packed;
+    const auto compute = result.compute, dispatch = result.dispatch;
+    rerank_cached_numeric(result, c, options);
+    check(result.selected == internal_kernel + 1);
+    c[internal_kernel + 1].prepare_ns += 500;
+    rerank_cached_numeric(result, c, options);
+    check(result.selected == internal_kernel && result.reasons[internal_kernel + 1] == "slower");
+    c[internal_kernel + 1].prepare_ns += 2000;
+    rerank_cached_numeric(result, c, options);
+    check(result.selected == internal_kernel && result.reasons[internal_kernel + 1] == "preparation_cost");
+    check(result.compute == compute && result.dispatch == dispatch && !result.peak_bytes && !runner.calls);
+    check(result.cache == CacheStatus::hit);
+}
+
 void transforms() {
     Transform fixture;
     auto& s = fixture.s;
@@ -630,5 +794,7 @@ int main() {
     scalar_plans();
     wide_plans();
     runtime_narrowed_replay();
+    cache_only_lazy_stripe();
+    cached_reranking();
     transforms();
 }
