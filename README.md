@@ -289,6 +289,7 @@ C에서는 `AXON_RUNTIME_OPTIONS_INIT`으로 옵션을 초기화하고 `axon_run
 | 보정 캐시 | 같은 장비와 작업 조건에서 CPU 보정값 재사용 | `<cache-dir>/axon-<키 체크섬>.profile` |
 | [DB 보정 캐시](docs/database.ko.md) | SQLite·PostgreSQL 배치 크기와 PostgreSQL 파이프라인 선택 | `<cache-dir>/axon-db-<key>.profile` |
 | [장치](docs/device-profiles.ko.md) | 행렬 크기별 직접 실행, 고정 풀과 작업자 비교 | `benchmarks/devices/<target>/<UTC>.json` |
+| [앱 워크로드](docs/adaptive-workload.ko.md) | 명시한 실행 계획을 계측하고 독립 검증 후 다음 준비 시 적용 | `<private-dir>/<workload-key>.json` |
 | [Python](docs/python.ko.md#python-프로파일) | 배열 형상과 호출 횟수별 실행 경로 기록 | `benchmarks/python/<target>/<UTC>.json` |
 | [CPU 패널](benchmarks/panels/) | 고정 행렬의 타일 크기, 행 간격, 선행 읽기 후보 비교 | `benchmarks/panels/<target>/<YYYYMMDD>-<fingerprint>.json` |
 | [CUDA 그래프](benchmarks/execution/) | 노드별 대기, 연결 실행, 재생 비교 | `benchmarks/execution/<target>/<UTC>.json` |

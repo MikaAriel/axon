@@ -289,6 +289,7 @@ C 接口使用 `AXON_RUNTIME_OPTIONS_INIT` 初始化选项，通过 `axon_runtim
 | 校准缓存 | 在相同的设备和工作负载下复用 CPU 校准数据 | `<cache-dir>/axon-<缓存键校验和>.profile` |
 | [数据库校准缓存](docs/database.ko.md) | 选择 SQLite 和 PostgreSQL 的批量大小以及 PostgreSQL 的流水线设置 | `<cache-dir>/axon-db-<key>.profile` |
 | [设备](docs/device-profiles.ko.md) | 按矩阵大小比较直接执行、固定内存池与工作线程 | `benchmarks/devices/<target>/<UTC>.json` |
+| [应用负载](docs/adaptive-workload.ko.md) | 跟踪指定的执行计划，通过独立验证后在下次准备时应用 | `<private-dir>/<workload-key>.json` |
 | [Python](docs/python.ko.md#python-프로파일) | 按数组形状和调用次数记录执行路径 | `benchmarks/python/<target>/<UTC>.json` |
 | [CPU 分块](benchmarks/panels/) | 比较固定矩阵的分块大小、行跨度和预取距离 | `benchmarks/panels/<target>/<YYYYMMDD>-<fingerprint>.json` |
 | [CUDA 图](benchmarks/execution/) | 比较分步执行、串联执行与图重放 | `benchmarks/execution/<target>/<UTC>.json` |

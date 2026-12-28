@@ -48,6 +48,7 @@ jobs:
             -DAXON_WITH_BULK=OFF -DAXON_WITH_TBB=OFF -DAXON_WITH_CUDA=OFF \
             -DAXON_WITH_OPENBLAS=OFF -DAXON_WITH_ONEMKL=OFF \
             -DAXON_WITH_HETEROGENEOUS=${{ matrix.python }} -DAXON_WITH_FABRIC=${{ matrix.python }} \
+            -DAXON_WITH_ADAPTIVE=${{ matrix.python }} \
             -DAXON_WITH_LOCAL=${{ matrix.local }} -DAXON_WITH_PYTHON=${{ matrix.python }} \
             -DPython3_EXECUTABLE="$(command -v python)"
       - name: Build
@@ -63,6 +64,7 @@ jobs:
           python -B benchmarks/rt-checkpoint-20261227/gpu/verify.py
           python -B benchmarks/heterogeneous-20261228/verify.py
           python -B benchmarks/fabric-20261228/verify.py --reference --planner build/axon_fabric_planner_test
+          python -B benchmarks/adaptive-20261228/verify.py --selector build/axon_adaptive_replay
       - name: Package the tested C++ SDK
         if: matrix.python == 'OFF'
         run: |
@@ -96,6 +98,7 @@ jobs:
           "$RUNNER_TEMP/installed/bin/python" -m pip install dist/*.whl
           "$RUNNER_TEMP/installed/bin/python" -m pip check
           "$RUNNER_TEMP/installed/bin/python" -I -B tests/wheel_smoke.py
+          "$RUNNER_TEMP/installed/bin/python" -I -B tests/adaptive_policy_test.py
       - name: Checksum local artifacts
         run: cd dist && sha256sum * > SHA256SUMS && sha256sum -c SHA256SUMS
       - uses: actions/upload-artifact@v7

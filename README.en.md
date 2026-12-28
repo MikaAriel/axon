@@ -291,6 +291,7 @@ In C, initialize options with `AXON_RUNTIME_OPTIONS_INIT` and use `axon_runtime_
 | Calibration cache | Reuse CPU calibration data for the same device and workload | `<cache-dir>/axon-<key-checksum>.profile` |
 | [Database calibration cache](docs/database.ko.md) | Select batch sizes for SQLite and PostgreSQL and pipeline settings for PostgreSQL | `<cache-dir>/axon-db-<key>.profile` |
 | [Device](docs/device-profiles.ko.md) | Compare direct calls, fixed pools and workers by matrix size | `benchmarks/devices/<target>/<UTC>.json` |
+| [Application workload](docs/adaptive-workload.ko.md) | Trace explicit plans and apply a validated choice at the next preparation | `<private-dir>/<workload-key>.json` |
 | [Python](docs/python.ko.md#python-프로파일) | Record execution paths by shape and call count | `benchmarks/python/<target>/<UTC>.json` |
 | [CPU panels](benchmarks/panels/) | Compare tile sizes, row strides and prefetch distances for constant weights | `benchmarks/panels/<target>/<YYYYMMDD>-<fingerprint>.json` |
 | [CUDA graphs](benchmarks/execution/) | Compare staged, chained and replay modes | `benchmarks/execution/<target>/<UTC>.json` |

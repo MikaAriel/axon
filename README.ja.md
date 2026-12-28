@@ -289,6 +289,7 @@ C では `AXON_RUNTIME_OPTIONS_INIT` でオプションを初期化し、`axon_r
 | キャリブレーションキャッシュ | 同じ機器・処理条件で CPU の調整値を再利用 | `<cache-dir>/axon-<キーのチェックサム>.profile` |
 | [DB キャリブレーションキャッシュ](docs/database.ko.md) | SQLite と PostgreSQL のバッチサイズ、PostgreSQL のパイプライン設定を選択 | `<cache-dir>/axon-db-<key>.profile` |
 | [デバイス](docs/device-profiles.ko.md) | 行列サイズ別に直接実行・固定プール・ワーカーを比較 | `benchmarks/devices/<target>/<UTC>.json` |
+| [アプリの負荷](docs/adaptive-workload.ko.md) | 指定した実行計画を計測し、独立検証後に次の準備時に適用 | `<private-dir>/<workload-key>.json` |
 | [Python](docs/python.ko.md#python-프로파일) | 形状と呼び出し回数ごとの実行経路を記録 | `benchmarks/python/<target>/<UTC>.json` |
 | [CPU パネル](benchmarks/panels/) | 固定行列のタイルサイズ、行間隔、先読み距離を比較 | `benchmarks/panels/<target>/<YYYYMMDD>-<fingerprint>.json` |
 | [CUDA グラフ](benchmarks/execution/) | 段階実行・連続実行・再生を比較 | `benchmarks/execution/<target>/<UTC>.json` |

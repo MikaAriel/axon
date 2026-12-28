@@ -1,0 +1,4 @@
+device,sdk,captured,cpu_api_calls,external,kernels,h2d_bytes,d2h_bytes,host_duration_ns,h2d_ns,d2h_ns,kernel_sum_ns
+a4000,26,33,15,15,1,1024,2048,144231,480,1216,4800
+blackwell,26,44,20,20,2,1024,2048,340384,353,448,4672
+gb10,130001,44,20,20,2,1024,2048,122000,1472,1024,5536
