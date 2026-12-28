@@ -1,0 +1,5 @@
+mode,base_p50_ns,interim_p50_ns,total_ratio
+numpy,3204,3171,0.984175
+native,1168,1250,1.054743
+expr,1274,1237,0.709228
+bound,880,847,0.981879

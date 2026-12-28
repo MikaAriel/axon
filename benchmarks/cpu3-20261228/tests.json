@@ -1,0 +1,831 @@
+{
+  "base": "811ce61e3f73bebadf7fc915968470de9db22d15",
+  "source": "298c63b2436c5424fdac01e8bd1f59c51d80e205",
+  "wheels": {
+    "base": {
+      "wheel": "c77592f0fb41f6792c07b6f337f9168c3cc098c955786c563a87b39d4f542763",
+      "extension": "f3af9dc409cc02bd2f875077d586978deaf79f6e1c4faba3194f4b39c19863ef",
+      "math": "61f98345511507aa86e23c9426dcfb01d7e2e5635682b150c1bb9e9cf268f976",
+      "runtime": "e3c347d125f02bca8b7e9b734e3c64cb0388eb62754028c6c2fb622dd542b8eb"
+    },
+    "final": {
+      "wheel": "915a6bc495ea83740b6e0238514e001197c23a25915b4d3314136f3b7ebe059c",
+      "extension": "426a2cd0fdb2ec0da853eb5017832407d14a07a9ca005129a04520374455ccb4",
+      "math": "252ed62855234684465e03be7b4f5d5cce09039e92ee11abaa2a691fa08f152b",
+      "runtime": "1e007c55f7b0282b269188567ae7b32af1211719663e0564fea8059e379f9b75"
+    }
+  },
+  "ctest": [
+    {
+      "name": "runtime_policy",
+      "seconds": 0.0107708,
+      "status": "passed"
+    },
+    {
+      "name": "device",
+      "seconds": 0.0108873,
+      "status": "passed"
+    },
+    {
+      "name": "array",
+      "seconds": 0.0229575,
+      "status": "passed"
+    },
+    {
+      "name": "slot_worker",
+      "seconds": 0.229818,
+      "status": "passed"
+    },
+    {
+      "name": "periodic",
+      "seconds": 0.0627428,
+      "status": "passed"
+    },
+    {
+      "name": "resources",
+      "seconds": 0.0394747,
+      "status": "passed"
+    },
+    {
+      "name": "graph",
+      "seconds": 0.0101338,
+      "status": "passed"
+    },
+    {
+      "name": "budget",
+      "seconds": 0.0132165,
+      "status": "passed"
+    },
+    {
+      "name": "managed_runtime",
+      "seconds": 0.0682599,
+      "status": "passed"
+    },
+    {
+      "name": "hardware",
+      "seconds": 0.0227028,
+      "status": "passed"
+    },
+    {
+      "name": "kernel",
+      "seconds": 0.0141686,
+      "status": "passed"
+    },
+    {
+      "name": "calibration",
+      "seconds": 0.0264909,
+      "status": "passed"
+    },
+    {
+      "name": "numeric_calibration",
+      "seconds": 0.173762,
+      "status": "passed"
+    },
+    {
+      "name": "numeric_runtime",
+      "seconds": 1.11851,
+      "status": "passed"
+    },
+    {
+      "name": "runtime",
+      "seconds": 0.353479,
+      "status": "passed"
+    },
+    {
+      "name": "runtime_allocations",
+      "seconds": 0.0357206,
+      "status": "passed"
+    },
+    {
+      "name": "batch",
+      "seconds": 0.177738,
+      "status": "passed"
+    },
+    {
+      "name": "counters",
+      "seconds": 0.00505865,
+      "status": "passed"
+    },
+    {
+      "name": "local_pool",
+      "seconds": 0.01557,
+      "status": "passed"
+    },
+    {
+      "name": "completion",
+      "seconds": 0.0101813,
+      "status": "passed"
+    },
+    {
+      "name": "profile_numeric",
+      "seconds": 0.0147589,
+      "status": "passed"
+    },
+    {
+      "name": "c_api",
+      "seconds": 0.00969627,
+      "status": "passed"
+    },
+    {
+      "name": "runtime_c",
+      "seconds": 0.0149252,
+      "status": "passed"
+    },
+    {
+      "name": "counters_cli",
+      "seconds": 0.00503148,
+      "status": "passed"
+    },
+    {
+      "name": "counters_chase",
+      "seconds": 0.050728,
+      "status": "passed"
+    },
+    {
+      "name": "counters_gemm",
+      "seconds": 0.00719796,
+      "status": "passed"
+    },
+    {
+      "name": "counters_gemv",
+      "seconds": 0.00660029,
+      "status": "passed"
+    },
+    {
+      "name": "profile_mixed",
+      "seconds": 0.0649585,
+      "status": "passed"
+    },
+    {
+      "name": "profile",
+      "seconds": 0.00845752,
+      "status": "passed"
+    },
+    {
+      "name": "profile_required",
+      "seconds": 0.00750363,
+      "status": "passed"
+    },
+    {
+      "name": "profile_invalid_shape",
+      "seconds": 0.00455472,
+      "status": "passed"
+    },
+    {
+      "name": "thread_affinity",
+      "seconds": 0.00723299,
+      "status": "passed"
+    },
+    {
+      "name": "memory",
+      "seconds": 0.00602512,
+      "status": "passed"
+    },
+    {
+      "name": "pool",
+      "seconds": 0.00900576,
+      "status": "passed"
+    },
+    {
+      "name": "pool_allocations",
+      "seconds": 0.00989869,
+      "status": "passed"
+    },
+    {
+      "name": "memory_io",
+      "seconds": 0.00460362,
+      "status": "passed"
+    },
+    {
+      "name": "channel",
+      "seconds": 0.00394418,
+      "status": "passed"
+    },
+    {
+      "name": "math",
+      "seconds": 0.00839121,
+      "status": "passed"
+    },
+    {
+      "name": "matmul",
+      "seconds": 0.0889874,
+      "status": "passed"
+    },
+    {
+      "name": "fft",
+      "seconds": 0.422706,
+      "status": "passed"
+    },
+    {
+      "name": "numeric",
+      "seconds": 0.00720647,
+      "status": "passed"
+    },
+    {
+      "name": "panel_policy",
+      "seconds": 0.0187176,
+      "status": "passed"
+    },
+    {
+      "name": "numeric_worker",
+      "seconds": 0.0111329,
+      "status": "passed"
+    },
+    {
+      "name": "realtime",
+      "seconds": 0.215264,
+      "status": "passed"
+    },
+    {
+      "name": "local_peer",
+      "seconds": 0.00551675,
+      "status": "passed"
+    },
+    {
+      "name": "pipeline",
+      "seconds": 0.0342096,
+      "status": "passed"
+    },
+    {
+      "name": "device_history",
+      "seconds": 0.165313,
+      "status": "passed"
+    },
+    {
+      "name": "device_index",
+      "seconds": 0.218986,
+      "status": "passed"
+    },
+    {
+      "name": "device_profile",
+      "seconds": 0.696757,
+      "status": "passed"
+    },
+    {
+      "name": "sdk_consumer",
+      "seconds": 0.00884571,
+      "status": "passed"
+    },
+    {
+      "name": "python",
+      "seconds": 0.523611,
+      "status": "passed"
+    },
+    {
+      "name": "python_constant_native",
+      "seconds": 0.426731,
+      "status": "passed"
+    },
+    {
+      "name": "python_auto",
+      "seconds": 1.17007,
+      "status": "passed"
+    },
+    {
+      "name": "python_resident",
+      "seconds": 0.445635,
+      "status": "passed"
+    },
+    {
+      "name": "python_gpu_policy",
+      "seconds": 0.536009,
+      "status": "passed"
+    },
+    {
+      "name": "python_gpu_reuse",
+      "seconds": 4.76372,
+      "status": "passed"
+    },
+    {
+      "name": "python_gpu_async",
+      "seconds": 0.418892,
+      "status": "passed"
+    },
+    {
+      "name": "trace_gpu_plan",
+      "seconds": 0.430959,
+      "status": "passed"
+    },
+    {
+      "name": "python_pool",
+      "seconds": 0.394512,
+      "status": "passed"
+    },
+    {
+      "name": "python_fft",
+      "seconds": 2.93286,
+      "status": "passed"
+    },
+    {
+      "name": "python_fft_competition",
+      "seconds": 0.518062,
+      "status": "passed"
+    },
+    {
+      "name": "python_execution",
+      "seconds": 0.484938,
+      "status": "passed"
+    },
+    {
+      "name": "python_descriptor",
+      "seconds": 0.558496,
+      "status": "passed"
+    },
+    {
+      "name": "python_boundary",
+      "seconds": 0.706574,
+      "status": "passed"
+    },
+    {
+      "name": "python_tile",
+      "seconds": 0.495008,
+      "status": "passed"
+    },
+    {
+      "name": "python_frames",
+      "seconds": 4.17568,
+      "status": "passed"
+    },
+    {
+      "name": "python_streaming",
+      "seconds": 0.374482,
+      "status": "passed"
+    },
+    {
+      "name": "python_transfer_profile",
+      "seconds": 1.13828,
+      "status": "passed"
+    },
+    {
+      "name": "python_sensor",
+      "seconds": 4.09778,
+      "status": "passed"
+    },
+    {
+      "name": "python_benchmark",
+      "seconds": 11.4841,
+      "status": "passed"
+    },
+    {
+      "name": "python_workloads",
+      "seconds": 1.25062,
+      "status": "passed"
+    },
+    {
+      "name": "python_profile",
+      "seconds": 12.688,
+      "status": "passed"
+    },
+    {
+      "name": "python_device",
+      "seconds": 1.4848,
+      "status": "passed"
+    },
+    {
+      "name": "python_total",
+      "seconds": 19.1141,
+      "status": "passed"
+    },
+    {
+      "name": "python_plans",
+      "seconds": 0.530836,
+      "status": "passed"
+    },
+    {
+      "name": "execution_profile",
+      "seconds": 2.69916,
+      "status": "passed"
+    },
+    {
+      "name": "sdk_installed",
+      "seconds": 9.79953,
+      "status": "passed"
+    },
+    {
+      "name": "pool_lock_rollback",
+      "seconds": 0.00664236,
+      "status": "passed"
+    },
+    {
+      "name": "pool_remote_reuse",
+      "seconds": 0.0051722,
+      "status": "passed"
+    },
+    {
+      "name": "slot_close_drain",
+      "seconds": 0.00469128,
+      "status": "passed"
+    },
+    {
+      "name": "slot_budget_recovery",
+      "seconds": 0.0051213,
+      "status": "passed"
+    },
+    {
+      "name": "array_lease",
+      "seconds": 0.00657186,
+      "status": "passed"
+    },
+    {
+      "name": "array_matmul",
+      "seconds": 0.0082273,
+      "status": "passed"
+    },
+    {
+      "name": "array_spectrum",
+      "seconds": 0.0061581,
+      "status": "passed"
+    },
+    {
+      "name": "array_graph",
+      "seconds": 0.0125239,
+      "status": "passed"
+    },
+    {
+      "name": "pool_scaling",
+      "seconds": 0.0758968,
+      "status": "passed"
+    },
+    {
+      "name": "pool_scaling_invalid",
+      "seconds": 0.00560065,
+      "status": "passed"
+    },
+    {
+      "name": "first_result",
+      "seconds": 0.00759655,
+      "status": "passed"
+    },
+    {
+      "name": "periodic_recovery",
+      "seconds": 0.317937,
+      "status": "passed"
+    },
+    {
+      "name": "periodic_backup_only",
+      "seconds": 0.217804,
+      "status": "passed"
+    },
+    {
+      "name": "periodic_recovery_budget",
+      "seconds": 0.0080537,
+      "status": "passed"
+    },
+    {
+      "name": "periodic_inline",
+      "seconds": 0.113909,
+      "status": "passed"
+    },
+    {
+      "name": "periodic_gemm_f32",
+      "seconds": 0.066607,
+      "status": "passed"
+    },
+    {
+      "name": "periodic_gemm_f64",
+      "seconds": 0.112583,
+      "status": "passed"
+    },
+    {
+      "name": "periodic_gemm_invalid",
+      "seconds": 0.00580419,
+      "status": "passed"
+    },
+    {
+      "name": "periodic_slot",
+      "seconds": 0.118108,
+      "status": "passed"
+    },
+    {
+      "name": "periodic_invalid_guard",
+      "seconds": 0.00634765,
+      "status": "passed"
+    },
+    {
+      "name": "periodic_expired_origin",
+      "seconds": 0.0092714,
+      "status": "passed"
+    },
+    {
+      "name": "batch_regression",
+      "seconds": 0.315693,
+      "status": "passed"
+    },
+    {
+      "name": "profile_catalog",
+      "seconds": 7.60199,
+      "status": "passed"
+    },
+    {
+      "name": "rt_network",
+      "seconds": 0.220528,
+      "status": "passed"
+    },
+    {
+      "name": "rt_vm",
+      "seconds": 0.506972,
+      "status": "passed"
+    },
+    {
+      "name": "rt_scaling",
+      "seconds": 0.159518,
+      "status": "passed"
+    },
+    {
+      "name": "rt_scaling_profiles",
+      "seconds": 0.115232,
+      "status": "passed"
+    },
+    {
+      "name": "rt_followup",
+      "seconds": 0.122175,
+      "status": "passed"
+    },
+    {
+      "name": "rt_followup_protocol",
+      "seconds": 1.90907,
+      "status": "passed"
+    }
+  ],
+  "installed": [
+    {
+      "name": "wheel_smoke",
+      "total": 3,
+      "passed": 3,
+      "skipped": 0,
+      "seconds": 0.029
+    },
+    {
+      "name": "python",
+      "total": 8,
+      "passed": 8,
+      "skipped": 0,
+      "seconds": 0.107
+    },
+    {
+      "name": "python_constant_native",
+      "total": 10,
+      "passed": 10,
+      "skipped": 0,
+      "seconds": 0.105
+    },
+    {
+      "name": "python_auto",
+      "total": 11,
+      "passed": 11,
+      "skipped": 0,
+      "seconds": 0.791
+    },
+    {
+      "name": "python_resident",
+      "total": 22,
+      "passed": 13,
+      "skipped": 9,
+      "seconds": 0.048
+    },
+    {
+      "name": "python_gpu_policy",
+      "total": 16,
+      "passed": 13,
+      "skipped": 3,
+      "seconds": 0.132
+    },
+    {
+      "name": "python_gpu_reuse",
+      "total": 8,
+      "passed": 8,
+      "skipped": 0,
+      "seconds": 3.001
+    },
+    {
+      "name": "python_gpu_async",
+      "total": 3,
+      "passed": 3,
+      "skipped": 0,
+      "seconds": 0.164
+    },
+    {
+      "name": "trace_gpu_plan",
+      "total": 8,
+      "passed": 8,
+      "skipped": 0,
+      "seconds": 0.207
+    },
+    {
+      "name": "python_pool",
+      "total": 7,
+      "passed": 7,
+      "skipped": 0,
+      "seconds": 0.071
+    },
+    {
+      "name": "python_fft",
+      "total": 10,
+      "passed": 10,
+      "skipped": 0,
+      "seconds": 1.109
+    },
+    {
+      "name": "python_fft_competition",
+      "total": 6,
+      "passed": 6,
+      "skipped": 0,
+      "seconds": 0.3
+    },
+    {
+      "name": "python_execution",
+      "total": 11,
+      "passed": 7,
+      "skipped": 4,
+      "seconds": 0.097
+    },
+    {
+      "name": "python_descriptor",
+      "total": 3,
+      "passed": 3,
+      "skipped": 0,
+      "seconds": 0.065
+    },
+    {
+      "name": "python_boundary",
+      "total": 15,
+      "passed": 15,
+      "skipped": 0,
+      "seconds": 0.357
+    },
+    {
+      "name": "python_tile",
+      "total": 8,
+      "passed": 8,
+      "skipped": 0,
+      "seconds": 0.154
+    },
+    {
+      "name": "python_frames",
+      "total": 7,
+      "passed": 7,
+      "skipped": 0,
+      "seconds": 2.177
+    },
+    {
+      "name": "python_streaming",
+      "total": 6,
+      "passed": 1,
+      "skipped": 5,
+      "seconds": 0.001
+    },
+    {
+      "name": "python_transfer_profile",
+      "total": 6,
+      "passed": 6,
+      "skipped": 0,
+      "seconds": 0.874
+    },
+    {
+      "name": "python_sensor",
+      "total": 4,
+      "passed": 4,
+      "skipped": 0,
+      "seconds": 2.134
+    },
+    {
+      "name": "python_benchmark",
+      "total": 13,
+      "passed": 13,
+      "skipped": 0,
+      "seconds": 6.441
+    },
+    {
+      "name": "python_workloads",
+      "total": 4,
+      "passed": 4,
+      "skipped": 0,
+      "seconds": 0.993
+    },
+    {
+      "name": "python_profile",
+      "total": 9,
+      "passed": 9,
+      "skipped": 0,
+      "seconds": 10.231
+    },
+    {
+      "name": "python_device",
+      "total": 18,
+      "passed": 6,
+      "skipped": 12,
+      "seconds": 0.993
+    },
+    {
+      "name": "python_total",
+      "total": 8,
+      "passed": 8,
+      "skipped": 0,
+      "seconds": 18.221
+    },
+    {
+      "name": "python_plans",
+      "total": 8,
+      "passed": 8,
+      "skipped": 0,
+      "seconds": 0.172
+    },
+    {
+      "name": "execution_profile",
+      "total": 5,
+      "passed": 5,
+      "skipped": 0,
+      "seconds": 1.676
+    }
+  ],
+  "asan_ubsan": [
+    {
+      "name": "python_boundary",
+      "total": 15,
+      "passed": 15,
+      "skipped": 0,
+      "seconds": 0.81
+    },
+    {
+      "name": "python_descriptor",
+      "total": 3,
+      "passed": 3,
+      "skipped": 0,
+      "seconds": 0.13
+    },
+    {
+      "name": "python_execution",
+      "total": 11,
+      "passed": 7,
+      "skipped": 4,
+      "seconds": 0.23
+    },
+    {
+      "name": "python_frames",
+      "total": 7,
+      "passed": 7,
+      "skipped": 0,
+      "seconds": 7.307
+    },
+    {
+      "name": "python_tile",
+      "total": 8,
+      "passed": 8,
+      "skipped": 0,
+      "seconds": 0.329
+    }
+  ],
+  "python_detect_leaks": false,
+  "asan_ubsan_lsan_native": [
+    "matmul",
+    "numeric_calibration"
+  ],
+  "tsan": "runtime unavailable: unexpected memory mapping in standalone std::thread probe",
+  "pmu": "permission denied",
+  "qemu": {
+    "cortex-a7": [
+      {
+        "name": "math",
+        "seconds": 0.11
+      },
+      {
+        "name": "matmul",
+        "seconds": 1.27
+      },
+      {
+        "name": "fft",
+        "seconds": 8.34
+      },
+      {
+        "name": "numeric",
+        "seconds": 0.2
+      },
+      {
+        "name": "panel_policy",
+        "seconds": 0.19
+      }
+    ],
+    "cortex-a53": [
+      {
+        "name": "math",
+        "seconds": 0.1
+      },
+      {
+        "name": "matmul",
+        "seconds": 3.13
+      },
+      {
+        "name": "fft",
+        "seconds": 8.38
+      },
+      {
+        "name": "numeric",
+        "seconds": 0.19
+      },
+      {
+        "name": "panel_policy",
+        "seconds": 0.92
+      }
+    ]
+  }
+}
