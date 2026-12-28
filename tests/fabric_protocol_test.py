@@ -8,6 +8,7 @@ import unittest
 
 sys.path.insert(0,str(pathlib.Path(__file__).resolve().parents[1]/"tools"))
 import benchmark_fabric as bench
+import check_fabric_delta as delta
 import fabric_profiler as link
 
 BINARY=sys.argv.pop() if len(sys.argv)>1 else "axon_fabric_worker"
@@ -36,6 +37,14 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(link.valid(report,9,"direct",1))
         self.assertFalse(link.valid(report,8,"derp",1))
         self.assertFalse(link.valid(report,8,"direct",2))
+        for broken in (None, {}, dict(report, summary=[]), dict(report, samples=[{}])):
+            self.assertFalse(link.valid(broken,8,"direct",1))
+        report["after"]["verbs_nodes"]=1
+        self.assertFalse(link.valid(report,8,"direct",1))
+
+    async def test_delta(self):
+        reports = await delta.run(shlex.join([BINARY,"--cpu"]))
+        self.assertEqual(len(reports[0]["records"]),3)
 
     async def test_worker(self):
         async with bench.Endpoint(shlex.join([BINARY,"--cpu"])) as a:
@@ -60,7 +69,7 @@ class Tests(unittest.IsolatedAsyncioTestCase):
 
     async def test_fail_closed(self):
         for bad in ["load 1 0 65537 2 1 1","slots 4194308 1 0","slots 32 1 1",
-                    "run 3 7 1 2 1 1 0 0 0","lookup 1 1","ack 1 1","save 4"]:
+                    "run 3 7 1 2 1 1 0 0 0","lookup 1 1","ack 1 1","save 4","A"*1000,"quit xyz","quit\0"]:
             with self.assertRaises(ValueError):
                 async with bench.Endpoint(shlex.join([BINARY,"--cpu"])) as a:
                     await a.write(bad)

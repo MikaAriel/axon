@@ -141,6 +141,33 @@ public:
         auto b=cache.submit({2,1,n/4,1,32,false,bool(engine),payload_checksum(initial)},initial);
         src=a.wait();dst=b.wait();
     }
+    void describe() const {
+        cout<<"key "<<dst.id<<' '<<dst.generation<<' '<<dst.version<<' '<<dst.checksum<<endl;
+    }
+    void patch(istream& in) {
+        ObjectKey expected{};
+        size_t offset,n;
+        uint64_t checksum;
+        fields(in,expected.id,expected.generation,expected.version,expected.checksum,offset,n,checksum);
+        check(n && n%4==0 && offset%4==0 && offset<=bytes && n<=bytes-offset);
+        receive(staging(),n);
+        if (expected!=dst) {cout<<"stale"<<endl;return;}
+        if (payload_checksum({staging(),n})!=checksum) {cout<<"corrupt"<<endl;return;}
+        const auto before=cache.info(dst).traffic;
+        dst=cache.update(expected,offset,{staging(),n},checksum);
+        auto lease=cache.read(dst);
+        // A real device consumer forces publication of exactly the dirty range.
+        // The separate full readback below is diagnostic traffic.
+        if (engine) {
+            const void* gpu=lease.device();
+            engine->copy(staging(),gpu,bytes,axon::detail::Transfer::d2h,false);
+        } else memcpy(staging(),lease.host(),bytes);
+        lease.finish(true);
+        check(payload_checksum({staging(),bytes})==dst.checksum);
+        const auto after=cache.info(dst).traffic;
+        cout<<"patched "<<dst.version<<' '<<dst.checksum<<' '
+            <<(after.h2d_bytes-before.h2d_bytes)<<' '<<(engine?bytes:0)<<endl;
+    }
     void pull(unsigned id) {
         auto t=Clock::now();
         auto lease=cache.read(src);
@@ -280,10 +307,12 @@ struct Worker {
         answer(id,entry,compute,counters);
     }
     void serve() {
-        string line;
-        while(getline(cin,line)) {
-            check(line.size()<512);
-            istringstream input(line);
+        array<char,513> line{};
+        for (;;) {
+            cin.getline(line.data(),line.size());
+            check(bool(cin) && !cin.eof() && cin.gcount()>1 && cin.gcount()<=512 &&
+                  strlen(line.data())==size_t(cin.gcount()-1));
+            istringstream input(line.data());
             string command;input>>command;
             if(command=="load") load(input);
             else if(command=="plan") prepare(input);
@@ -301,11 +330,16 @@ struct Worker {
                 auto start=Clock::now();
                 exchange=make_unique<ExchangeSlots>(device?dma:nullptr,n,seed);
                 cout<<"ready "<<ns(start)<<endl;
+            } else if(command=="key" || command=="patch") {
+                check(bool(exchange));
+                if(command=="key") exchange->describe();
+                else exchange->patch(input);
             } else if(command=="pull") {
                 unsigned id;fields(input,id);check(bool(exchange));exchange->pull(id);
             } else if(command=="push") {
                 unsigned id;uint64_t crc;fields(input,id,crc);check(bool(exchange));exchange->push(id,crc);
             } else if(command=="quit") {
+                string extra;check(!(input>>extra));
                 rusage r{};check(!getrusage(RUSAGE_SELF,&r));
                 cout<<"closed "<<r.ru_maxrss<<endl;return;
             } else check(false);

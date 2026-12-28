@@ -155,13 +155,29 @@ def summarize(samples):
 
 
 def valid(profile, now, path, revision):
+    # A recorded path is not authority to reconnect or a device identity.
+    # Match a caller-owned revision and fail closed on corrupt snapshots.
+    try:
+        return _valid(profile, now, path, revision)
+    except (KeyError, AttributeError, TypeError, IndexError, ValueError, ArithmeticError):
+        return False
+
+
+def _valid(profile, now, path, revision):
     if profile.get("schema") != "axon.fabric.link.1" or path not in ("direct", "derp", "peer_relay"):
         return False
-    return (profile["revision"] == revision and
+    def topology(end):
+        return (end["nics"], end["rdma_ports"], end.get("arch"), end.get("numa_nodes"),
+                end.get("verbs_nodes"), end.get("nvidia_peermem"),
+                [[g[k] for k in ("index","model","cc","driver","numa","max_gen","max_width")]
+                 for g in end.get("gpu", [])])
+    return (type(revision) is int and revision > 0 and profile["revision"] == revision and
             profile["time_ns"] <= now < profile["expires_ns"] <= profile["time_ns"] + 3600 * 10**9 and
             profile["before"]["path"] == path == profile["after"]["path"] and
-            profile["before"]["nics"] == profile["after"]["nics"] and
-            profile["before"]["rdma_ports"] == profile["after"]["rdma_ports"] and
+            topology(profile["before"]) == topology(profile["after"]) and
+            all(s["size"] in SIZES and s["wall_ns"] > 0 and s["queue_ns"] >= 0 and
+                s["window"] in (1, 4) and s["direction"] in ("ping", "upload", "download")
+                for s in profile["samples"]) and
             len(profile["samples"]) > 0 and profile["summary"] == summarize(profile["samples"]))
 
 
