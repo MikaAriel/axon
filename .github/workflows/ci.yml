@@ -47,6 +47,7 @@ jobs:
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON \
             -DAXON_WITH_BULK=OFF -DAXON_WITH_TBB=OFF -DAXON_WITH_CUDA=OFF \
             -DAXON_WITH_OPENBLAS=OFF -DAXON_WITH_ONEMKL=OFF \
+            -DAXON_WITH_HETEROGENEOUS=${{ matrix.python }} \
             -DAXON_WITH_LOCAL=${{ matrix.local }} -DAXON_WITH_PYTHON=${{ matrix.python }} \
             -DPython3_EXECUTABLE="$(command -v python)"
       - name: Build

@@ -49,6 +49,9 @@ struct ArrayBatch {
     explicit ArrayBatch(const std::shared_ptr<memory::MemoryBudget>& budget)
         : calls(memory::BudgetAllocator<Call>{budget}), bindings(memory::BudgetAllocator<Binding>{budget}) {}
 
+    // A separate ArrayContext so independent row plans never submit into
+    // a stream owned by the caller's graph or a different real-time lane.
+    static std::shared_ptr<CudaEngine> isolated_engine(const Runtime&, int device, bool mapped);
     // Used only while preparing a graph of private, same-stream CUDA plans.
     static ArrayPlan prepare(const ArrayContext&, NumericOptions, const Array&, const Array&,
                              const Array&, bool bulk);

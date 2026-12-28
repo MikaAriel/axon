@@ -395,6 +395,13 @@ Array ArrayContext::constant(const Array& a) const {
     result.storage_->immutable = true;
     return result;
 }
+std::shared_ptr<detail::CudaEngine> detail::ArrayBatch::isolated_engine(
+        const Runtime& runtime, int device, bool mapped) {
+    if (device < 0) throw std::invalid_argument("explicit CUDA ordinal required");
+    auto context = runtime.arrays({.device=device, .mapped_io=mapped});
+    return context.state_->engine;
+}
+
 std::uintptr_t ArrayContext::stream(int device, bool bulk) const {
     return state_->cuda(device).stream(bulk);
 }
