@@ -1,0 +1,80 @@
+[
+  {
+    "device": 0,
+    "extent": 1048576,
+    "records": [
+      {
+        "offset": 0,
+        "version": 2,
+        "committed_payload": 4,
+        "h2d": 0,
+        "diagnostic_d2h": 0,
+        "rejected_payload": 8,
+        "checksum": 9321779479552975897,
+        "stale_rejected": true,
+        "corrupt_rejected": true
+      },
+      {
+        "offset": 8192,
+        "version": 3,
+        "committed_payload": 4096,
+        "h2d": 0,
+        "diagnostic_d2h": 0,
+        "rejected_payload": 8192,
+        "checksum": 5934159124079420441,
+        "stale_rejected": true,
+        "corrupt_rejected": true
+      },
+      {
+        "offset": 917504,
+        "version": 4,
+        "committed_payload": 131072,
+        "h2d": 0,
+        "diagnostic_d2h": 0,
+        "rejected_payload": 262144,
+        "checksum": 5452663342908285977,
+        "stale_rejected": true,
+        "corrupt_rejected": true
+      }
+    ]
+  },
+  {
+    "device": 1,
+    "extent": 1048576,
+    "records": [
+      {
+        "offset": 0,
+        "version": 2,
+        "committed_payload": 4,
+        "h2d": 4,
+        "diagnostic_d2h": 1048576,
+        "rejected_payload": 8,
+        "checksum": 9321779479552975897,
+        "stale_rejected": true,
+        "corrupt_rejected": true
+      },
+      {
+        "offset": 8192,
+        "version": 3,
+        "committed_payload": 4096,
+        "h2d": 4096,
+        "diagnostic_d2h": 1048576,
+        "rejected_payload": 8192,
+        "checksum": 5934159124079420441,
+        "stale_rejected": true,
+        "corrupt_rejected": true
+      },
+      {
+        "offset": 917504,
+        "version": 4,
+        "committed_payload": 131072,
+        "h2d": 131072,
+        "diagnostic_d2h": 1048576,
+        "rejected_payload": 262144,
+        "checksum": 5452663342908285977,
+        "stale_rejected": true,
+        "corrupt_rejected": true
+      }
+    ]
+  }
+]

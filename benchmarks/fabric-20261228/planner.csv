@@ -1,0 +1,7 @@
+shape,repeats,local,candidate,baseline50_ns,baseline99_ns,candidate50_ns,candidate99_ns,break_even_calls,reason
+65536x16x1,1,local_cpu,remote_cpu:65536,289526506,289529498,951355774,1042404731,,missing_holdout
+65536x16x1,24,local_cpu,remote_cpu:1|local_cpu:65535,12128909,12131901,64551614,77195331,,missing_holdout
+65536x16x1,1000,local_gpu,remote_cpu:1|local_cpu:65535,314881,330225,23389831,35542257,,missing_holdout
+2048x1024x64,1,local_cpu,remote_cpu:1|local_cpu:2047,295609233,296074514,969533289,997747781,,missing_holdout
+2048x1024x64,24,local_gpu,remote_cpu:1|local_cpu:2047,12439952,12444304,73531053,90110014,,missing_holdout
+2048x1024x64,1000,local_gpu,remote_cpu:1|local_cpu:2047,369237,373589,35509393,51594603,,missing_holdout

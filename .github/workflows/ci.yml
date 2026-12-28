@@ -47,7 +47,7 @@ jobs:
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON \
             -DAXON_WITH_BULK=OFF -DAXON_WITH_TBB=OFF -DAXON_WITH_CUDA=OFF \
             -DAXON_WITH_OPENBLAS=OFF -DAXON_WITH_ONEMKL=OFF \
-            -DAXON_WITH_HETEROGENEOUS=${{ matrix.python }} \
+            -DAXON_WITH_HETEROGENEOUS=${{ matrix.python }} -DAXON_WITH_FABRIC=${{ matrix.python }} \
             -DAXON_WITH_LOCAL=${{ matrix.local }} -DAXON_WITH_PYTHON=${{ matrix.python }} \
             -DPython3_EXECUTABLE="$(command -v python)"
       - name: Build
@@ -62,6 +62,7 @@ jobs:
           done
           python -B benchmarks/rt-checkpoint-20261227/gpu/verify.py
           python -B benchmarks/heterogeneous-20261228/verify.py
+          python -B benchmarks/fabric-20261228/verify.py --reference --planner build/axon_fabric_planner_test
       - name: Package the tested C++ SDK
         if: matrix.python == 'OFF'
         run: |
@@ -122,8 +123,8 @@ jobs:
               libyaml-cpp-dev libavahi-core-dev librdmacm-dev libibverbs-dev
             flags: >-
               -DAXON_WITH_LOCAL=ON -DAXON_WITH_SHM_SLOTS=ON
-              -DAXON_WITH_RDMA=ON -DAXON_WITH_MDNS=ON
-            required: local_peer shm_slots slot_hub rdma mdns_live mdns_interop integration
+              -DAXON_WITH_RDMA=ON -DAXON_WITH_MDNS=ON -DAXON_WITH_FABRIC=ON
+            required: fabric_transport local_peer shm_slots slot_hub rdma mdns_live mdns_interop integration
           - name: SQLite, PostgreSQL and oneTBB
             deps: libsqlite3-dev libpq-dev postgresql-16 libtbb-dev
             flags: >-

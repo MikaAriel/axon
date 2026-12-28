@@ -1,0 +1,36 @@
+{
+  "schema": "axon.fabric.capture.1",
+  "base": "8c78637bfc5cc96e1753321ecd4c78de5750568d",
+  "measurement_sources": "5c7d7c93e9d12b68f2dd9a73c3fed57ecd77a31b",
+  "delta_sources": "f3248c8812790e910d87b1b9812ef9389e84f47b",
+  "controller": {"python": "3.12.3", "numpy": "2.5.1", "blas_threads": 1, "gpu_used": false},
+  "transport": {
+    "staged_and_product": "caller-authenticated SSH stdio on two existing overlay connections through controller",
+    "link": "one controller-to-node session per endpoint and repetition",
+    "direct_evidence": "endpoint status at start and end of link probe only",
+    "mtls_fabric": "no valid existing peer credentials, private local UDS integration only",
+    "gpudirect_rdma": "no active RDMA ports or verbs devices observed",
+    "inter_node_nccl": false,
+    "nixl": "SDK double only",
+    "llm": "no matched checkpoint and runtime on authorized idle pair"
+  },
+  "xeon": {
+    "arch": "x86_64", "cpu": "Xeon w3-2423", "affinity": [2,3,4,5],
+    "compiler": "GCC 13.3.0 Release, cross-host x86_64 build", "blas_threads_per_lane": 1,
+    "gpu": "RTX PRO 4000 Blackwell", "physical_index": 1,
+    "nccl_additional_gpu": "RTX A4000", "additional_physical_index": 2,
+    "nccl": "2.27.3, loopback bootstrap, IB disabled",
+    "vendor_checks": ["nccl_exchange_4096", "nccl_sum_f32_4096"],
+    "delta_worker_sha256": "212337d9791cedc84787bdfa46c1ea3a2d1382df477beb1b6d13831805343cec",
+    "nccl_binary_sha256": "27a3c9834694f83039cd7484fe6d0920cc3d9dda39b7270eab32cb38cb124125"
+  },
+  "spark": {
+    "arch": "aarch64", "gpu": "GB10", "physical_index": 0, "affinity": [16,17,18,19],
+    "compiler": "GCC 13.3.0 Release", "ucx": "1.16.0 runtime, matching headers in temporary build prefix",
+    "vendor_checks": ["ucx_self_dram_3x4096"],
+    "delta_worker_sha256": "e0f107f1fe8ca12f5df68e5f6e2580fe88cf51377395785af2818e9603e893ba"
+  },
+  "safety": {"new_credentials":false,"new_external_listeners":false,"system_install":false,"service_changes":false},
+  "sessions": 3, "profile_ttl_s": 600,
+  "selection": "no automatic remote placement or new deployment"
+}
