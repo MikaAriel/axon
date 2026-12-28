@@ -174,6 +174,14 @@ PyObject* bind_expression(PyObject* module, PyObject* args) try {
         }
         if (!input->slot.array || !PyArray_ISWRITEABLE(input->slot.array))
             return PyErr_Format(PyExc_ValueError, "missing writable input slot");
+        // A snapshot writes into this slot. Distinct ndarray objects can
+        // still share their storage, including just part of a fixed weight.
+        const auto unit = std::size_t(PyArray_ITEMSIZE(input->slot.array));
+        for (const auto& view : state->internal)
+            if (view.array != input->slot.array && input->slot.overlaps(view, unit))
+                return PyErr_Format(PyExc_ValueError, "input slot overlaps other graph storage");
+        if (input->slot.overlaps(state->result, unit))
+            return PyErr_Format(PyExc_ValueError, "input slot overlaps graph result");
     }
     py_device::Ref owners(PyTuple_Pack(2, graph, selection));
     if (!owners) return nullptr;

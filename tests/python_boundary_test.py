@@ -105,6 +105,22 @@ class Boundary(unittest.TestCase):
         with self.assertRaises(ValueError):
             plan(out, out=out)
 
+    def test_snapshot_slot_cannot_clobber_another_graph_view(self):
+        for dtype in ("f", "d"):
+            buf = np.arange(5, dtype=dtype)
+            a = buf[:4].reshape(2, 2)
+            for b in (a.view(), buf[1:].reshape(2, 2)):
+                graph = axon.graph([axon.prepare_matmul(a, b, np.empty_like(a))])
+                for variables in ((a,), (b,), (a, b)):
+                    with self.assertRaisesRegex(ValueError, "input slot overlaps"):
+                        axon._bind_expression(graph, variables, {})
+                # The public facade reserves separate slots for both views.
+                p = axon.Runtime().prepare(product, a, b)
+                x = a.copy()
+                expected = x @ b
+                np.testing.assert_array_equal(p(x, b, out=x), expected)
+                np.testing.assert_array_equal(buf, np.arange(5, dtype=dtype))
+
     def test_const_panel_and_long_chain(self):
         x = np.eye(128, dtype='f')
         b = x * 2

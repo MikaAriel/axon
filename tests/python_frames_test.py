@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 import fcntl
 import gc
+import json
 import os
 from pathlib import Path
 import sys
@@ -119,6 +120,16 @@ class FrameTests(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=2) as pool:
             frames = list(pool.map(publish, range(8)))
         self.assertTrue(all((a == i).all() for i, a in enumerate(frames)))
+
+    def test_numpy_control_uses_snapshot_and_matching_result(self):
+        doc = bench.collect(31, 32, 2, 12, 0, with_numpy=True)
+        summary = bench.verify(json.loads(json.dumps(doc)))
+        self.assertEqual(summary["numpy"]["snapshot_copy_bytes"], 31*7*4)
+        self.assertEqual(summary["direct"]["snapshot_copy_bytes"], 0)
+        doc["bindings"]["numpy"][31]["provider"] = "axon"
+        doc["fingerprint"] = bench.fingerprint(doc)
+        with self.assertRaisesRegex(ValueError, "missing NumPy control"):
+            bench.verify(doc)
 
     def test_offline_pair_verification(self):
         doc = bench.collect(31, 64, 2, 12, 11)

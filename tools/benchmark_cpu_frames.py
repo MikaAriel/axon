@@ -80,23 +80,28 @@ def _worker(conn, writer, count, seed, calls, tile_rows, profile):
         start = clock()
         rows = writer.shape[0]
         fixed = identifiers(np, count)
-        rt = axon.Runtime(device="cpu", profile=profile)
+        rt = None if profile == "numpy" else axon.Runtime(device="cpu", profile=profile)
         a, b = weights(np, writer.dtype, seed)
         pool = axon.BufferPool(rows * 7 * writer.dtype.itemsize, 1)
         out = pool.empty(writer.shape, dtype=writer.dtype)
         width = tile_rows or rows
         plans = {}
-        for n in dict.fromkeys((width, rows % width)):
-            if n:
-                template = np.zeros((n, 7), dtype=writer.dtype)
-                plans[n] = rt.prepare(lambda x, u, v: (x @ u) @ v, template, a, b,
-                                      constants=(1, 2), expected_calls=calls)
-                require(plans[n].selection["device"] == "cpu", "wrong execution device")
-                del template
-        conn.send((clock()-start, {
-            n: {key: val for key, val in plan.selection["binding"].items()
-                if key in ("kernel", "provider", "reason", "sample_setup_ns", "break_even_calls")}
-            for n, plan in plans.items()}))
+        if rt is None:
+            mid = np.empty((rows, 32), writer.dtype)
+            binding = {rows: {"kernel": "matmul", "provider": "numpy", "reason": "control"}}
+        else:
+            for n in dict.fromkeys((width, rows % width)):
+                if n:
+                    template = np.zeros((n, 7), dtype=writer.dtype)
+                    plans[n] = rt.prepare(lambda x, u, v: (x @ u) @ v, template, a, b,
+                                          constants=(1, 2), expected_calls=calls)
+                    require(plans[n].selection["device"] == "cpu", "wrong execution device")
+                    del template
+            binding = {
+                n: {key: val for key, val in plan.selection["binding"].items()
+                    if key in ("kernel", "provider", "reason", "sample_setup_ns", "break_even_calls")}
+                for n, plan in plans.items()}
+        conn.send((clock()-start, binding))
         while (block := conn.recv()) is not None:
             # Poison outside measured work. The parent waits for readiness.
             out.fill(np.nan)
@@ -108,14 +113,20 @@ def _worker(conn, writer, count, seed, calls, tile_rows, profile):
             finally:
                 os.close(fd)
             decoded = clock()
-            for offset in range(0, rows, width):
-                frame = x[offset:offset+width]
-                dest = out[offset:offset+width]
-                require(plans[len(frame)](frame, out=dest) is dest, "output was replaced")
+            if rt is None:
+                np.matmul(x, a, out=mid)
+                require(np.matmul(mid, b, out=out) is out, "output was replaced")
+            else:
+                for offset in range(0, rows, width):
+                    frame = x[offset:offset+width]
+                    dest = out[offset:offset+width]
+                    require(plans[len(frame)](frame, out=dest) is dest, "output was replaced")
             end = clock()
             conn.send((received, decoded, end, digest(x), digest(out),
                        resource.getrusage(resource.RUSAGE_SELF).ru_maxrss))
-            del x, frame
+            del x
+            if rt is not None:
+                del frame
 
 
 def receive(conn):
@@ -167,7 +178,7 @@ def measure(writer, count, seed, block, name, worker):
     generated = clock()
     tag = block.to_bytes(8, "little") + identifiers(np, count)
     prepared = clock()
-    ctx = (snapshot(writer, fill, tag, parts) if name == "snapshot"
+    ctx = (snapshot(writer, fill, tag, parts) if name in ("snapshot", "numpy")
            else writer.publish(fill, tag=tag))
     with ctx as fd:
         packed = clock()
@@ -179,7 +190,7 @@ def measure(writer, count, seed, block, name, worker):
                 compute_ns=end-decoded, total_ns=end-start, worker_peak_kib=rss, **parts)
 
 
-def collect(rows, bits, blocks, seed, tile_rows, profile="off"):
+def collect(rows, bits, blocks, seed, tile_rows, profile="off", with_numpy=False):
     os.environ.update({name: "1" for name in THREADS})
     import axon
     import axon_frames
@@ -191,13 +202,16 @@ def collect(rows, bits, blocks, seed, tile_rows, profile="off"):
     writer = axon_frames.FrameWriter((rows, 7), f"float{bits}")
     count = min(2945, math.ceil(rows / 32))
     names = ["snapshot", "direct"] + (["direct_chunked"] if tile_rows else [])
+    if with_numpy:
+        names.append("numpy")
     a, b = weights(np, writer.dtype, seed)
     # The integer reference is associative here. Every partial sum is <=6048.
     product = a.astype("i4") @ b.astype("i4")
     samples = []
     with ExitStack() as stack:
         readers = {name: stack.enter_context(reader(writer, count, seed, blocks + 1,
-                                                   tile_rows if name == "direct_chunked" else 0, profile))
+                                                   tile_rows if name == "direct_chunked" else 0,
+                                                   "numpy" if name == "numpy" else profile))
                    for name in names}
         for block in range(blocks + 1):
             source = np.random.default_rng(seed + block + 1).integers(-3, 4, writer.shape, dtype="i1")
@@ -219,6 +233,8 @@ def collect(rows, bits, blocks, seed, tile_rows, profile="off"):
                affinity=sorted(os.sched_getaffinity(0)), threads={k: os.environ[k] for k in THREADS},
                python=sys.version.split()[0], numpy=np.__version__, samples=samples,
                sources={p.name: digest(p.read_bytes()) for p in code})
+    if with_numpy:
+        doc["with_numpy"] = True
     return dict(doc, fingerprint=fingerprint(doc))
 
 
@@ -227,6 +243,11 @@ def verify(doc):
             doc["fingerprint"] == fingerprint(doc), "metadata or fingerprint mismatch")
     blocks, rows = doc["blocks"], doc["samples"]
     names = ["snapshot", "direct"] + (["direct_chunked"] if doc["tile_rows"] else [])
+    if doc.get("with_numpy"):
+        names.append("numpy")
+        require(list(doc["bindings"]["numpy"].values()) ==
+                [{"kernel": "matmul", "provider": "numpy", "reason": "control"}],
+                "missing NumPy control")
     require(0 < doc["rows"] <= 1148550 and doc["bits"] in (32, 64)
             and 0 <= doc["tile_rows"] < doc["rows"] and doc["seed"] >= 0
             and doc["ids"] == min(2945, math.ceil(doc["rows"] / 32))
@@ -243,7 +264,7 @@ def verify(doc):
         for k in ("input", "result"):
             require(len({r[k] for r in group}) == 1 and len(group[0][k]) == 64, "result mismatch")
         for r in group:
-            if r["mode"] == "snapshot":
+            if r["mode"] in ("snapshot", "numpy"):
                 require(sum(r[k] for k in ("allocate_ns", "pwritev_ns", "seal_ns", "check_ns"))
                         <= r["pack_and_check_ns"], "snapshot time accounting")
             require(sum(r[k] for k in STAGES) == r["total_ns"] and
@@ -253,13 +274,13 @@ def verify(doc):
         cold, *warm = [r for r in rows if r["mode"] == name]
         ns = sorted(r["total_ns"] for r in warm)
         stats = {k: median(r[k] for r in warm) for k in (*STAGES, "total_ns")}
-        if name == "snapshot":
+        if name in ("snapshot", "numpy"):
             stats.update({k: median(r[k] for r in warm)
                           for k in ("allocate_ns", "pwritev_ns", "seal_ns", "check_ns")})
         report[name] = dict(stats, setup_ns=doc["setup_ns"][name], cold_ns=cold["total_ns"],
                             p95_ns=ns[math.ceil(.95*blocks)-1], p99_ns=ns[math.ceil(.99*blocks)-1],
                             max_ns=max(ns), worker_peak_kib=max(r["worker_peak_kib"] for r in warm),
-                            snapshot_copy_bytes=doc["rows"]*7*(doc["bits"]//8) if name == "snapshot" else 0)
+                            snapshot_copy_bytes=doc["rows"]*7*(doc["bits"]//8) if name in ("snapshot", "numpy") else 0)
         report[name]["reduction_pct"] = 100*(1-stats["total_ns"]/report["snapshot"]["total_ns"])
     return report
 
@@ -268,6 +289,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("file", type=Path)
     parser.add_argument("--verify", action="store_true")
+    parser.add_argument("--with-numpy", action="store_true", help="include paired snapshot with NumPy out=")
     parser.add_argument("--profile", choices=("off", "auto"), default="off")
     parser.add_argument("--rows", type=int, default=94240)
     parser.add_argument("--bits", type=int, default=32)
@@ -279,7 +301,7 @@ def main():
         doc = json.loads(args.file.read_bytes())
     else:
         require(not args.file.exists(), "output exists")
-        doc = collect(args.rows, args.bits, args.blocks, args.seed, args.tile_rows, args.profile)
+        doc = collect(args.rows, args.bits, args.blocks, args.seed, args.tile_rows, args.profile, args.with_numpy)
     report = verify(doc)
     if not args.verify:
         with args.file.open("x") as file:
