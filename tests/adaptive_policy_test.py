@@ -377,6 +377,13 @@ class ObservedMatmul(unittest.TestCase):
         self.assertEqual([e["sequence"] for e in events], [1, 3])
         with self.assertRaises(ValueError):
             api.analyze(events, seen=seen, dropped=dropped)
+        sparse = api.observe_plan(plan, sample_every=3)
+        sparse.execute()
+        w.flags.writeable = True
+        with self.assertRaises(ValueError):
+            sparse.execute()
+        self.assertEqual(sparse.finish()[:2], (2, 0))
+        w.flags.writeable = False
         watch = api.observe_plan(plan)
         w.flags.writeable = True
         with self.assertRaises(ValueError):

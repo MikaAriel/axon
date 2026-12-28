@@ -5,14 +5,17 @@ struct PythonObservation {
     std::vector<Event> events;
     std::size_t count{};
     std::uint64_t call{}, op{};
+    unsigned interval{}, skip{};
     bool busy{}, closed{};
     workload::Recorder recorder;
     static void collect(const Event& event,void* user) noexcept {
         auto& self=*static_cast<PythonObservation*>(user);
-        self.events[self.count++]=event; // synchronous single drain, same capacity
+        auto& copy=self.events[self.count++]; // synchronous single drain, same capacity
+        copy=event;
+        copy.sequence=event.correlation; // sequence includes calls bypassing the ring
     }
     PythonObservation(unsigned capacity,unsigned every,std::uint64_t id)
-        :events(capacity),op(id),recorder({.capacity=capacity,.sample_every=every,.async=false},collect,this) {}
+        :events(capacity),op(id),interval(every),recorder({.capacity=capacity,.async=false},collect,this) {}
 };
 using Observer=Handle<PythonObservation>;
 
@@ -44,9 +47,21 @@ PyObject* observed_execute(PyObject* obj,PyObject*) {
     if (watch.closed) return PyErr_Format(PyExc_RuntimeError,"observation finished");
     if (watch.busy || step.running) return PyErr_Format(PyExc_BlockingIOError,"plan already executing");
     const auto& p=step.product;
+    // This observer belongs to one plan. Skip TLS scope setup and ring
+    // ownership changes on unsampled calls. Keep normal plan validation.
+    const auto v=++watch.call;
+    if (watch.skip) {
+        --watch.skip;
+        if (PyArray_ISWRITEABLE(p.a.array))
+            return PyErr_Format(PyExc_ValueError,"weight must stay read-only");
+        watch.busy=true;
+        auto* result=execute_plan(h->owners,nullptr);
+        watch.busy=false;
+        return result;
+    }
+    watch.skip=watch.interval-1;
     try {
         workload::Scope scope(watch.recorder);
-        const auto v=++watch.call;
         scope.context({watch.op,{1,v,1},{2,v,1},0,step.timing.deadline_ns,v});
         workload::detail::Ticket t(workload::Kind::Product);
         if (t.event) {
@@ -78,7 +93,7 @@ PyObject* finish_observation(PyObject* obj,PyObject*) {
         std::ostringstream text;
         for (size_t i=0;i<watch.count;++i) workload::write_json(text,watch.events[i]);
         const auto lines=text.str();
-        return Py_BuildValue("KKs#",static_cast<unsigned long long>(stats.seen),
+        return Py_BuildValue("KKs#",static_cast<unsigned long long>(watch.call),
                              static_cast<unsigned long long>(stats.dropped),
                              lines.data(),static_cast<Py_ssize_t>(lines.size()));
     } catch (const std::bad_alloc&) { return PyErr_NoMemory(); }
