@@ -194,7 +194,8 @@ struct Slot::State {
               "consume");
     }
 
-    Sample run(Direction dir, Path path, std::size_t n) {
+    template<bool custom = false>
+    Sample run(Direction dir, Path path, std::size_t n, DeviceStep step = {}) {
         require(n);
         if (dir < Direction::h2d || dir > Direction::ping || path < Path::staged || path > Path::movdir64b)
             throw std::invalid_argument("PCIe request");
@@ -213,13 +214,17 @@ struct Slot::State {
             if (result < 0) throw std::runtime_error("GDR write failed");
             if (result == 0) actual = Path::pinned;
         }
+        auto launch = [&](CUdeviceptr dst, CUdeviceptr src) {
+            if constexpr (custom) step.enqueue(step.user, stream, dst, src, n);
+            else consume(dst, src, n);
+        };
         if (actual == Path::mapped) {
-            consume(download ? mapped_out : sink, upload ? mapped_in : sink, n);
+            launch(download ? mapped_out : sink, upload ? mapped_in : sink);
         } else {
             if (upload) {
                 if (actual == Path::staged) std::memcpy(in, staging.get(), n);
                 if (actual < Path::gdr) copy(true, actual == Path::batch, n);
-                consume(sink, source, n);
+                launch(sink, source);
             }
             if (download) copy(false, actual == Path::batch, n);
         }
@@ -301,6 +306,10 @@ std::span<const std::byte> Slot::output(Path path) const {
 void Slot::seed_device(std::size_t n) { s_->auxiliary(true, n); }
 void Slot::inspect_result(std::size_t n) { s_->auxiliary(false, n); }
 Sample Slot::execute(Direction dir, Path route, std::size_t n) { return s_->run(dir, route, n); }
+Sample Slot::apply(Direction dir, Path path, std::size_t n, DeviceStep step) {
+    if (!step.enqueue || dir == Direction::d2h) throw std::invalid_argument("PCIe consumer");
+    return s_->run<true>(dir, path, n, step);
+}
 void Slot::close() {
     if (!s_->release()) throw std::runtime_error("PCIe cleanup failed");
 }

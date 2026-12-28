@@ -21,6 +21,15 @@ struct Options {
 struct Traffic {
     std::uint64_t h2d_bytes{}, d2h_bytes{}, mapped_bytes{}, host_bytes{}, gdr_bytes{}, fallbacks{};
 };
+// Trusted caller enqueues a size-preserving operation in the current context.
+// The stream (CUstream) and the two CUDA addresses are borrowed for this call.
+// Read src, write all n bytes to dst, use only this stream, throw on failure.
+// Do not retain addresses, change context, re-enter or destroy the slot.
+struct DeviceStep {
+    void (*enqueue)(void* user, void* stream, std::uint64_t dst,
+                    std::uint64_t src, std::size_t n);
+    void* user{};
+};
 struct Sample {
     Path actual;
     std::uint64_t submit_ns, completion_ns;
@@ -54,6 +63,8 @@ public:
     // size. Mapped ping writes only host output and invalidates that result.
     // Completion includes the event wait and any staged output copy.
     Sample execute(Direction, Path, std::size_t);
+    // Replace the identity consumer with application work on H2D or ping.
+    Sample apply(Direction, Path, std::size_t, DeviceStep);
     void close(); // explicit, reports cleanup failures
 private:
     struct State;
