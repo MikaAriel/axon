@@ -37,6 +37,7 @@ if(SKBUILD AND CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
 endif()
 
 if(BUILD_TESTING AND CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR AND NOT CMAKE_CROSSCOMPILING)
+    add_test(NAME python_pcie_evidence COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_verify_pcie.py")
     foreach(suite python python_constant_native python_auto python_resident python_gpu_policy python_gpu_reuse python_gpu_async trace_gpu_plan python_pool python_fft python_fft_competition python_execution python_descriptor python_boundary python_tile python_frames python_streaming python_transfer_profile python_sensor python_benchmark python_workloads python_profile python_device python_total python_plans execution_profile)
         add_test(NAME ${suite} COMMAND ${CMAKE_COMMAND} -E env
             "PYTHONPATH=$<TARGET_FILE_DIR:axon_python>"
