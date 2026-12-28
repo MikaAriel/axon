@@ -5,6 +5,8 @@
 #define PY_ARRAY_UNIQUE_SYMBOL AXON_PY_ARRAY_API
 #include <numpy/arrayobject.h>
 #include <axon/runtime.hpp>
+#include <axon/workload_trace.hpp>
+#include <sstream>
 #include <axon/counters.hpp>
 #include "panel_policy.hpp"
 #include "numeric_reuse.hpp"
@@ -61,6 +63,7 @@ struct Module {
     PyObject* fft;
     PyObject* graph;
     PyObject* expression;
+    PyObject* observer;
     Runtime* runtime;
     bool prepared;
 };
@@ -405,6 +408,8 @@ PyObject* execute_plan(PyObject* obj, PyObject*) {
     return Py_NewRef(step.output());
 }
 
+#include "python_observer.inc"
+
 PyObject* plan_counters(PyObject* obj, PyObject* arg) {
     if (!PyLong_Check(arg) || PyBool_Check(arg))
         return PyErr_Format(PyExc_TypeError, "iterations must be an integer");
@@ -695,6 +700,7 @@ PyObject* new_type(const char* name, PyMethodDef* methods, PyGetSetDef* getters 
 #include "python_hardware.inc"
 
 PyMethodDef methods[] = {
+    {"_observe_plan", observe_plan, METH_VARARGS, "Observe an existing CPU matmul plan."},
     {"_bind_expression", bind_expression, METH_VARARGS, "Bind mutable CPU graph inputs."},
     {"_cpu_arena", make_cpu_arena, METH_O, "Bind a serial CPU context and its managed budget together."},
     {"_hardware_profile", hardware_profile, METH_NOARGS, "Hardware and resource hints."},
@@ -721,6 +727,7 @@ int traverse(PyObject* module, visitproc visit, void* arg) {
     Py_VISIT(s->fft);
     Py_VISIT(s->graph);
     Py_VISIT(s->expression);
+    Py_VISIT(s->observer);
     return 0;
 }
 int clear(PyObject* module) {
@@ -730,6 +737,7 @@ int clear(PyObject* module) {
     Py_CLEAR(s->fft);
     Py_CLEAR(s->graph);
     Py_CLEAR(s->expression);
+    Py_CLEAR(s->observer);
     delete std::exchange(s->runtime, nullptr);
     return 0;
 }
@@ -783,7 +791,8 @@ PyMODINIT_FUNC PyInit_axon() {
     static PyMethodDef no_methods[] = {{}};
     if (state->graph) state->expression = new_type<Expression>("axon.CpuExpression", no_methods,
                                                               expression_properties);
-    if (!state->expression || PyModule_AddObjectRef(module, "MatmulPlan", state->plan) < 0 ||
+    if (state->expression) state->observer = new_type<Observer>("axon.PlanObserver", observer_methods);
+    if (!state->observer || PyModule_AddObjectRef(module, "MatmulPlan", state->plan) < 0 ||
         PyModule_AddObjectRef(module, "Graph", state->graph) < 0 ||
         PyModule_AddStringConstant(module, "math_build_id", axon_math_build_id()) < 0 ||
         axon_python_register_pool(module) < 0 || axon_python_register_fft(module, &state->fft) < 0 ||

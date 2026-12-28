@@ -1,4 +1,7 @@
 #include <axon/heterogeneous.hpp>
+#ifdef AXON_WORKLOAD_TRACE
+#include <axon/workload_trace.hpp>
+#endif
 #include "array_batch.hpp"
 #include "pcie_gdr.hpp"
 #include <algorithm>
@@ -200,6 +203,19 @@ struct RowPlan::State {
     std::shared_ptr<void> x,y,dx,dy,scratch;
     void* input_device{};
     detail::pcie::Gdr gdr;
+#ifdef AXON_WORKLOAD_TRACE
+    // Cache only logical shard identities, under the existing engine guard.
+    // Reading the Resident metadata on every observation would reacquire its mutex.
+    workload::Buffer host_key{}, device_key{};
+    static workload::Buffer buffer_key(ResidentKey k) noexcept {
+        return {k.id,k.version,k.generation};
+    }
+    void describe(workload::Event& e) const noexcept {
+        e.rows=shape.rows; e.inner=shape.inner; e.columns=shape.columns; e.bits=shape.bits;
+        e.cpu_rows=split.cpu_rows; e.gpu_rows=gr;
+        e.device=gr ? engine->options.device : -1;
+    }
+#endif
     bool quarantined{};
     // Called with the engine lock held and the CPU command joined.
     void quarantine() noexcept {
@@ -276,10 +292,16 @@ struct RowPlan::State {
             op.provider=p.cpu_provider;
             cpu.emplace(engine->runtime.prepare_numeric(op));
             mem.allocations+=host_w->stats().allocations;
+#ifdef AXON_WORKLOAD_TRACE
+            host_key=buffer_key(host_w->key());
+#endif
         }
         if (gr) {
             device_w.emplace(gr,s.inner,s.bits,weights.first(gw),gpu,limits,b);
             mem.allocations+=device_w->stats().allocations;
+#ifdef AXON_WORKLOAD_TRACE
+            device_key=buffer_key(device_w->key());
+#endif
             mem.weight_upload=device_w->stats().h2d_bytes;
             if (ws) scratch=allocate(ws,false);
             if (!mapped) {
@@ -313,8 +335,18 @@ struct RowPlan::State {
         throw std::invalid_argument("missing weight shard");
     }
     Run execute(const void* input,size_t count,void* out,size_t length,unsigned bits,size_t ld,bool trace) {
+#ifdef AXON_WORKLOAD_TRACE
+        workload::detail::Ticket observation(workload::Kind::Product);
+#endif
         auto guard=engine->enter();
         if (!ld) ld=shape.columns;
+#ifdef AXON_WORKLOAD_TRACE
+        if (auto* e=observation.event) {
+            describe(*e);
+            e->stride=ld;
+            e->cpu_weights=host_key; e->gpu_weights=device_key;
+        }
+#endif
         if (bits!=shape.bits || ld<shape.columns || length!=y_bytes/unit ||
             count!=sum(product(shape.inner-1,ld),shape.columns) ||
             reinterpret_cast<uintptr_t>(input)%unit || reinterpret_cast<uintptr_t>(out)%unit ||
@@ -374,7 +406,13 @@ struct RowPlan::State {
 #endif
                 r.submit_end=elapsed(start);
                 if (cpu && split.schedule==Schedule::overlap) run_cpu();
+#ifdef AXON_WORKLOAD_TRACE
+                const auto sync_start=observation.event ? Clock::now() : Clock::time_point{};
+#endif
                 gw->finish(!engine->options.blocking_event);
+#ifdef AXON_WORKLOAD_TRACE
+                if (auto* e=observation.event) e->sync_ns=elapsed(sync_start);
+#endif
                 ++r.fences;
                 r.gpu_done=elapsed(start);
                 if (!bound) {
@@ -401,6 +439,15 @@ struct RowPlan::State {
             }
 #else
             (void)trace;
+#endif
+#ifdef AXON_WORKLOAD_TRACE
+            if (auto* e=observation.event) {
+                e->bound=bound; e->cpu_ns=r.cpu_end-r.cpu_begin;
+                e->gpu_interval_ns=r.gpu_interval;
+                e->h2d=r.h2d; e->d2h=r.d2h; e->local=r.local;
+                e->mapped=r.mapped; e->gdr=r.gdr; e->fences=r.fences;
+                observation.success();
+            }
 #endif
             return r;
         } catch (...) {
@@ -451,8 +498,23 @@ ResidencyStats RowPlan::weight_stats(Shard which) const {
 }
 ResidentKey RowPlan::update_weights(Shard which, ResidentKey key, size_t offset,
                                    std::span<const std::byte> patch) {
+#ifdef AXON_WORKLOAD_TRACE
+    workload::detail::Ticket observation(workload::Kind::Patch);
+#endif
     auto guard=state_->engine->enter();
-    return state_->shard(which).update(key,offset,patch);
+    const auto result=state_->shard(which).update(key,offset,patch);
+#ifdef AXON_WORKLOAD_TRACE
+    auto& buffer=which==Shard::cpu ? state_->host_key : state_->device_key;
+    buffer=State::buffer_key(result);
+    if (auto* e=observation.event) {
+        state_->describe(*e);
+        e->input={}; e->output={};
+        e->offset=offset; e->bytes=patch.size();
+        (which==Shard::cpu ? e->cpu_weights : e->gpu_weights)=buffer;
+        observation.success();
+    }
+#endif
+    return result;
 }
 void* RowPlan::binding(bool output,unsigned bits,size_t& count) {
     auto guard=state_->engine->enter();

@@ -117,11 +117,11 @@ void checks(Slot& slot) {
     throw std::runtime_error("closed accepted");
 }
 
-void benchmark(Slot& slot, unsigned session, bool mixed, std::uint64_t setup, std::string_view tag) {
+void benchmark(Slot& slot, unsigned session, bool mixed, bool adaptive, std::uint64_t setup, std::string_view tag) {
     const auto& m = slot.info();
     std::cout << std::boolalpha << R"({"device":")" << m.name << tag
               << R"(","driver":)" << m.driver << R"(,"headers":)" << m.headers
-              << R"(,"session":)" << session << R"(,"mode":")" << (mixed ? "mixed" : "solo")
+              << R"(,"session":)" << session << R"(,"mode":")" << (mixed ? "mixed" : adaptive ? "adaptive" : "solo")
               << R"(","cpu":)" << sched_getcpu() << R"(,"cc":)" << m.cc
               << R"(,"setup_ns":)" << setup << R"(,"gdr_setup_ns":)" << m.gdr_setup_ns
               << R"(,"gdr":")" << m.gdr << R"(","gdr_ready":)" << m.gdr_ready
@@ -131,10 +131,13 @@ void benchmark(Slot& slot, unsigned session, bool mixed, std::uint64_t setup, st
     std::vector<std::byte> buf(capacity);
     for (std::size_t n : {4,16,64,256,1024,4096,16384,65536,262144,1048576,4194304}) {
         if (mixed && n!=64 && n!=4096 && n!=1048576) continue;
-        const unsigned rounds = n <= 16384 ? 1024 : n <= 262144 ? 256 : 64;
+        if (adaptive && n!=4 && n!=4096 && n!=65536 && n!=1048576 && n!=4194304) continue;
+        const unsigned rounds = adaptive ? (n <= 65536 ? 128 : 32) : n <= 16384 ? 1024 : n <= 262144 ? 256 : 64;
         auto payload = std::span(buf).first(n);
         for (auto dir : {Direction::h2d,Direction::d2h,Direction::ping}) {
-            const auto list = routes(m,n,dir);
+            auto list = routes(m,n,dir);
+            if (adaptive)
+                std::erase_if(list, [](Path p){return p>Path::gdr || p==Path::batch;});
             std::vector<std::vector<Times>> data(list.size(), std::vector<Times>(rounds+1));
             for (unsigned i=0; i<=rounds; ++i) {
                 for (unsigned j=0; j<list.size(); ++j) {
@@ -168,17 +171,18 @@ void benchmark(Slot& slot, unsigned session, bool mixed, std::uint64_t setup, st
 int main(int argc,char** argv) try {
     using namespace std::literals;
     if (argc < 2 || (argv[1] != "--check"sv && argv[1] != "--run"sv)) {
-        std::cerr << "Explicit --check or --run SESSION solo|mixed [device-tag] required\n";
+        std::cerr << "Explicit --check or --run SESSION solo|mixed|adaptive [device-tag] required\n";
         return 2;
     }
     const bool run = argv[1] == "--run"sv;
     const std::string_view tag = argc==5 ? argv[4] : "";
     if (run) require((argc==4 || argc==5) && std::string_view(argv[2]).size()==1 &&
-                     argv[2][0]>='1' && argv[2][0]<='3' && (argv[3]=="solo"sv || argv[3]=="mixed"sv) &&
+                     argv[2][0]>='1' && argv[2][0]<='3' && (argv[3]=="solo"sv || argv[3]=="mixed"sv || argv[3]=="adaptive"sv) &&
                      tag.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")==tag.npos,
                      "invalid arguments");
     const bool mixed = run && argv[3]=="mixed"sv;
-    Options opt{0,capacity,2*capacity+(mixed ? 262144 : 0),3*capacity,65536,true,mixed};
+    const bool adaptive = run && argv[3]=="adaptive"sv;
+    Options opt{0,capacity,2*capacity+(mixed ? 262144 : 0),3*capacity,65536,!adaptive,mixed};
     if (!run) {
         for (auto invalid : {Options{}, Options{0,1,0,capacity}, Options{0,1,2,3}}) {
             try { Slot ignored(invalid); }
@@ -190,7 +194,7 @@ int main(int argc,char** argv) try {
     const auto start = Clock::now();
     Slot slot(opt);
     const auto setup = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-start).count();
-    if (run) benchmark(slot,argv[2][0]-'0',mixed,setup,tag);
+    if (run) benchmark(slot,argv[2][0]-'0',mixed,adaptive,setup,tag);
     else {
         checks(slot);
         std::cout << slot.info().name << " checks passed, mapped=" << slot.info().mapped

@@ -384,6 +384,12 @@ def index(root, verify):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
+    links = sub.add_parser("adaptive-links", help="join three matching adaptive PCIe runs offline")
+    links.add_argument("inventory", type=Path)
+    links.add_argument("captures", type=Path, nargs=3, metavar="JSONL")
+    adaptive = sub.add_parser("adaptive", help="read local topology, optional single GPU, no tuning")
+    adaptive.add_argument("--inspect", required=True, type=Path, help="path to axon_profile")
+    adaptive.add_argument("--gpu", help="physical nvidia-smi index or GPU UUID")
     run = sub.add_parser("run")
     run.add_argument("build", type=Path)
     run.add_argument("file", type=Path)
@@ -411,6 +417,14 @@ def main():
     page.add_argument("root", type=Path)
     page.add_argument("--check", action="store_true")
     args = parser.parse_args()
+    if args.command == "adaptive-links":
+        from adaptive_device import link_profile
+        print(json.dumps(link_profile(args.inventory, args.captures), sort_keys=True))
+        return 0
+    if args.command == "adaptive":
+        from adaptive_device import snapshot
+        print(json.dumps(snapshot(args.inspect, args.gpu), sort_keys=True))
+        return 0
     if args.command == "check-periodic":
         print(json.dumps(check_periodic(json.loads(args.file.read_bytes())), sort_keys=True))
         return 0
