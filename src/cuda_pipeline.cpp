@@ -106,7 +106,8 @@ struct CudaGemmPipeline::State {
     std::shared_ptr<void> b, workspace, staging, pinned_batch;
     Trace trace;
     std::array<Slot, 2> buffers;
-    size_t depth{}, a_count{}, c_count{}, pinned_elements{};
+    size_t depth{}, a_count{}, b_count{}, c_count{}, pinned_elements{};
+    std::uint64_t weight_version{1}, weight_h2d_bytes{};
 
     // Only reserve_async(duplex) prepares these objects. The ordinary engine
     // keeps ownership of the two original streams and all data allocations.
@@ -246,6 +247,8 @@ CudaGemmPipeline::CudaGemmPipeline(int device, size_t m, size_t k, size_t n,
     auto& s = *state_;
     s.depth = slots;
     s.a_count = m * k;
+    s.b_count = fixed_b.size();
+    s.weight_h2d_bytes = fixed_b.size_bytes();
     s.c_count = m * n;
     s.host = std::move(host);
     if (s.host) {
@@ -308,6 +311,44 @@ void CudaGemmPipeline::run(std::span<const float> input, std::span<float> output
     std::unique_lock lock(owner_, std::try_to_lock);
     if (!lock || (queue_ && queue_->pending)) throw std::logic_error("pipeline busy");
     run_owned(input, output, nullptr);
+}
+
+std::uint64_t CudaGemmPipeline::update_weights(std::uint64_t version, size_t offset,
+                                               std::span<const float> values) {
+    std::unique_lock lock(owner_, std::try_to_lock);
+    if (!lock || (queue_ && queue_->pending)) throw std::logic_error("pipeline busy");
+    if (!state_) throw std::runtime_error("pipeline unavailable after CUDA failure");
+    auto& s = *state_;
+    host_range(values.data(), values.size());
+    if (version != s.weight_version) throw std::invalid_argument("stale weight version");
+    if (offset > s.b_count || values.size() > s.b_count - offset)
+        throw std::invalid_argument("invalid weight range");
+    if (version == UINT64_MAX || values.size_bytes() > UINT64_MAX - s.weight_h2d_bytes)
+        throw std::overflow_error("pipeline weight counter exhausted");
+
+    // The last ticket has drained. Reuse an idle pinned slot instead of
+    // reserving a second weight matrix or registering the caller's storage.
+    auto& slot = s.buffers[0];
+    void* staging = s.a_count >= s.c_count ? slot.host_a.get() : slot.host_c.get();
+    const auto capacity = std::max(s.a_count, s.c_count);
+    const auto base = reinterpret_cast<std::uintptr_t>(s.b.get());
+    Current current(s.ctx);
+    try {
+        for (size_t i = 0; i < values.size();) {
+            const auto chunk = values.subspan(i, std::min(capacity, values.size() - i));
+            std::memcpy(staging, chunk.data(), chunk.size_bytes());
+            auto dst = reinterpret_cast<void*>(base + (offset + i) * sizeof(float));
+            s.gpu->copy(dst, staging, chunk.size_bytes(), detail::Transfer::h2d, false);
+            s.gpu->synchronize(false);
+            i += chunk.size();
+        }
+    } catch (...) {
+        drain_after_failure();
+        state_.reset();
+        throw;
+    }
+    s.weight_h2d_bytes += values.size_bytes();
+    return ++s.weight_version;
 }
 
 void CudaGemmPipeline::run_owned(std::span<const float> input, std::span<float> output, Execution* async) {
@@ -578,9 +619,19 @@ std::string CudaGemmPipeline::diagnostics() {
            << R"(,"reserved_budget_bytes":)" << peak_ + extra
            << R"(,"pinned_startup_bytes":)" << pinned_peak_
            << R"(,"pinned_slot_bytes":)" << pinned_slots_;
-    if (!queue_) return stream.str() + R"(,"async_bytes":0,"transfer":"unreserved","allocations":0,"async_pinned_bytes":0})";
+    // A running worker may quarantine state_ on failure. Read it only while
+    // idle and under owner_ (and the queue mutex for an asynchronous batch).
+    const auto weights = [&] {
+        if (state_) stream << R"(,"weight_version":)" << state_->weight_version
+                           << R"(,"weight_h2d_bytes":)" << state_->weight_h2d_bytes;
+    };
+    if (!queue_) {
+        weights();
+        return stream.str() + R"(,"async_bytes":0,"transfer":"unreserved","allocations":0,"async_pinned_bytes":0})";
+    }
     auto& q = *queue_;
     std::lock_guard guard(q.mutex);
+    if (!q.running) weights();
     const auto bytes = q.capacity * sizeof(float);
     const auto pinned = q.mode != TransferMode::staged;
     const auto& last = q.last;

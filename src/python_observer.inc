@@ -6,16 +6,16 @@ struct PythonObservation {
     std::size_t count{};
     std::uint64_t call{}, op{};
     unsigned interval{}, skip{};
-    bool busy{}, closed{};
-    workload::Recorder recorder;
-    static void collect(const Event& event,void* user) noexcept {
-        auto& self=*static_cast<PythonObservation*>(user);
-        auto& copy=self.events[self.count++]; // synchronous single drain, same capacity
-        copy=event;
-        copy.sequence=event.correlation; // sequence includes calls bypassing the ring
-    }
+    // A Python watch has a single synchronous reader after close. Write
+    // directly to the bounded event store. No second ring or TLS scope.
+    std::uint64_t dropped{};
+    bool closed{};
     PythonObservation(unsigned capacity,unsigned every,std::uint64_t id)
-        :events(capacity),op(id),interval(every),recorder({.capacity=capacity,.async=false},collect,this) {}
+        :events(capacity),op(id),interval(every) {}
+    static std::uint64_t now() noexcept {
+        using namespace std::chrono;
+        return duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count();
+    }
 };
 using Observer=Handle<PythonObservation>;
 
@@ -45,56 +45,52 @@ PyObject* observed_execute(PyObject* obj,PyObject*) {
     auto& watch=*h->state;
     auto& step=*reinterpret_cast<Plan*>(h->owners)->state;
     if (watch.closed) return PyErr_Format(PyExc_RuntimeError,"observation finished");
-    if (watch.busy || step.running) return PyErr_Format(PyExc_BlockingIOError,"plan already executing");
+    // execute_plan sets running before releasing the GIL. Only the GIL
+    // owner can reserve or publish a slot, even when the kernel fails.
+    if (step.running) return PyErr_Format(PyExc_BlockingIOError,"plan already executing");
     const auto& p=step.product;
-    // This observer belongs to one plan. Skip TLS scope setup and ring
-    // ownership changes on unsampled calls. Keep normal plan validation.
     const auto v=++watch.call;
+    workload::Event* event=nullptr;
     if (watch.skip) {
         --watch.skip;
-        if (PyArray_ISWRITEABLE(p.a.array))
-            return PyErr_Format(PyExc_ValueError,"weight must stay read-only");
-        watch.busy=true;
-        auto* result=execute_plan(h->owners,nullptr);
-        watch.busy=false;
-        return result;
-    }
-    watch.skip=watch.interval-1;
-    try {
-        workload::Scope scope(watch.recorder);
-        scope.context({watch.op,{1,v,1},{2,v,1},0,step.timing.deadline_ns,v});
-        workload::detail::Ticket t(workload::Kind::Product);
-        if (t.event) {
-            auto& e=*t.event;
+    } else {
+        watch.skip=watch.interval-1;
+        if (watch.count==watch.events.size()) {
+            ++watch.dropped;
+        } else {
+            event=&watch.events[watch.count++];
+            auto& e=*event;
+            static_cast<workload::Context&>(e)={watch.op,{1,v,1},{2,v,1},0,step.timing.deadline_ns,v};
+            e.kind=workload::Kind::Product;
+            e.sequence=v;
             e.bound=true;
             e.cpu_weights={3,1,1};
             e.bits=p.type==NPY_FLOAT32?32:64;
             e.rows=e.cpu_rows=p.m; e.inner=p.k; e.columns=e.stride=p.n;
+            e.begin_ns=PythonObservation::now();
         }
-        if (PyArray_ISWRITEABLE(p.a.array))
-            return PyErr_Format(PyExc_ValueError,"weight must stay read-only");
-        watch.busy=true;
-        PyObject* result=execute_plan(h->owners,nullptr);
-        watch.busy=false;
-        if (result) t.success();
-        return result;
-    } catch (const std::exception& e) {
-        watch.busy=false;
-        return PyErr_Format(PyExc_RuntimeError,"%s",e.what());
     }
+    auto* result=PyArray_ISWRITEABLE(p.a.array)
+        ? PyErr_Format(PyExc_ValueError,"weight must stay read-only")
+        : execute_plan(h->owners,nullptr);
+    if (event) {
+        event->end_ns=PythonObservation::now();
+        event->failed=!result;
+    }
+    return result;
 }
 
 PyObject* finish_observation(PyObject* obj,PyObject*) {
     auto& watch=*reinterpret_cast<Observer*>(obj)->state;
-    if (watch.busy) return PyErr_Format(PyExc_BlockingIOError,"observation active");
+    auto* plan=reinterpret_cast<Plan*>(reinterpret_cast<Observer*>(obj)->owners);
+    if (plan->state->running) return PyErr_Format(PyExc_BlockingIOError,"observation active");
     try {
         watch.closed=true;
-        const auto& stats=watch.recorder.finish();
         std::ostringstream text;
         for (size_t i=0;i<watch.count;++i) workload::write_json(text,watch.events[i]);
         const auto lines=text.str();
         return Py_BuildValue("KKs#",static_cast<unsigned long long>(watch.call),
-                             static_cast<unsigned long long>(stats.dropped),
+                             static_cast<unsigned long long>(watch.dropped),
                              lines.data(),static_cast<Py_ssize_t>(lines.size()));
     } catch (const std::bad_alloc&) { return PyErr_NoMemory(); }
       catch (const std::exception& e) { return PyErr_Format(PyExc_RuntimeError,"%s",e.what()); }

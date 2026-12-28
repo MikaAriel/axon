@@ -46,16 +46,19 @@ struct GraphPlan::Impl {
     List<Step> steps;
     List<std::size_t> inputs;
     List<std::optional<memory::Buffer>> storage;
-    std::size_t bytes{};
+    GraphWorkspace workspace;
     std::atomic<std::uint64_t> free{};
 
-    Impl(std::span<const GraphNode> nodes, unsigned slots, const Budget& budget)
+    Impl(std::span<const GraphNode> nodes, unsigned slots, const Budget& budget, GraphLayout layout)
         : steps(BudgetAllocator<Step>{budget}), inputs(BudgetAllocator<std::size_t>{budget}),
           storage(BudgetAllocator<std::optional<memory::Buffer>>{budget}) {
         if (!budget || nodes.empty() || !slots || slots > 64)
             throw std::invalid_argument("graph requires a budget, nodes and 1..64 slots");
+        if (layout != GraphLayout::whole_regions && layout != GraphLayout::compact)
+            throw std::invalid_argument("invalid graph layout");
         // Discard planning temporaries before reserving execution storage.
-        compile(nodes, budget);
+        compile(nodes, budget, layout);
+        const auto bytes = workspace.reserved_bytes;
         if (bytes) {
             memory::Pool pool({{bytes, slots, slots}}, budget);
             storage.resize(slots);
@@ -64,7 +67,7 @@ struct GraphPlan::Impl {
         free.store(~std::uint64_t{} >> (64 - slots), std::memory_order_relaxed);
     }
 
-    void compile(std::span<const GraphNode> nodes, const Budget& budget) {
+    void compile(std::span<const GraphNode> nodes, const Budget& budget, GraphLayout layout) {
         const auto count = nodes.size();
         steps.reserve(count);
         List<std::size_t> order(count, none, BudgetAllocator<std::size_t>{budget});
@@ -115,6 +118,11 @@ struct GraphPlan::Impl {
             }
             if (start == steps.size()) throw std::invalid_argument("graph cycle");
         }
+        // The remap table is dead. Reuse it for bytes released *after*
+        // each consumer and then, if requested, for candidate offsets.
+        std::ranges::fill(order, 0);
+        std::size_t live = 0;
+        auto& bytes = workspace.whole_region_bytes;
         List<Region> regions{BudgetAllocator<Region>{budget}};
         for (std::size_t i = 0; i + 1 < count; ++i) {
             auto& step = steps[i];
@@ -130,13 +138,63 @@ struct GraphPlan::Impl {
             }
             step.offset = best->offset;
             best->last = step.last;
+            // Each live value has its own whole region, so both sums
+            // are bounded by the checked, aligned region total.
+            live += size;
+            order[step.last] += size;
+            workspace.live_peak_bytes = std::max(workspace.live_peak_bytes, live);
+            live -= order[i];
         }
+        workspace.reserved_bytes = bytes;
+        if (layout == GraphLayout::compact && workspace.live_peak_bytes < bytes)
+            compact(regions, order);
+    }
+
+    void compact(List<Region>& active, List<std::size_t>& offsets) {
+        // One bounded trial at the aligned lower bound. Live intervals are
+        // sorted by address. Gaps implicitly split and coalesce. The old
+        // region count bounds the number of simultaneously live values.
+        active.clear();
+        const auto limit = workspace.live_peak_bytes;
+        for (std::size_t i = 0; i + 1 < steps.size(); ++i) {
+            std::erase_if(active, [i](const Region& r) { return r.last < i; });
+            const auto size = aligned(steps[i].op.plan.requirements().output_bytes);
+            auto best = active.end();
+            std::size_t begin = 0, smallest = none;
+            for (auto it = active.begin(); ; ++it) {
+                const auto end = it == active.end() ? limit : it->offset;
+                const auto gap = end - begin;
+                if (gap >= size && gap < smallest) {
+                    smallest = gap;
+                    best = it;
+                    // Alternate ends so adjacent chain outputs always fit
+                    // even when the next output grows.
+                    offsets[i] = i % 2 ? end - size : begin;
+                }
+                if (it == active.end()) break;
+                begin = it->offset + it->bytes;
+            }
+            if (smallest == none) return; // Preserve all original offsets.
+            active.insert(best, Region{offsets[i], size, steps[i].last});
+        }
+        for (std::size_t i = 0; i + 1 < steps.size(); ++i)
+            steps[i].offset = offsets[i];
+        workspace.reserved_bytes = limit;
     }
 };
 
 GraphPlan::GraphPlan(std::span<const GraphNode> nodes, unsigned slots, const Budget& budget)
-    : impl_(std::allocate_shared<Impl>(BudgetAllocator<Impl>{budget}, nodes, slots, budget)) {}
-std::size_t GraphPlan::workspace_bytes_per_slot() const noexcept { return impl_->bytes; }
+    : GraphPlan(nodes, slots, budget, GraphLayout::whole_regions) {}
+GraphPlan::GraphPlan(std::span<const GraphNode> nodes, unsigned slots, const Budget& budget, GraphLayout layout)
+    : impl_(std::allocate_shared<Impl>(BudgetAllocator<Impl>{budget}, nodes, slots, budget, layout)) {}
+std::size_t GraphPlan::workspace_bytes_per_slot() const noexcept { return impl_->workspace.reserved_bytes; }
+GraphWorkspace GraphPlan::workspace_layout() const noexcept { return impl_->workspace; }
+std::size_t GraphPlan::step_count() const noexcept { return impl_->steps.size(); }
+GraphLifetime GraphPlan::lifetime(std::size_t i) const {
+    const auto& s = impl_->steps.at(i);
+    return {s.original, s.last, s.op.plan.requirements().output_bytes,
+            i + 1 == step_count() ? std::nullopt : std::optional{s.offset}};
+}
 std::size_t GraphPlan::output_bytes() const noexcept {
     return impl_->steps.back().op.plan.requirements().output_bytes;
 }
@@ -146,6 +204,12 @@ unsigned GraphPlan::precision() const noexcept { return impl_->steps.back().op.p
 template<math::Real T>
 std::expected<void, GraphFailure> GraphPlan::execute(context ctx,
         std::span<const std::span<const T>> inputs, std::span<T> out) const noexcept {
+    return run<T,false>(ctx, inputs, out, {});
+}
+
+template<math::Real T, bool observe>
+std::expected<void, GraphFailure> GraphPlan::run(context ctx,
+        std::span<const std::span<const T>> inputs, std::span<T> out, Observer observer) const noexcept {
     using namespace axon::detail::validation;
     const auto invalid = std::unexpected(GraphFailure{status::invalid});
     if (precision() != sizeof(T) * 8 || inputs.size() != impl_->inputs.size() ||
@@ -174,24 +238,44 @@ std::expected<void, GraphFailure> GraphPlan::execute(context ctx,
         int index;
         ~Return() { mask.fetch_or(std::uint64_t{1} << index, std::memory_order_release); }
     } guard{mask, index};
-    auto* base = impl_->bytes ? impl_->storage[index]->bytes().data() : nullptr;
+    auto* base = impl_->workspace.reserved_bytes ? impl_->storage[index]->bytes().data() : nullptr;
     auto read = [&](GraphValue v) -> const T* {
         if (v.kind == Kind::input) return inputs[v.index].data();
         if (v.kind == Kind::node) return reinterpret_cast<T*>(base + impl_->steps[v.index].offset);
         return nullptr;
     };
-    for (const auto& step : impl_->steps) {
+    const auto& steps = impl_->steps;
+    for (std::size_t i = 0; i < steps.size(); ++i) {
+        const auto& step = steps[i];
         const auto& node = step.op;
         const auto req = node.plan.requirements();
-        auto* dst = &step == &impl_->steps.back() ? out.data()
+        const bool final = i + 1 == steps.size();
+        if constexpr (observe)
+            if (!final) observer.mark(observer.data, true, step.original + 1, req.output_bytes);
+        auto* dst = final ? out.data()
                     : ::new (base + step.offset) T[req.output_count];
         const auto result = node.plan.try_execute(read(node.a), req.a_count,
                 read(node.b), req.b_count, dst, req.output_count);
-        if (!result) return std::unexpected(GraphFailure{status::busy, step.original});
-        if (*result) return std::unexpected(GraphFailure{
-            *result == AXON_INTERNAL ? status::internal : status::invalid, step.original, *result});
-        if (ctx.stop.stop_requested()) return std::unexpected(GraphFailure{status::cancelled, step.original});
-        if (clock::now() >= ctx.deadline) return std::unexpected(GraphFailure{status::expired, step.original});
+        auto fail = [&](status reason, int numeric = AXON_OK) {
+            // The slot is about to return to the pool. Close all remaining
+            // logical lifetimes, including an unfinished destination.
+            if constexpr (observe)
+                for (std::size_t j = 0; j <= i && j + 1 < steps.size(); ++j)
+                    if (steps[j].last >= i) observer.mark(observer.data, false, steps[j].original + 1, 0);
+            return std::unexpected(GraphFailure{reason, step.original, numeric});
+        };
+        if (!result) return fail(status::busy);
+        if (*result) return fail(*result == AXON_INTERNAL ? status::internal : status::invalid, *result);
+        if (ctx.stop.stop_requested()) return fail(status::cancelled);
+        if (clock::now() >= ctx.deadline) return fail(status::expired);
+        if constexpr (observe) {
+            auto release = [&](GraphValue v) {
+                if (v.kind == Kind::node && steps[v.index].last == i)
+                    observer.mark(observer.data, false, steps[v.index].original + 1, 0);
+            };
+            release(node.a);
+            if (node.a.kind != node.b.kind || node.a.index != node.b.index) release(node.b);
+        }
     }
     return {};
 }
@@ -199,4 +283,8 @@ template std::expected<void, GraphFailure> GraphPlan::execute<float>(
     context, std::span<const std::span<const float>>, std::span<float>) const noexcept;
 template std::expected<void, GraphFailure> GraphPlan::execute<double>(
     context, std::span<const std::span<const double>>, std::span<double>) const noexcept;
+template std::expected<void, GraphFailure> GraphPlan::run<float,true>(
+    context, std::span<const std::span<const float>>, std::span<float>, Observer) const noexcept;
+template std::expected<void, GraphFailure> GraphPlan::run<double,true>(
+    context, std::span<const std::span<const double>>, std::span<double>, Observer) const noexcept;
 } // namespace axon::task

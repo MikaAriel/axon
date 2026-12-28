@@ -13,7 +13,7 @@ namespace axon::experimental {
 
 // Opt-in FP32 batch C[i] = A[i] B. Requires AXON_WITH_CUDA.
 // All spans are packed, row-major, CPU-accessible host memory. The constructor
-// copies B. Use a new pipeline when B or the layout changes.
+// copies B. Use a new pipeline for a different layout.
 class CudaGemmPipeline {
 public:
     enum class TransferMode { staged, pinned, events, duplex };
@@ -54,6 +54,13 @@ public:
     // quarantined until process exit. Do not retry or recreate the pipeline
     // in a worker with a failed CUDA context.
     void run(std::span<const float> input, std::span<float> output);
+
+    // Idle only. Replace a contiguous range of B in row-major element units.
+    // expected_version starts at 1. Keep values unchanged through return.
+    // A failed upload invalidates the plan, even if only a prefix was copied.
+    [[nodiscard]] std::uint64_t update_weights(std::uint64_t expected_version,
+                                                std::size_t offset,
+                                                std::span<const float> values);
 
     // Reserve the native worker and private batch storage off the execution path.
     // The pin cap includes the fixed host slots and the initial B staging peak.

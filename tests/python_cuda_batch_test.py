@@ -139,6 +139,36 @@ class Device(unittest.TestCase):
         self.assertEqual(json.loads(plan.diagnostics())["transfer"], "events")
         np.testing.assert_array_equal(plan.submit(self.a).wait(), self.ref)
 
+    def test_weight_slices(self):
+        # The patch spans multiple staging chunks for M=1.
+        src = self.a[:, :1].copy()
+        for slots, transfer in ((1, "staged"), (1, "pinned"), (2, "duplex")):
+            weights = self.b.copy()
+            plan = self.rt.prepare_gemm_pipeline(1, weights, slots=slots)
+            plan.reserve_async(9, transfer=transfer)
+            before = json.loads(plan.diagnostics())
+            ticket = plan.submit(src)
+            with self.assertRaises(RuntimeError):
+                plan.update_weights(weights.ravel(), offset=0, expected_version=1)
+            np.testing.assert_array_equal(ticket.wait(), src @ weights)
+            patch = -weights.ravel()[2:-1].copy()
+            for values, offset in [(patch, 4), (patch[::-1], 0), (weights, 0),
+                                   (patch.astype(np.float64), 0), (patch[:0], 0)]:
+                with self.assertRaises(ValueError):
+                    plan.update_weights(values, offset, 1)
+            self.assertEqual(plan.update_weights(patch, 2, 1), 2)
+            weights.ravel()[2:-1] = patch
+            patch.fill(0)
+            with self.assertRaises(ValueError):
+                plan.update_weights(patch, 2, 1)
+            np.testing.assert_array_equal(plan.submit(src).wait(), src @ weights)
+            np.testing.assert_array_equal(plan.execute(src), src @ weights)
+            after = json.loads(plan.diagnostics())
+            self.assertEqual(after["weight_version"], 2)
+            self.assertEqual(after["weight_h2d_bytes"], weights.nbytes + patch.nbytes)
+            self.assertEqual(after["allocations"], before["allocations"])
+            self.assertEqual(after["reserved_budget_bytes"], before["reserved_budget_bytes"])
+
     def test_capacity_and_pinned_limit(self):
         frame = self.a[0].nbytes + self.ref[0].nbytes
         base = (4 << 20) + 2*self.b.nbytes + 4*frame

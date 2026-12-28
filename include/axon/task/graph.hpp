@@ -6,6 +6,7 @@
 
 #include <initializer_list>
 #include <limits>
+#include <optional>
 
 namespace axon::detail { struct TiledExchange; }
 
@@ -59,20 +60,50 @@ struct GraphFailure {
     int numeric_status = AXON_OK;
 };
 
+// Compact tries to fit all internal results into the peak live byte count.
+// The original whole-region assignment survives if the trial does not fit.
+enum class GraphLayout { whole_regions, compact };
+struct GraphLifetime {
+    // node indexes the original graph. last_use is an inclusive execution
+    // step. The final output is external and has no workspace offset or ID.
+    std::size_t node, last_use, bytes;
+    std::optional<std::size_t> offset;
+    [[nodiscard]] std::uint64_t buffer_id() const noexcept { return offset ? node + 1 : 0; }
+};
+struct GraphWorkspace {
+    // Per execution slot, including block alignment but excluding metadata.
+    std::size_t whole_region_bytes{}, live_peak_bytes{}, reserved_bytes{};
+};
+
 // All nodes have one real scalar precision. Complex arrays are interleaved.
 // A copy shares the fixed execution slots and the underlying numeric plans.
 // External FFT tables must outlive all copies, as for NumericPlan.
 class GraphPlan {
     struct Impl;
     std::shared_ptr<Impl> impl_;
+    struct Observer {
+        void* data;
+        void (*mark)(void*, bool acquire, std::uint64_t id, std::size_t bytes) noexcept;
+    };
+    template<math::Real T, bool observe>
+    std::expected<void, GraphFailure> run(context,
+        std::span<const std::span<const T>>, std::span<T>, Observer) const noexcept;
 public:
     GraphPlan(std::span<const GraphNode> nodes, unsigned slots,
               const std::shared_ptr<memory::MemoryBudget>& budget);
     GraphPlan(std::initializer_list<GraphNode> nodes, unsigned slots,
               const std::shared_ptr<memory::MemoryBudget>& budget)
         : GraphPlan(std::span(nodes), slots, budget) {}
+    GraphPlan(std::span<const GraphNode> nodes, unsigned slots,
+              const std::shared_ptr<memory::MemoryBudget>& budget, GraphLayout layout);
+    GraphPlan(std::initializer_list<GraphNode> nodes, unsigned slots,
+              const std::shared_ptr<memory::MemoryBudget>& budget, GraphLayout layout)
+        : GraphPlan(std::span(nodes), slots, budget, layout) {}
     [[nodiscard]] std::size_t output_bytes() const noexcept;
     [[nodiscard]] std::size_t workspace_bytes_per_slot() const noexcept;
+    [[nodiscard]] GraphWorkspace workspace_layout() const noexcept;
+    [[nodiscard]] std::size_t step_count() const noexcept;
+    [[nodiscard]] GraphLifetime lifetime(std::size_t execution_step) const;
     [[nodiscard]] std::span<const std::size_t> input_counts() const noexcept;
     [[nodiscard]] unsigned precision() const noexcept;
 
@@ -80,6 +111,26 @@ public:
     template<math::Real T>
     [[nodiscard]] std::expected<void, GraphFailure> execute(context ctx,
             std::span<const std::span<const T>> inputs, std::span<T> output) const noexcept;
+
+    // Explicit scratch lifetime tracing with e.g. workload::Scope. Use one
+    // generation per graph and a unique version per invocation. No retained
+    // observer, pointers or trace-dependent storage decisions.
+    template<math::Real T, class Scope>
+    [[nodiscard]] std::expected<void, GraphFailure> execute_observed(context ctx,
+            std::span<const std::span<const T>> inputs, std::span<T> output,
+            Scope& scope, std::uint64_t generation, std::uint64_t version) const noexcept {
+        if (!generation || !version) return std::unexpected(GraphFailure{status::invalid});
+        auto mark = [&](bool acquire, std::uint64_t id, std::size_t bytes) noexcept {
+            static_assert(noexcept(scope.acquire({id, version, generation}, bytes)) &&
+                          noexcept(scope.release({id, version, generation})));
+            if (acquire) scope.acquire({id, version, generation}, bytes);
+            else scope.release({id, version, generation});
+        };
+        return run<T,true>(ctx, inputs, output, {&mark,
+            [](void* data, bool acquire, std::uint64_t id, std::size_t bytes) noexcept {
+                (*static_cast<decltype(mark)*>(data))(acquire, id, bytes);
+            }});
+    }
 
     // Only the final node writes into the endpoint frame. Sending it is
     // separate, so a slow subscriber cannot monopolize a compute slot.

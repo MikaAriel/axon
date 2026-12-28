@@ -96,6 +96,8 @@ def _Execution(rt, arrays, order, changing, device, calls, tile_rows=None):
     # Mutable slots also serve as bounded scratch if an output aliases an input.
     host = copy(rt)
     host.device = "cpu"
+    # A fixed product receipt cannot be applied to a rebinding expression or tile.
+    host._adaptive = None
     shape = arrays[order[0]].shape[0], arrays[order[-1]].shape[1]
     dest = host._allocate(shape, arrays[0].dtype)
     data = []

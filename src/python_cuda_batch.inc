@@ -208,8 +208,33 @@ PyObject* reserve_batch(PyObject* obj, PyObject* args, PyObject* kwargs) {
     Py_RETURN_NONE;
 }
 
+PyObject* update_batch_weights(PyObject* obj, PyObject* args, PyObject* kwargs) {
+    static const char* names[]{"values", "offset", "expected_version", nullptr};
+    PyObject *values, *offset, *version;
+    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "OOO:update_weights",
+                                     const_cast<char**>(names), &values, &offset, &version)) return nullptr;
+    if (!PyLong_CheckExact(offset) || !PyLong_CheckExact(version))
+        throw TypeError("expected integer offset and expected_version");
+    auto first = PyLong_AsSize_t(offset);
+    if (PyErr_Occurred()) return nullptr;
+    auto expected = PyLong_AsUnsignedLongLong(version);
+    if (PyErr_Occurred()) return nullptr;
+    View input{};
+    if (!input.capture(values, NPY_FLOAT32)) return nullptr;
+    if (input.rank != 1) throw std::invalid_argument("expected a flat weight range");
+    const auto& plan = Box<BatchPlan>::get(obj);
+    std::uint64_t next;
+    {
+        WithoutGIL unlocked;
+        next = plan.pipeline->update_weights(expected, first,
+            {static_cast<const float*>(input.data), input.count});
+    }
+    return PyLong_FromUnsignedLongLong(next);
+}
+
 int add_pipeline(PyObject* module) {
     static PyMethodDef plans[]{
+        method<update_batch_weights>("update_weights", "Update idle B by FP32 element offset. Return the next version."),
         method<reserve_batch>("reserve_async", "Reserve private batch storage. transfer='duplex' uses three streams with two slots."),
         method<batch_run<false>>("execute", "Run distinct FP32 matrices and return every result."),
         method<batch_run<true>>("submit", "Snapshot inputs. Only wait() writes out. Drop the ticket to drain and discard."),

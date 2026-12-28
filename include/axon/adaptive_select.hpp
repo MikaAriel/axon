@@ -6,6 +6,7 @@
 #include <array>
 #include <climits>
 #include <optional>
+#include <string_view>
 
 namespace axon::hetero {
 
@@ -149,6 +150,148 @@ select(std::span<const Measured> samples, const Tuning& t) noexcept {
         if (proposed<best) { best=proposed; selected=i; }
     }
     return selected;
+}
+
+// One matched independent process per session. N includes the first result.
+// observed.setup_ns ends before call 1. total_ns is one direct wall interval
+// through consumption of result N. The warm median excludes call 1.
+enum class StartState { fresh, new_shape, reuse };
+using WorkloadKey = std::array<char,64>; // lowercase hex, exact layout / environment / budget digest
+struct TotalRun {
+    Measured candidate{};
+    std::uint64_t total_ns{}, first_ns{};
+    WorkloadKey key{};
+    std::uint64_t session{};
+    StartState state{};
+    bool direct{};
+    std::uint64_t warm_p50_ns{};
+};
+using TotalPair = std::array<TotalRun,2>; // baseline, proposed alternative
+struct TotalDecision {
+    bool accepted{};
+    std::string_view reason{};
+    std::optional<std::uint64_t> break_even_calls{};
+};
+
+// Diagnostic only. Both start costs include the first completed call.
+// Return the earliest strictly cheaper integer N, or no estimate.
+[[nodiscard]] inline std::optional<std::uint64_t>
+break_even_calls(std::uint64_t base_start, std::uint64_t alt_start,
+                 std::uint64_t base_warm, std::uint64_t alt_warm) noexcept {
+    for (auto ns:{base_start,alt_start,base_warm,alt_warm})
+        if (!ns || ns>ranking::max_ns) return {};
+    if (base_warm<=alt_warm) return {};
+    if (alt_start<base_start) return 1;
+    const auto repeats=(alt_start-base_start)/(base_warm-alt_warm);
+    if (repeats>ranking::max_ns-2) return {};
+    return repeats+2;
+}
+
+namespace ranking {
+// Compare fractions by Euclidean division, avoiding cross-products of ns.
+struct Ratio {
+    Ns num, den;
+    bool operator<(Ratio rhs) const noexcept {
+        auto [a,b]=*this;
+        auto [c,d]=rhs;
+        while (true) {
+            if (a/b!=c/d) return a/b<c/d;
+            a%=b;
+            c%=d;
+            if (!a || !c) return !a && c;
+            // a/b < c/d iff d/c < b/a for nonzero remainders
+            std::swap(a,d);
+            std::swap(b,c);
+        }
+    }
+};
+
+// Median of paired held-out totals must be <= 9/10. Given both ratios
+// below one, this means the two middle *savings* sum to >= 1/5. If
+// neither exceeds 1/5 it is safe to multiply each numerator by five.
+inline bool enough_gain(std::span<const TotalPair> holdout) noexcept {
+    std::array<Ratio,32> ratios{};
+    for (std::size_t i=0; i<holdout.size(); ++i)
+        ratios[i]={holdout[i][1].total_ns,holdout[i][0].total_ns};
+    std::sort(ratios.begin(),ratios.begin()+holdout.size());
+    const auto x=ratios[(holdout.size()-1)/2], y=ratios[holdout.size()/2];
+    const Ns u=x.den-x.num, v=y.den-y.num;
+    if (u>x.den/5 || v>y.den/5) return true;
+    return !(Ratio{u*5,x.den}<Ratio{y.den-v*5,y.den});
+}
+
+inline bool timing_ok(const TotalRun& r, Ns calls) noexcept {
+    const auto& o=r.candidate.observed;
+    if (r.candidate.n!=calls || !r.first_ns || r.total_ns>max_ns || r.total_ns<o.setup_ns)
+        return false;
+    const auto elapsed=r.total_ns-o.setup_ns;
+    if (elapsed<std::max(r.first_ns,o.p99_ns)) return false;
+    if (calls==1) return !r.warm_p50_ns && r.first_ns==o.p50_ns && o.p50_ns==o.p99_ns;
+    return elapsed-r.first_ns>=std::max(calls-1,r.warm_p50_ns);
+}
+
+inline bool same_plan(const Measured& a, const Measured& b) noexcept {
+    const auto& x=a.shape;
+    const auto& y=b.shape;
+    const auto& p=a.observed.placement;
+    const auto& q=b.observed.placement;
+    return a.route==b.route && x.rows==y.rows && x.inner==y.inner && x.columns==y.columns &&
+        x.bits==y.bits && p.cpu_rows==q.cpu_rows && p.exchange==q.exchange &&
+        p.schedule==q.schedule && p.lt==q.lt && p.cpu_provider==q.cpu_provider;
+}
+} // namespace ranking
+
+// Additional conservative gate after the existing score. Train and holdout
+// are disjoint, with at most 48 pairs. No allocation, dispatch or persistence.
+[[nodiscard]] inline TotalDecision
+assess_total(std::span<const TotalPair> train, std::span<const TotalPair> holdout,
+             const WorkloadKey& key, StartState state, const Tuning& t) noexcept {
+    using namespace ranking;
+    if (!t.tune || t.realtime) return {false,"disabled"};
+    const auto& cap=t.limits;
+    if (state<StartState::fresh || state>StartState::reuse ||
+        !std::all_of(key.begin(),key.end(),[](char c){
+            return (c>='0' && c<='9') || (c>='a' && c<='f');
+        }) || !t.calls || t.calls>max_ns || t.deadline_ns>max_ns ||
+        std::max({cap.cpu_bytes,cap.device_bytes,cap.pinned_bytes,cap.physical_bytes,t.bar_bytes})==SIZE_MAX ||
+        cap.pinned_bytes>max_ns || cap.device_bytes>max_ns || t.bar_bytes>max_ns)
+        return {false,"invalid_request"};
+    if (train.empty() || train.size()>16 || holdout.size()<6 || holdout.size()>32)
+        return {false,"insufficient_sessions"};
+    if (t.calls<(99/holdout.size())+1) return {false,"insufficient_tail"};
+    std::array<Ns,48> seen{};
+    std::optional<Ns> crossing=0;
+    for (std::size_t i=0; i<train.size()+holdout.size(); ++i) {
+        const auto& pair=i<train.size() ? train[i] : holdout[i-train.size()];
+        const auto& [a,b]=pair;
+        if (a.key!=key || b.key!=key || a.state!=state || b.state!=state) return {false,"identity"};
+        if (!a.session || a.session>max_ns || a.session!=b.session ||
+            std::find(seen.begin(),seen.begin()+i,a.session)!=seen.begin()+i) return {false,"session"};
+        seen[i]=a.session;
+        if (!a.direct || !b.direct) return {false,"indirect"};
+        const auto tail=score(b.candidate,t);
+        if (!tail || !score(a.candidate,t)) return {false,"ineligible"};
+        if (!timing_ok(a,t.calls) || !timing_ok(b,t.calls)) return {false,"invalid_timing"};
+        if (a.candidate.route==b.candidate.route) return {false,"same_route"};
+        if (!same_plan(a.candidate,train.front()[0].candidate) ||
+            !same_plan(b.candidate,train.front()[1].candidate)) return {false,"route_drift"};
+        const auto& base=a.candidate.observed;
+        const auto& alt=b.candidate.observed;
+        if (i<train.size() && crossing) {
+            const auto n=break_even_calls(base.setup_ns+a.first_ns,alt.setup_ns+b.first_ns,
+                                          a.warm_p50_ns,b.warm_p50_ns);
+            if (n) crossing=std::max(*crossing,*n);
+            else crossing.reset();
+        }
+        if (t.deadline_ns && (b.candidate.misses || std::max(*tail,b.first_ns)>t.deadline_ns))
+            return {false,"deadline",crossing};
+        if (b.total_ns>=a.total_ns) return {false,"total",crossing};
+        if (alt.p99_ns>base.p99_ns) return {false,"p99",crossing};
+        const std::array<Measured,2> samples{a.candidate,b.candidate};
+        if (select(samples,t)!=1) return {false,"proposal",crossing};
+    }
+    if (!enough_gain(holdout)) return {false,"insufficient_gain",crossing};
+    return {true,"qualified",crossing};
 }
 
 } // namespace axon::hetero

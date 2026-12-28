@@ -144,6 +144,18 @@ class Runtime:
             require(path.is_dir() and path.stat().st_uid == os.geteuid()
                     and not path.stat().st_mode & 0o022, "use an existing private cache directory")
             directory = str(path)
+        self._adaptive = None
+        if not isinstance(profile, (str, os.PathLike, type(None))):
+            from axon_adaptive import Profiles, _ProfileIndex
+            if type(profile) is Profiles:
+                require(device == "cpu" and policy == "auto" and not realtime and
+                        deadline_us is None and not (directory or cache_only or calibrate
+                        or tune_kernels or prepare_budget_us or gpu_profile is not None),
+                        "adaptive profiles require a plain CPU runtime")
+                self._adaptive = _ProfileIndex(profile, 1)
+                self._reload_lock = Lock()
+                self._adaptive_first = True
+                profile = "off"
         self._contexts = {}
         self._panel_cache = OrderedDict()
         self._resident_cache = OrderedDict()
@@ -221,6 +233,22 @@ class Runtime:
         else:
             self._policy = policy
             self.profile_status = policy["scope"]
+
+    @property
+    def adaptive_status(self):
+        """Current in-memory snapshot. Selection belongs to each native plan."""
+        idx = self._adaptive
+        return (dict(status="off", generation=0, rules=0) if idx is None else
+                dict(status=idx.reason, generation=idx.generation, rules=len(idx.routes)))
+
+    def reload_adaptive(self):
+        """Publish one new generation for future prepares, including empty fallback."""
+        require(self._adaptive is not None, "adaptive profiles are disabled")
+        from axon_adaptive import _ProfileIndex
+        with self._reload_lock:
+            idx = self._adaptive
+            self._adaptive = _ProfileIndex(idx.config, idx.generation + 1)
+            return self.adaptive_status
 
     def _hardware(self):
         import axon
@@ -559,6 +587,15 @@ class Runtime:
         import numpy as np
         start = perf_counter_ns()
         self.last_selection = self._last_panel = None
+        index = self._adaptive
+        if index is not None:
+            # Direct does not create a CPU context. Claim the first prepare
+            # once, including concurrent attempts. Reload never resets it.
+            with self._expression_lock:
+                phase = "new_shape" if self._contexts else "fresh" if self._adaptive_first else None
+                self._adaptive_first = False
+            if out is None or device is not None or phase is None:
+                index = None
         constant = b if isinstance(b, Constant) else None
         if constant is not None:
             require(constant._owner is self._identity, "constant belongs to a different Runtime")
@@ -653,6 +690,11 @@ class Runtime:
         selected = None
         reuse_only = False
         reason = "constant" if panel_details else ("realtime" if self.realtime else skipped or "explicit")
+        if (index is not None and index.routes and method == "auto" and provider is None and
+                constant is None and pack_b is None and tuning_costs is None and target == "cpu"):
+            route = index.lookup(self, a, b, out, expected_calls, phase)
+            if route:
+                method, provider, reason = route, "axon", "adaptive_total"
         if method == "auto":
             rule = self._match(a, b, out) if provider is None else None
             if rule and expected_calls <= rule["counts"][-1]:
@@ -761,7 +803,8 @@ class Runtime:
         steps = []
         for i, b in enumerate(operands[1:]):
             dest = out if i == len(sizes) else scratch[i % 2][:sizes[i]].reshape(a.shape[0], b.shape[1])
-            step = self.prepare_matmul(a, b, dest, provider=provider, expected_calls=expected_calls)
+            step = self.prepare_matmul(a, b, dest, provider=provider, expected_calls=expected_calls,
+                                       device="cpu")
             steps.append(step)
             a = step.out
         graph = axon.graph(steps)

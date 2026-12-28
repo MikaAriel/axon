@@ -18,6 +18,7 @@ import _axon_planner
 import _axon_resident
 import axon_execution
 import axon_adaptive
+import axon_duplex
 
 
 class InstalledWheel(unittest.TestCase):
@@ -27,7 +28,7 @@ class InstalledWheel(unittest.TestCase):
                    if ".dist-info" not in f.parts[0] and "__pycache__" not in f.parts}
         modules = (axon, axon_frames, _axon_environment, _axon_gpu, _axon_runtime, _axon_streaming,
                    _axon_transfer, _axon_policy, _axon_panels, _axon_planner, _axon_resident,
-                   axon_execution, axon_adaptive)
+                   axon_execution, axon_adaptive, axon_duplex)
         expected = {Path(module.__file__).resolve() for module in modules}
         expected.add(Path(axon.__file__).with_name("libaxon_math.so").resolve())
         self.assertEqual(payload, expected)

@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, KW_ONLY
 import fcntl
+from functools import lru_cache
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -23,7 +25,7 @@ MAX_CANDIDATES = 16
 MAX_BYTES = 16384
 MAX_TTL = 7 * 86400
 HOST = {"cpu", "cpu1", "cpu2", "cpu4", "blas1", "blas2", "blas4", "direct", "prepared"}
-ROUTES = HOST | {"staged", "dma", "pinned", "mapped", "zero_copy", "gdr", "split", "reuse", "lt"}
+ROUTES = HOST | {"staged", "dma", "pinned", "duplex", "mapped", "zero_copy", "gdr", "split", "reuse", "lt"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,9 +81,9 @@ def _admit(c, pinned, device, bar):
             integer(c.tail_ns()) and c.pinned_bytes <= pinned and
             c.device_bytes <= device and c.bar_bytes <= bar):
         return False
-    if c.route in {"mapped", "zero_copy", "pinned", "staged"} and not c.pinned_bytes:
+    if c.route in {"mapped", "zero_copy", "pinned", "staged", "duplex"} and not c.pinned_bytes:
         return False
-    if c.route in {"dma", "lt", "split", "gdr", "reuse", "pinned", "staged"} and not c.device_bytes:
+    if c.route in {"dma", "lt", "split", "gdr", "reuse", "pinned", "staged", "duplex"} and not c.device_bytes:
         return False
     if c.route in HOST and c.device_bytes:
         return False
@@ -116,6 +118,133 @@ def choose(baseline, candidates, *, calls, pinned_bytes, device_bytes, bar_bytes
         if c.cost(calls) < best.cost(calls):
             best = c
     return best
+
+
+@dataclass(frozen=True, slots=True)
+class TotalRun:
+    """One matched process session. candidate.n counts the first call.
+
+    Measure total on a single clock through consumption of the last result.
+    setup ends before call 1. p50/p99 cover all N calls. warm_p50 excludes
+    call 1 and is optional, for the break-even diagnostic only.
+    """
+    candidate: Candidate
+    total_ns: int
+    first_ns: int
+    key: str
+    session: int
+    state: str
+    _: KW_ONLY
+    direct: bool = True
+    warm_p50_ns: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class TotalDecision:
+    accepted: bool
+    reason: str
+    break_even_calls: int | None = None
+
+
+def break_even_calls(base_start_ns, alt_start_ns, base_warm_ns, alt_warm_ns):
+    """First strictly faster N, using setup + first + (N - 1) * warm p50.
+
+    An estimate for choosing subsequent experiments. Missing warm samples,
+    nonpositive savings and unrepresentable crossings have no estimate.
+    """
+    if (not all(integer(x, 1) for x in
+                (base_start_ns, alt_start_ns, base_warm_ns, alt_warm_ns))
+            or base_warm_ns <= alt_warm_ns):
+        return None
+    if alt_start_ns < base_start_ns:
+        return 1
+    n = (alt_start_ns-base_start_ns)//(base_warm_ns-alt_warm_ns) + 2
+    return n if integer(n) else None
+
+
+def _timing_ok(run, calls):
+    c = run.candidate
+    if not (integer(run.first_ns, 1) and integer(run.total_ns, 1) and
+            integer(run.warm_p50_ns) and c.n == calls):
+        return False
+    elapsed = run.total_ns - c.setup_ns
+    if elapsed < max(run.first_ns, c.p99_ns):
+        return False
+    if calls == 1:
+        return not run.warm_p50_ns and run.first_ns == c.p50_ns == c.p99_ns
+    return elapsed - run.first_ns >= max(calls-1, run.warm_p50_ns)
+
+
+def assess_total(train, holdout, *, key, state, calls, pinned_bytes, device_bytes, bar_bytes=0,
+                 mode="off", realtime=False, deadline_ns=None):
+    """Veto a proposal using independent paired end-to-end measurements.
+
+    Each item is (baseline, alternative), both TotalRun. Callers attest
+    independent processes, balanced order and exact workload identity.
+    The diagnostic crossing uses training sessions only. Never launches work,
+    writes a profile, or enables a route by default.
+    """
+    if mode != "tune" or realtime is not False:
+        return TotalDecision(False, "disabled")
+    if (not valid_hash(key) or state not in ("fresh", "new_shape", "reuse")
+            or not integer(calls, 1) or not all(integer(x) for x in
+            (pinned_bytes, device_bytes, bar_bytes))
+            or not (deadline_ns is None or integer(deadline_ns, 1))):
+        return TotalDecision(False, "invalid_request")
+    if (type(train) not in (list, tuple) or type(holdout) not in (list, tuple)
+            or not 1 <= len(train) <= MAX_CANDIDATES or not 6 <= len(holdout) <= 32):
+        return TotalDecision(False, "insufficient_sessions")
+    if calls * len(holdout) < 100:
+        return TotalDecision(False, "insufficient_tail")
+    seen = set()
+    routes = None
+    crossing = 0
+    for index, pair in enumerate((*train, *holdout)):
+        if (type(pair) not in (list, tuple) or len(pair) != 2 or
+                not all(type(r) is TotalRun and type(r.candidate) is Candidate for r in pair)):
+            return TotalDecision(False, "invalid_run")
+        a, b = pair
+        if any(r.key != key or r.state != state for r in pair):
+            return TotalDecision(False, "identity")
+        if (not all(integer(r.session, 1) for r in pair) or a.session != b.session
+                or a.session in seen):
+            return TotalDecision(False, "session")
+        seen.add(a.session)
+        if any(r.direct is not True for r in pair):
+            return TotalDecision(False, "indirect")
+        if not all(_admit(r.candidate, pinned_bytes, device_bytes, bar_bytes) for r in pair):
+            return TotalDecision(False, "ineligible")
+        if not all(_timing_ok(r, calls) for r in pair):
+            return TotalDecision(False, "invalid_timing")
+        base, alt = a.candidate, b.candidate
+        if base.route == alt.route:
+            return TotalDecision(False, "same_route")
+        if routes is not None and routes != (base.route, alt.route):
+            return TotalDecision(False, "route_drift")
+        routes = base.route, alt.route
+        if index < len(train):
+            n = break_even_calls(base.setup_ns+a.first_ns, alt.setup_ns+b.first_ns,
+                                 a.warm_p50_ns, b.warm_p50_ns)
+            crossing = max(crossing, n) if crossing is not None and n is not None else None
+        if deadline_ns is not None and (alt.misses or max(b.first_ns, alt.tail_ns()) > deadline_ns):
+            return TotalDecision(False, "deadline", crossing)
+        if b.total_ns >= a.total_ns:
+            return TotalDecision(False, "total", crossing)
+        if alt.route == "duplex" and (base.route != "pinned" or
+                alt.pinned_bytes < base.pinned_bytes or alt.device_bytes < base.device_bytes or
+                b.total_ns*10 > a.total_ns*9):
+            return TotalDecision(False, "duplex_gain", crossing)
+        if alt.p99_ns > base.p99_ns:
+            return TotalDecision(False, "p99", crossing)
+        if choose(base, [alt], mode="tune", calls=calls, pinned_bytes=pinned_bytes,
+                  device_bytes=device_bytes, bar_bytes=bar_bytes, deadline_ns=deadline_ns) is not alt:
+            return TotalDecision(False, "proposal", crossing)
+    # Exact median paired ratio. No floating-point rounding near 0.9.
+    from fractions import Fraction
+    ratios = sorted(Fraction(b.total_ns, a.total_ns) for a, b in holdout)
+    if 5 * (ratios[(len(ratios)-1)//2] + ratios[len(ratios)//2]) > 9:
+        return TotalDecision(False, "insufficient_gain", crossing)
+    return TotalDecision(True, "qualified", crossing)
 
 
 def workload_key(*, app, graph, dtype, shape, workload, device, driver, abi, topology,
@@ -202,6 +331,7 @@ def _qualify(row, limits, now):
                 all(type(r) is dict and r.keys() == Candidate.__dataclass_fields__.keys()
                     for r in samples), "invalid candidates")
         base, alt = (Candidate(**r) for r in samples)
+        require("duplex" not in (base.route, alt.route), "duplex needs measured totals")
         require(choose(base, [alt], mode="tune", **limits) is alt and alt.n >= 100,
                 "unverified choice or insufficient samples")
         require(pair is None or pair == (base.route, alt.route), "routes differ on holdout")
@@ -228,6 +358,11 @@ def publish(root, key, baseline, candidates, *, train_id, holdout_id, holdout, c
         _qualify(row, limits, now)
     except ValueError:
         return None
+    _save_generation(root, key, row)
+    return winner.route
+
+
+def _save_generation(root, key, row):
     fd = _open_root(root)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
@@ -238,7 +373,6 @@ def publish(root, key, baseline, candidates, *, train_id, holdout_id, holdout, c
         _write(fd, key, row, previous)
     finally:
         os.close(fd)
-    return winner.route
 
 
 def resolve(root, key, baseline, *, allowed, calls, pinned_bytes, device_bytes, bar_bytes=0,
@@ -277,6 +411,109 @@ def rollback(root, key, *, mode="off"):
         return True
     finally:
         os.close(fd)
+
+
+TOTAL_SCHEMA = "axon.adaptive.total.1"
+
+
+def _total_key(key, state):
+    require(valid_hash(key) and state in ("fresh", "new_shape", "reuse"), "invalid total key")
+    return digest([TOTAL_SCHEMA, key, state])
+
+
+# A bounded two-generation store. The field order belongs to TOTAL_SCHEMA.
+# Keep the direct evidence and every safety check when compressing paired rows.
+def _pack_total(run):
+    return [run.total_ns, run.first_ns, run.warm_p50_ns, run.direct, *asdict(run.candidate).values()]
+
+
+def _qualify_total(row, key, limits, now):
+    require(type(row) is dict and row.keys() == {"schema", "key", "created", "ttl", "limits",
+            "train", "holdout"} and row["schema"] == TOTAL_SCHEMA and row["key"] == key
+            and valid_hash(key) and integer(row["created"], 1) and integer(row["ttl"], 1)
+            and row["ttl"] <= MAX_TTL and row["created"] <= now < row["created"] + row["ttl"],
+            "total profile expired or changed")
+    request = row["limits"]
+    require(type(request) is dict and request.keys() == {"state", "calls", "pinned_bytes",
+            "device_bytes", "bar_bytes", "deadline_ns"} and request == limits and
+            all(type(v) is type(limits[k]) for k, v in request.items()), "limits changed")
+    state = request["state"]
+    fields = Candidate.__dataclass_fields__
+
+    def unpack(data, session):
+        require(type(data) is list and len(data) == 4 + len(fields), "malformed evidence")
+        c = Candidate(**dict(zip(fields, data[4:])))
+        return TotalRun(c, data[0], data[1], key, session, state,
+                        warm_p50_ns=data[2], direct=data[3])
+
+    def pairs(rows, count):
+        require(type(rows) is list and len(rows) <= count and
+                all(type(p) is list and len(p) == 3 for p in rows), "invalid session count")
+        return [(unpack(a, s), unpack(b, s)) for s, a, b in rows]
+
+    train = pairs(row["train"], MAX_CANDIDATES)
+    holdout = pairs(row["holdout"], 32)
+    result = assess_total(train, holdout, key=key, mode="tune", **request)
+    require(result.accepted, result.reason)
+    return train[0][0].candidate.route, train[0][1].candidate.route
+
+
+def publish_total(root, key, train, holdout, *, state, calls, pinned_bytes, device_bytes,
+                  bar_bytes=0, mode="off", realtime=False, deadline_ns=None, ttl_s=3600):
+    """Save paired, measured elapsed times for this workload and start state only."""
+    limits = dict(state=state, calls=calls, pinned_bytes=pinned_bytes, device_bytes=device_bytes,
+                  bar_bytes=bar_bytes, deadline_ns=deadline_ns)
+    if (mode != "tune" or realtime is not False or not integer(ttl_s, 1) or ttl_s > MAX_TTL
+            or type(train) not in (list, tuple) or type(holdout) not in (list, tuple)
+            or len(train) > MAX_CANDIDATES or len(holdout) > 32):
+        return None
+
+    def freeze(rows):
+        return tuple(tuple(p) if type(p) in (list, tuple) and len(p) == 2 else () for p in rows)
+
+    train, holdout = freeze(train), freeze(holdout)
+    if not assess_total(train, holdout, key=key, mode=mode, **limits).accepted:
+        return None
+
+    def pack(rows):
+        return [[a.session, _pack_total(a), _pack_total(b)] for a, b in rows]
+
+    now = int(time.time())
+    row = dict(schema=TOTAL_SCHEMA, key=key, created=now, ttl=ttl_s, limits=limits,
+               train=pack(train), holdout=pack(holdout))
+    if len(json.dumps(row, separators=(",", ":"))) > (MAX_BYTES-512)//2:
+        return None
+    _, winner = _qualify_total(row, key, limits, now)
+    _save_generation(root, _total_key(key, state), row)
+    return winner
+
+
+def resolve_total(root, key, baseline, *, allowed, state, calls, pinned_bytes, device_bytes,
+                  bar_bytes=0, mode="off", realtime=False, deadline_ns=None):
+    """Recheck all paired evidence and live route eligibility at preparation."""
+    if (mode != "apply" or realtime is not False or type(allowed) not in
+            (list, tuple, set, frozenset) or len(allowed) > len(ROUTES)):
+        return baseline
+    try:
+        storage = _total_key(key, state)
+        fd = _open_root(root)
+        try:
+            row = _read(fd, storage)["current"]
+        finally:
+            os.close(fd)
+        limits = dict(state=state, calls=calls, pinned_bytes=pinned_bytes, device_bytes=device_bytes,
+                      bar_bytes=bar_bytes, deadline_ns=deadline_ns)
+        base, winner = _qualify_total(row, key, limits, int(time.time()))
+        if base == baseline and base in allowed and winner in allowed:
+            return winner
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError, OverflowError, RecursionError):
+        pass
+    return baseline
+
+
+def rollback_total(root, key, state, *, mode="off"):
+    """Restore the previous measured-total generation for one start state."""
+    return mode == "apply" and rollback(root, _total_key(key, state), mode=mode)
 
 
 def analyze(events, *, seen, dropped, transient=(), copy_ns=None):
@@ -469,6 +706,12 @@ def cuda_key(rt, *, app, graph, dtype, shape, workload, calls, version=1,
                         topology=digest(data["topology"]), calls=calls, version=version)
 
 
+@lru_cache(maxsize=1)
+def _policy_id():
+    return digest([sha256(Path(p).read_bytes()).hexdigest() for p in
+                   (__file__, Path(__file__).with_name("axon_execution.py"))])
+
+
 def matmul_key(rt, a, b, out, *, app, calls, version=1):
     """Exact prebound CPU product. No host addresses or array data are serialized."""
     import numpy as np
@@ -494,8 +737,8 @@ def matmul_key(rt, a, b, out, *, app, calls, version=1):
         import axon
         from _axon_environment import get_environment
         device = get_environment(axon, np)["hardware_key"]
-    env = (host_conditions(), extension_id(), source_id(), rt._budgets, rt._limit,
-           rt.pool is not None)
+    env = (host_conditions(), extension_id(), source_id(), _policy_id(), rt._budgets, rt._limit,
+           rt._cache_size, rt.pool is not None)
     return workload_key(app=app, graph=digest(["matmul", _layout(a, b, out), "fixed", "caller"]),
                         dtype="f32" if a.itemsize == 4 else "f64",
                         shape=(*a.shape, b.shape[1]), workload="cpu_matmul", device=device,
@@ -591,3 +834,114 @@ def observe_plan(plan, *, capacity=1024, sample_every=1, op=1):
     require(all(type(n) is int and n > 0 for n in (capacity, sample_every, op)),
             "positive integer trace options required")
     return axon._observe_plan(plan, capacity, sample_every, op)
+
+
+@dataclass(frozen=True, slots=True)
+class Profiles:
+    """Opt in at Runtime construction. Only fixed, caller-owned CPU products.
+
+    Use a dedicated private directory. Files are inspected on construction
+    and explicit reload only. Publish/rollback followed by reload changes
+    future bindings. Existing plans keep their original method.
+    """
+    root: os.PathLike | str
+    app: str
+    version: int = 1
+
+    def __post_init__(self):
+        require(type(self.app) is str and 0 < len(self.app) <= 512 and
+                self.app.strip().lower() not in ("", "unknown", "n/a", "none")
+                and integer(self.version, 1), "invalid profile identity")
+        object.__setattr__(self, "root", Path(self.root).absolute())
+
+
+class _ProfileIndex:
+    """Bounded, Runtime-local generation. Retain neither file data nor tensors."""
+    __slots__ = ("config", "generation", "routes", "reason", "_memo", "_pid", "_requests")
+    _invalid = (OSError, KeyError, ValueError, TypeError, RuntimeError, AttributeError,
+                OverflowError, IndexError, ArithmeticError)
+
+    def __init__(self, config, generation):
+        from types import MappingProxyType
+        self.config, self.generation = config, generation
+        self._pid = os.getpid()
+        self._memo = {}
+        try:
+            fd = _open_root(config.root)
+            try:
+                rows = self._scan(fd)
+            finally:
+                os.close(fd)
+            self.reason = "loaded" if rows else "empty"
+        except self._invalid:
+            rows = {}
+            self.reason = "unavailable"
+        self.routes = MappingProxyType(rows)
+        self._requests = frozenset((s, n) for _, s, n in rows)
+
+    @staticmethod
+    def _scan(fd):
+        rows = {}
+        now = int(time.time())
+        # Bound the directory walk as well as the decoded payload. No blocking
+        # lock on a publisher. Concurrent publication requires another reload.
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        with os.scandir(fd) as entries:
+            for count, entry in enumerate(entries, 1):
+                require(count <= min(128, (2 << 20) // MAX_BYTES), "profile index limit")
+                if not entry.name.endswith(".json"):
+                    continue
+                token = entry.name[:-5]
+                row = _read(fd, token)["current"]
+                if type(row) is not dict or row.get("schema") != TOTAL_SCHEMA:
+                    continue
+                request, key = row["limits"], row["key"]
+                state, calls = request["state"], request["calls"]
+                if state not in ("fresh", "new_shape") or any(
+                        request[k] != 0 for k in ("pinned_bytes", "device_bytes", "bar_bytes")):
+                    continue
+                require(_total_key(key, state) == token, "misfiled profile")
+                if integer(row["created"]) and integer(row["ttl"]) and now >= row["created"] + row["ttl"]:
+                    continue
+                limits = dict(state=state, calls=calls, pinned_bytes=0, device_bytes=0,
+                              bar_bytes=0, deadline_ns=None)
+                base, winner = _qualify_total(row, key, limits, now)
+                if base == "cpu" and winner == ("prepared" if calls == 1 else "direct"):
+                    rows[key, state, calls] = (row["created"], row["created"]+row["ttl"], winner)
+        return rows
+
+    def lookup(self, rt, a, b, out, calls, state):
+        if not self.routes or os.getpid() != self._pid:
+            return None
+        import numpy as np
+        # The descriptor digest deliberately omits addresses. Check the
+        # binding contract even for repeated offsets and cached misses.
+        if (rt.device != "cpu" or rt.realtime or rt.deadline_us is not None or
+                rt.policy != "auto" or rt.profile_status != "disabled" or rt._only or
+                rt._calibrate or rt._tune or rt._directory or rt._budgets[0] or
+                a.ndim != 2 or b.ndim != 2 or out.ndim != 2 or not out.flags.writeable or
+                not all(x.flags.c_contiguous and x.flags.aligned for x in (a, b, out)) or
+                np.shares_memory(a, out) or np.shares_memory(b, out)):
+            return None
+        try:
+            if (state, calls) not in self._requests:
+                return None
+            dynamic = (state, calls, rt._budgets, rt._limit, rt._cache_size, rt.pool is not None,
+                       frozenset(os.sched_getaffinity(0)),
+                       tuple(os.getenv(k) for k in ("OMP_NUM_THREADS", "MKL_NUM_THREADS",
+                                                    "OPENBLAS_NUM_THREADS")),
+                       tuple((x.shape, x.strides, x.dtype.str, x.__array_interface__["data"][0] % 64)
+                             for x in (a, b, out)))
+            item = self._memo.get(dynamic, False)
+            if item is False:
+                key = matmul_key(rt, a, b, out, app=self.config.app,
+                                 version=self.config.version, calls=calls)
+                if len(self._memo) >= 128:
+                    self._memo.clear()
+                item = self.routes.get((key, state, calls))
+                self._memo[dynamic] = item
+            if item and item[0] <= int(time.time()) < item[1]:
+                return item[2]
+        except self._invalid:
+            pass
+        return None
