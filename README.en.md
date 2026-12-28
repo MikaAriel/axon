@@ -16,19 +16,20 @@
 </p>
 
 <p align="center">
-  <strong>AXON</strong> is a C++23 framework for recurring work on Linux boards and servers. Prepare buffers and a computation plan once, update the inputs each cycle and run the same plan. GPU, network and database modules are optional.
-  Python applications can pass NumPy arrays to AXON and process many rows in a single call.
+  <strong>AXON</strong> is a C++23 framework for applications that repeat the same computations on Linux boards and servers.<br>
+  In Python, you supply NumPy arrays for inputs and outputs. The C++ runtime reuses the execution plan and workspace across calls.
 </p>
 
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
   <a href="#python-and-numpy">Python</a> ·
   <a href="#modules">Modules</a> ·
-  <a href="#databases">Databases</a> ·
+  <a href="#memory-layout-and-execution-order">Memory and execution order</a> ·
+  <a href="#cuda-data-transfers">CUDA</a> ·
+  <a href="#heterogeneous-and-distributed-execution">Heterogeneous and distributed execution</a> ·
   <a href="#build">Build</a> ·
-  <a href="#tested-hardware">Tested hardware</a> ·
-  <a href="#profiles">Profiles</a> ·
-  <a href="#create-an-rt-profile-for-a-device">Device RT profiles</a>
+  <a href="#tested-hardware">Hardware</a> ·
+  <a href="#profiles">Profiles</a>
 </p>
 
 <p align="center">
@@ -39,6 +40,35 @@
 </p>
 
 ## Quick start
+
+| What you want to do | Start with | What AXON reuses |
+|---|---|---|
+| Evaluate the same expression on new NumPy arrays | [`rt.prepare(lambda x, w: x @ w, …)`](#python-and-numpy) | Operation order, workspace and selected constants |
+| Update values in fixed arrays | [`rt.prepare_matmul`](#fixed-buffers-and-fft), `rt.prepare_chain` | Input and output bindings, intermediate buffers |
+| Process frames at regular intervals in C++ | [`Runtime::prepare_gemv`](#cpp-sdk), [`SlotWorker`](docs/rt-slots.ko.md) | Numerical plans, fixed slots and memory pools |
+| Keep weights on the GPU while changing inputs | [`rt.prepare_cuda_slots`](#cuda-data-transfers) | GPU arrays, transfer buffers and execution streams |
+| Send requests between processes or servers | [`Peer`, `Server`](#transport) | Request slots and channels |
+| Move database writes off a periodic task’s thread | [`db::Worker`](#databases) | Fixed slots and database connections |
+
+### Install the Python package
+
+On Linux, install CPython 3.10 or later, the matching development headers and a C++23 compiler. Run the following commands from the repository root. The distribution is called `axon-runtime`. Use `import axon` in Python.
+
+```bash
+python3 -m venv .venv
+. .venv/bin/activate
+CMAKE_BUILD_PARALLEL_LEVEL=2 python -m pip install .
+python -m pip check
+```
+
+The [CPU wheel](docs/install-python.ko.md) uses NumPy 2.x, built-in CPU kernels and local workers. Choose a [CMake build](#build) if you need CUDA, external BLAS libraries, oneTBB or gRPC.
+
+<a id="cpp-sdk"></a>
+
+### C++ SDK
+
+<details>
+<summary>Install the CPU SDK and run a matrix–vector product</summary>
 
 Use Linux, CMake 3.20 or later, and a C++23 compiler and standard library. From the AXON repository root, install the CPU SDK in `build/sdk` without gRPC and inspect the available CPUs and instruction sets.
 
@@ -91,97 +121,67 @@ cmake --build build/demo --parallel 2
 
 Reuse `plan` for the same matrix dimensions and layout. `numeric_only` skips integer calibration and oneTBB initialization. Omit it for parallel batches.
 
+</details>
+
 ## Python and NumPy
 
-Python controls the workflow and AXON's CPython extension operates on NumPy arrays. For example, to apply the same weights to three readings from each of 256 sensors, pass the whole matrix in one call. AXON reads the inputs directly and writes into the output array you provide.
-
-For the built-in CPU kernels on Linux, install the [Python package](docs/install-python.ko.md) from the AXON source root. Use CPython 3.10 or later with its development headers and a C++23 compiler. The package installs NumPy 2.x.
-
-```bash
-python3 -m venv .venv
-. .venv/bin/activate
-CMAKE_BUILD_PARALLEL_LEVEL=2 python -m pip install .
-```
-
-For CUDA or external BLAS providers, enable the required modules in a [CMake build](docs/python.ko.md#빌드와-설치).
+Use `axon.matmul(x, w, out=out)` for a single product. If you repeat the computation for each frame, **prepare the plan outside the loop**. This example applies the same weights to three readings from each of 256 sensors. One call processes all rows, even when the input array changes address between frames.
 
 ```python
 import axon
 import numpy as np
 
+rt = axon.Runtime(device="cpu")
+x = np.ones((256, 3), dtype=np.float32)
+w = np.array([[1], [2], [3]], dtype=x.dtype)
+out = np.empty((256, 1), dtype=x.dtype)
+plan = rt.prepare(lambda x, w: x @ w, x, w, constants=(1,), expected_calls=1000)
+
+for frame in (x, 2 * x):
+    plan(frame, out=out)
+    print(out[0, 0])  # 6.0, 12.0
+```
+
+- `constants=(1,)` takes a snapshot of the second argument when you prepare the plan. If the weights also change, omit this option and call `plan(frame, w, out=out)`. Set `expected_calls` to the expected number of calls to guide plan selection.
+- `prepare` supports two-dimensional matrix products evaluated from left to right. It cannot compile arbitrary Python functions. On the CPU, C++ checks shapes, data types, alignment and output writability, then releases the GIL for the computation.
+- Use aligned, C-contiguous arrays with native-endian `float32` or `float64` elements. The expression plan copies a variable input into its workspace only if that input overlaps the output. Check `plan.transfer_stats["last_snapshot_bytes"]` for the number of bytes copied.
+- If you omit `out`, the next call overwrites the default output. Keep the arrays alive and unchanged during execution. Use separate plans and outputs for concurrent calls.
+
+[Input and output requirements](docs/python-boundary.ko.md) · [Automatic device selection](docs/automatic-runtime.ko.md) · [Write directly into a frame](docs/cpu-frames.ko.md)
+
+### Fixed buffers and FFT
+
+When array addresses stay fixed, bind the inputs and outputs once. Each `execute()` call uses the same arrays. Here a single array borrowed from a pool serves as both the matrix product output and the real FFT input.
+
+```python
+import axon
+import numpy as np
+
+rt = axon.Runtime(device="cpu")
 a = np.arange(1, 769, dtype=np.float32).reshape(256, 3)
-x = np.empty(3, dtype=np.float32)
+x = np.empty(3, dtype=a.dtype)
 pool = axon.BufferPool(block_bytes=1024, slots=1)
-out = pool.empty(256)
-plan = axon.prepare_matmul(a, x, out=out)
+out = pool.empty(256, dtype=a.dtype)
+product = rt.prepare_matmul(a, x, out=out, expected_calls=1000)
+fft = axon.prepare_fft(out, op="rfft")
+graph = axon.graph([product, fft])
 
 for weights in ((1, 2, 3), (3, 2, 1)):
     x[:] = weights
-    plan.execute()
-    print(out[:2].tolist())  # [14.0, 32.0], [10.0, 28.0]
+    spectrum = graph.execute()
+    print(out[:2].tolist(), spectrum.shape)
 ```
 
-Use `axon.matmul(a, x, out=out)` for a single product. For repeated work, `prepare_matmul` selects a kernel and retains the arrays. Update their contents in place and call `execute()`. Inspect `plan.provider` and `plan.kernel` to see the selection.
+The first two values are `[14.0, 32.0]` on the first pass and `[10.0, 28.0]` on the second. The spectrum has shape `(129,)`. Fixed matrix product plans require disjoint input and output buffers. A block returns to the pool once the plans and all views release their references. Inspect `product.kernel` and `product.provider` to see what ran and `rt.last_selection` to see why.
 
-Use a 3D array for a stack of matrices. The following graph reuses `out` from the example as the FFT input. It checks the buffers of both plans, releases the GIL once and runs the plans in order.
+| Goal | How to do it |
+|---|---|
+| Keep prepared weights even if the source array changes | Pass `rt.constant(B)` to `rt.prepare_matmul` on the same runtime |
+| Reuse intermediate arrays in a series of matrix products | Prepare `rt.prepare_chain([A, B, C], out=out)` and call `execute()` |
+| Limit the intermediate storage for `(X @ W) @ V` | Set the row count on the CPU expression plan. For example, [`tile_rows=4096`](docs/cpu-tiles.ko.md) uses 512 KiB for a 32-column FP32 intermediate |
+| Pass a frame to another process | Use [`axon_frames.FrameWriter`](docs/cpu-frames.ko.md) to write directly to a Linux memfd, seal it and map it read-only |
 
-```python
-fft = axon.prepare_fft(out, op="rfft")
-graph = axon.graph([plan, fft])
-spectrum = graph.execute()
-print(spectrum.shape)  # (129,)
-```
-
-Use C-contiguous `float32` or `float64` CPU arrays with an output that does not overlap the inputs. While a call is running, keep the inputs unchanged and avoid accessing the output. Pool blocks return when the plan and all array views release their references.
-
-### Reuse a fixed matrix
-
-Use `rt.constant(B)` to copy the current weights once. Pass `B` directly if each call should read its latest values.
-
-```python
-import axon
-import numpy as np
-
-A = np.ones((128, 128), dtype=np.float64)
-B = np.eye(128, dtype=A.dtype)
-
-rt = axon.Runtime()
-w = rt.constant(B)
-plan = rt.prepare_matmul(A, w, expected_calls=10000)
-result = plan.execute()
-print(rt.last_selection)
-```
-
-`expected_calls` estimates how often you will use the plan. Each `execute()` computes one product. Inspect `rt.last_selection` to see which path AXON chose and why.
-
-The `Runtime` policy defaults to `policy="auto"`. Other choices are `"latency"`, `"throughput"` and `"realtime"`. Set `memory_limit="64MiB"` to cap AXON-managed host memory. With `deadline_us=1000`, AXON checks elapsed time after execution. If it reaches or exceeds the deadline, AXON raises `TimeoutError` after writing the output.
-
-[Automatic execution (Korean)](docs/automatic-runtime.ko.md) · [C++ runtime policies (Korean)](docs/runtime-policy.ko.md)
-
-The [signal processing example](docs/python.ko.md#행렬곱에서-실수-fft로-연결하기) allocates the intermediate array and spectrum from a pool. The [sensor example](docs/sensor.ko.md) computes a spectrum from a sliding window of temperature readings.
-
-Small products and real-time plans use built-in kernels. For a regular dense CPU product with M, N and K each at least 256 and at least 20 expected calls, AXON tries an installed BLAS on AVX2/FMA systems and falls back to the built-in kernel. Use `Runtime(calibrate=True)` to compare providers. `rt.prepare_chain` reuses temporary arrays across a CPU matrix chain. Use `rt.cuda` for [pinned host memory and device-resident arrays](docs/python-device.ko.md).
-
-Set `AXON_PYTHON_PROFILE` to the path of a reviewed [Python policy](profiles/python/).
-
-[Usage and buffer lifetime (Korean)](docs/python.ko.md) · [Compare against NumPy and ctypes](tools/benchmark_python.py)
-
-### Prepare a chain of matrix products
-
-`prepare` binds left-associated 2D matrix products as one plan. `constants=(1,)` snapshots the second argument. Omit it to pass both inputs on each call. CPU is the default. In a CUDA build, `device="auto"` compares CPU and GPU when the expected call count and preparation budget allow. The plan reuses the result array. Pass `out=` to retain separate results.
-
-```python
-import axon
-import numpy as np
-
-X = np.ones((128, 128), dtype=np.float32)
-W = np.eye(128, dtype=X.dtype)
-rt = axon.Runtime(device="auto")
-plan = rt.prepare(lambda x, w: (x @ w) @ w, X, W,
-                  constants=(1,), expected_calls=1000)
-result = plan(X)
-print(plan.selection["device"])
-```
+[Python API](docs/python.ko.md) · [Sensor and FFT example](docs/sensor.ko.md) · [Numerical kernels and SIMD](docs/numeric-kernels.ko.md)
 
 ## Modules
 
@@ -197,31 +197,198 @@ print(plan.selection["device"])
 | [Database](docs/database.ko.md) | `db::Pool`, `db::Statement`, `db::Worker` | Connection pooling, transactions, prepared statements, batch writes, cursors and fixed-slot workers |
 | [C interface](include/axon/runtime.h) | `axon_runtime`, `axon_buffer_pool` | C APIs for the runtime, [memory](include/axon/memory.h), [numerical operations](include/axon/numeric.h) and [arrays](include/axon/array.h) |
 
+## Memory layout and execution order
+
+For repeated computations, first identify **who owns each buffer** and **which operation reads it last**. The diagrams below follow the Python examples above, the C++ pool and CUDA slots. Arrows show ownership transfers or dependencies between operations. Labels such as `memcpy`, `H2D` and `D2H` mark data copies.
+
+### Lifetime of a pool block
+
+The C++ [`memory::Pool`](include/axon/memory/pool.hpp) groups 64-byte-aligned blocks by size. A successful `try_acquire(n)` zeroes the requested region and returns a `Buffer` with a single writer. You can use the block in three ways.
+
+```mermaid
+flowchart TD
+    P[("Pool · size class")] -->|"try_acquire(n)"| B["Buffer · 1 writer"]
+    B -->|"freeze()"| F["Frame · N readers"]
+    B -->|"move"| A["Arena · PMR"]
+    B -->|"~Buffer()"| R["Release block"]
+    F -->|"last reference"| R
+    A -->|"~Arena()"| R
+    R -->|"local pool · remote thread"| Q["pending"]
+    Q -->|"owner collects"| S[("Free list")]
+    R -->|"direct return"| S
+```
+
+- **Use it directly** — Destroying the `Buffer` returns the block. Stop using any writable views when you return the block or call `freeze()`.
+- **Share it for reading** — `std::move(buf).freeze()` transfers the same block to a read-only [`Frame`](include/axon/memory/frame.hpp). The last reference releases the block. Sealing a memfd for another process is a separate step.
+- **Allocate several objects per request** — An [`Arena`](include/axon/memory/arena.hpp) allocates sequentially within the block it receives. Destroy all objects before calling `reset()` to reuse the space from the beginning. Allocation fails if the block runs out of space. Destroying the arena returns the block to the pool.
+
 ### Preallocate buffers and objects
 
-Each [`memory::Pool`](include/axon/memory/pool.hpp) size class takes `{block size in bytes, initial count, maximum count}`. Use `{1024, 8, 8}` to preallocate eight 1 KiB blocks or `{1024, 2, 8}` to start with two and grow to eight. When all eight blocks are in use, `pool.try_acquire(1024)` reports `status::busy`.
+Each [`memory::Pool`](include/axon/memory/pool.hpp) size class takes `{block size in bytes, initial count, maximum count}`. Use `{1024, 8, 8}` to preallocate eight 1 KiB blocks or `{1024, 2, 8}` to start with two and grow to eight. When all eight blocks are in use, `pool.try_acquire(1024)` reports `status::busy`. The pool does not fall back to a larger size class or the heap.
+
+`PoolStats` counts whole payload blocks. When the pool uses a [`MemoryBudget`](include/axon/memory/budget.hpp), its bookkeeping also consumes part of that budget.
 
 `embedded` selects a runtime policy. The runtime frame pool is disabled by default. Reserve eight fixed 1 KiB blocks with `./build/axon_profile --memory-budget 8192 --frame-bytes 1024 --simultaneous 8 --pool-policy required`.
 
 ### Thread-local pools and request storage
 
-With `Pool::local`, only the creating thread can acquire blocks. It collects blocks returned by other threads in batches. Use `pool.release_frames(frames, 32)` to return multiple frames to the same pool.
-
-In the [`Peer` configuration](bulk.example.yaml), `frame_pool` defines frame storage, `queue_slots` sets the queue capacity and `request_slots` reserves storage for requests awaiting a response.
+With [`Pool::local`](src/pool.cpp), only the thread that created the pool can acquire blocks. When another thread drops the last reference, the block enters `pending`. The owner collects these blocks in a batch on its next acquisition or call to `stats()`. Use `pool.release_frames(frames, 32)` to return multiple frames to the same pool. In the [`Peer` configuration](bulk.example.yaml), `frame_pool` defines frame storage, `queue_slots` sets the queue capacity and `request_slots` reserves storage for requests awaiting a response.
 
 Use `pool.copy_body(body)` to copy a complete payload into a pool block once. Use `peer.copy_body(prefix, body)` for a separate header and payload. For partial writes, `pool.try_frame(size, fill)` keeps unwritten bytes at zero.
 
-### Batch execution and device selection
+### Execution plans and memory limits
 
-In automatic mode with oneTBB available, `Runtime::prepare_numeric_batch()` compares serial and parallel execution for the job count and expected idle time. `run_numeric_batch()` reuses the selected plan without adding the calibration delay.
+In Python, caller-supplied NumPy arrays, plan workspaces and device buffers have different lifetimes.
 
-Use `batch_capacity` and `batch_slots` to reserve space for [output overlap checks](docs/execution.ko.md) in advance. AXON uses a bitmap for shuffled contiguous blocks and a sorted address index for irregular layouts.
+| Storage | How AXON obtains it | When it can be reused |
+|---|---|---|
+| Input frame and `out` | The caller supplies NumPy arrays | After the synchronous call returns. To keep a result, pass a different `out` on the next call |
+| [`BufferPool`](src/python_pool.cpp) block | The pool lends a fixed slot and exposes it as a NumPy array | Once the array and all views and plans holding it have released their references |
+| [`HostArena`](python/_axon_planner.py) | During preparation, the arena uses the configured pool or finds a free block of the right size. It can add blocks within the budget | A later plan can reuse a block after its lease ends. Without a pool or arena, AXON uses `np.empty` for [some temporary arrays](python/_axon_policy.py) |
+| C++ [`GraphPlan`](src/graph.cpp) | The plan reserves a work block per execution slot during preparation | Within the graph, another intermediate can use the space after the last reader finishes. Execution releases the slot on completion. The plan retains the block |
+| CUDA slot | Preparation reserves device buffers for inputs, intermediate values and outputs, plus optional pinned host buffers | After synchronous execution finishes or the caller releases the borrowed device result |
 
-By default, `runtime.arrays()` follows the input device. For host inputs, `ArrayContext::tune()` can compare CPU and CUDA execution including transfers and synchronization. Set `copy_never` to reject plans that require AXON to copy data.
+Python defaults to `device="cpu"` and `policy="auto"`. Other [execution policies](docs/automatic-runtime.ko.md#실행-정책) are `latency`, `throughput` and `realtime`. Check `rt.hardware_profile` for available CPUs and memory limits.
 
-Pass [`TuningCosts` in C++](docs/tuning-costs.ko.md) or [`tuning_costs` in Python](docs/benchmark-python-total.ko.md) to limit automatic tuning to cases where the expected calls can repay setup, transfer and repacking costs.
+- **CPU** — AXON selects [numerical kernels](docs/numeric-kernels.ko.md) based on the shape and available instructions. Options include scalar, NEON, AVX2 with FMA and AVX-512. A dedicated AVX2 kernel handles FP32 matrix products with 2–7 output columns. Builds with external providers can also compare OpenBLAS and oneMKL.
+- **Batches** — [`Runtime::prepare_numeric_batch()`](docs/execution.ko.md) can compare serial execution with oneTBB parallel execution for independent jobs. Use `batch_capacity` and `batch_slots` to reserve space for output overlap checks.
+- **Graphs** — The C++ [`GraphPlan`](docs/graph-lifetime.ko.md) reuses temporary storage after the last consumer finishes. The optional `GraphLayout::compact` packs CPU buffers with disjoint lifetimes more tightly. If packing fails, AXON keeps the default layout.
+- **Memory** — In Python, `Runtime(memory_limit="64MiB")` limits the host memory that AXON manages. Check reservations and peak usage with `rt.memory_stats()`. Track external NumPy arrays, total process RSS and GPU memory separately.
+- **Periodic tasks** — Prepare pools and workers before starting a loop with [fixed slots and PREEMPT_RT](docs/rt-slots.ko.md). Fixed Python plans check `deadline_us` after execution. The output may already contain results when `TimeoutError` is raised. AXON offers no hard real-time guarantee.
 
-[Python CUDA plans](docs/gpu-policy.ko.md) can reserve transfer buffers for fixed-weight batches and apply a transposed weight and per-column bias to resident inputs. [GPU profile installation and rollback](docs/gpu-admission.ko.md) manage rules verified for each device and build.
+[Runtime policies](docs/runtime-policy.ko.md) · [Setup costs and break-even points](docs/tuning-costs.ko.md) · [Embedded configuration](docs/embedded-runtime.ko.md) · [Compare Python setup and transfer costs](docs/benchmark-python-total.ko.md)
+
+### CPU calls with new input arrays
+
+In the first example, `rt.prepare(lambda x, w: x @ w, …)` prepares the expression and its buffers. The [runtime’s expression cache](python/_axon_runtime.py) stores only the operand order. The plan owns a snapshot of the weights, a default output and space to preserve inputs. Preparation also copies the example input `x` into its slot. The conditional copy below applies to subsequent calls.
+
+```mermaid
+sequenceDiagram
+    participant App as Python
+    participant Plan as Runtime / plan
+    participant Mem as CPU buffers
+    participant Op as C++ kernel
+    App->>Plan: prepare(fn, x, w, constants=(1,))
+    Plan->>Mem: copy x and w, reserve default out
+    Plan->>Op: bind product
+    loop per frame
+        App->>Plan: plan(frame, out=out)
+        Plan->>Plan: busy, shape, dtype, strides, access
+        alt frame overlaps out
+            Plan->>Mem: memcpy frame to input slot
+        else disjoint
+            Plan->>Plan: bind frame directly
+        end
+        Plan->>Op: release GIL, run
+        Op->>Mem: write out
+        Op-->>Plan: status
+        Plan-->>App: reacquire GIL, return out
+    end
+```
+
+The diagram shows a successful call. The [C++ entry point](src/python_expression.inc) rejects read-only outputs and invalid shapes before computation. If any part of `frame` overlaps the output, AXON first saves the entire input. For the `256 × 3` FP32 example, `last_snapshot_bytes` is 0 for disjoint buffers and 3,072 for overlapping buffers. This count excludes the weights copied during preparation.
+
+### Connect a matrix product to an FFT with fixed buffers
+
+The second example uses **the same `out` array** for the output of `product` and the input of `fft`. [`graph.execute()`](src/python.cpp) checks every binding first, releases the GIL once and runs the steps in declaration order. If a step fails, the graph skips the remaining steps.
+
+```mermaid
+flowchart LR
+    A["a · FP32<br/>256 × 3"] --> M["GEMV"]
+    X["x · FP32<br/>3"] --> M
+    M --> B[("out · FP32<br/>1,024 B")]
+    B --> F["RFFT"]
+    F --> Y["complex64<br/>129 bins"]
+```
+
+The pool provides 1,024 bytes for the 256 intermediate values. The 129 frequency bins occupy 1,032 bytes in a separate array. Account for inputs and kernel workspace separately. On the CPU, `prepare_chain` multiplies from left to right and alternates between at most two intermediate buffers. For example, `A @ B @ C @ D @ E` writes to `scratch[0] → scratch[1] → scratch[0] → out`.
+
+<details>
+<summary>CPU instruction sequence · Eight sensor rows with AVX2 and FMA</summary>
+
+This example assumes the [kernel selector](src/matmul.cpp) chose `gemv_short_avx2_fma`. [`short_gemv<3>`](src/matmul_simd.inc) broadcasts each of the three weights across eight lanes and processes 32 groups of eight rows. Each lane computes one sensor’s result.
+
+```text
+a[8 × 3]  →  3 × loadu  →  permute + shuffle  →  c0, c1, c2
+s0         =  c0 × x[0]
+s1         =  fmadd(c1, x[1], s0)
+s2         =  fmadd(c2, x[2], s1)
+out[8]    ←  storeu(s2)
+```
+
+Each vector from `c0` to `c2` holds one column from all eight rows. Without FMA, the kernel uses separate multiply and add instructions. The NEON path handles four rows at a time. Both paths use scalar operations for any remaining rows. The sequence shows data dependencies in the source. The CPU may issue instructions in a different order.
+
+</details>
+
+### CUDA data transfers
+
+In a CUDA build, set `device="auto"` to let AXON choose between CPU and GPU. For host inputs, [`ArrayContext::tune()`](docs/arrays.ko.md) includes transfer and synchronization costs in the comparison. Use `copy_never` to reject plans that require AXON to copy data.
+
+Upload `W` and `V` to the GPU, then prepare a slot with `rt.prepare_cuda_slots([x, W, V], stage_host=True, mode="chained", transfer="whole")`. [`slot.execute(x, out=out)`](src/python_exchange.inc) checks the input and output and processes one frame as shown below.
+
+```mermaid
+sequenceDiagram
+    participant H as NumPy
+    participant P as Pinned RAM
+    participant G as GPU stream
+    participant D as Device buffers
+    Note over G,D: W, V resident
+    H->>P: memcpy x
+    P->>G: H2D
+    G->>D: X
+    G->>D: T = X @ W
+    G->>D: Y = T @ V
+    D-->>P: D2H Y
+    Note over H,P: wait for completion
+    P-->>H: validate out, memcpy Y
+```
+
+AXON queues [transfers and computation](src/array.cpp) in order on the same stream and waits once at the end. Each frame requires two host-side copies and two transfers between host and device. If the slot can bind separate pinned buffers from the same context directly with `stage_host=False`, it skips both host-side copies. [`borrow()`](python/_axon_runtime.py) skips the device-to-host transfer. Finish consuming the result on the GPU before releasing the slot.
+
+| Where the data lives and how you use it | Recommended approach |
+|---|---|
+| Fixed weights and changing NumPy inputs | Upload weights once with [`rt.cuda.upload`](docs/python-device.ko.md) and reuse pinned host buffers with `rt.prepare_cuda_slots(..., stage_host=True)` |
+| The producer can fill the input buffer directly | Allocate a page-locked array with `rt.cuda.pinned` and pass it to a [slot](docs/host-transfer.ko.md) |
+| The next operation runs on the same GPU | Consume the device result inside `with slot.borrow(x) as y:` and finish before releasing the slot |
+| Independent FP32 batches with fixed weights | [`axon_duplex.prepare`](docs/adaptive-duplex.ko.md) requests one slot by default. It uses two slots only for a validated configuration in `mode="apply"`. Wait for `ticket.wait()` to return before reading the output |
+
+For plans created with `rt.prepare_gemm_pipeline`, call `update_weights` while the pipeline is idle. It checks the version and transfers only the changed ranges. The `axon_duplex` wrapper requires fixed weights. Prepare a new plan if the weights change.
+
+[CUDA engine](docs/cuda-engine.ko.md) · [Graph execution and replay](docs/gpu-policy.ko.md) · [Host transfers](docs/host-transfer.ko.md) · [GPU tracing](docs/gpu-tracing.ko.md)
+
+### Heterogeneous and distributed execution
+
+Enable these experimental C++ targets explicitly in a source build. The default CPU wheel and installed C++ SDK omit them.
+
+| Module | What it does |
+|---|---|
+| [PCIe transfers](docs/pcie-copy.ko.md) | Checks device support and memory limits before comparing pinned DMA, mapped host memory and optional GDRCopy. |
+| [`RowPlan`](docs/heterogeneous.ko.md) | Splits FP32 or FP64 `W @ X` by output row across CPU and GPU. [Resident weights](docs/residency.ko.md) support version checks and updates to changed ranges only. |
+| [`SplitAttention`](docs/split-attention.ko.md) | Partitions fixed keys and values by token. It combines the maximum scores, sums of exponentials and weighted sums from both devices before normalizing. |
+| [AXON Fabric](docs/fabric.ko.md) | Keeps [data resident on each worker](docs/fabric-resident.ko.md). The [planner](docs/fabric-planner.ko.md) compares setup, queueing, communication, computation and merge costs. It uses a valid local path when no remote option passes validation. |
+
+<details>
+<summary>How the CPU and GPU split the output rows of a matrix product</summary>
+
+With [`Schedule::overlap` in `RowPlan`](src/heterogeneous.cpp), AXON submits GPU transfers and computation first. The CPU then computes the remaining rows. The GPU handles the first `g` rows.
+
+```mermaid
+flowchart TD
+    X["X"] --> U["H2D · X"]
+    U --> G["GPU · W[:g] @ X"]
+    G --> D["D2H · Y[:g]"]
+    X --> C["CPU · W[g:] @ X"]
+    C --> H["Y[g:]"]
+    D --> J["CPU complete + GPU fence"]
+    H --> J
+    J --> O["Y"]
+```
+
+Both paths read the same `X` and write to disjoint rows. No addition of partial results is needed. Wait for both paths to finish before using `Y`. The amount of overlap depends on the devices and available memory bandwidth.
+
+</details>
+
+If submission is uncertain, [Fabric transport](docs/fabric-transport.ko.md) looks up the result by request ID and avoids submitting the work twice. Configure [UCX, NCCL and NIXL](docs/fabric-vendor.ko.md) separately for each environment. AXON manages each device’s VRAM separately.
 
 ### Databases
 
@@ -256,6 +423,10 @@ add_subdirectory(axon)
 | `AXON_WITH_AVX512` | `ON` | Include AVX-512F GEMM kernels and tuning candidates on x86-64 |
 | `AXON_WITH_CUDA` | `OFF` | Enable the [CUDA driver, cuBLAS and cuFFT](docs/cuda-engine.ko.md) |
 | `AXON_WITH_CUDA_OPS` | `OFF` | Compile [18 row and batched matrix operations](include/axon/abi/operators.h) with NVRTC in CUDA builds |
+| `AXON_WITH_PCIE` | `OFF` | Experimental CUDA transfer slots on 64-bit Linux. Enable `AXON_WITH_GDRCOPY` and `AXON_WITH_CUDA_BATCH_COPY` separately |
+| `AXON_WITH_HETEROGENEOUS` | `OFF` | Row partitioning and resident memory in `axon::heterogeneous`. GPU split attention requires CUDA and CUDA_OPS |
+| `AXON_WITH_ADAPTIVE` | `OFF` | C++ [workload events](docs/adaptive-events.ko.md). Enable [CUPTI](docs/adaptive-activity.ko.md) separately with `AXON_ADAPTIVE_WITH_CUPTI` |
+| `AXON_WITH_FABRIC` | `OFF` | Distributed planning in `axon::fabric`. Peer/Server transport requires Bulk. Optional backends include `AXON_FABRIC_WITH_UCX` and `AXON_FABRIC_WITH_NCCL` |
 | `AXON_WITH_LOCAL`, `AXON_WITH_SHM_SLOTS` | `OFF` | Enable local workers and shared slots independently. Link `axon::shm_slots` separately for shared slots |
 | `AXON_WITH_BULK` | `ON` | Enable gRPC and Protobuf transport and load [runtime settings](runtime.example.yaml) with yaml-cpp |
 | `AXON_WITH_MDNS` | Detected | Enabled by default when Bulk finds `avahi-core` |
@@ -264,26 +435,32 @@ add_subdirectory(axon)
 | `AXON_WITH_POSTGRESQL`, `AXON_WITH_SQLITE` | `OFF` | Enable the PostgreSQL and SQLite drivers independently |
 | `AXON_WITH_MYSQL`, `AXON_WITH_DUCKDB`, `AXON_WITH_ODBC`, `AXON_WITH_ADBC` | `OFF` | Enable MySQL/MariaDB, DuckDB, ODBC or Arrow ADBC |
 
+Enabling `AXON_WITH_ADAPTIVE` or `AXON_WITH_FABRIC` also enables `AXON_WITH_HETEROGENEOUS`. The wheel includes the Python CPU observer without these C++ options. For the CUDA Python extension, [enable both Python and CUDA in CMake](docs/python.ko.md#빌드와-설치).
+
 The OpenBLAS module requires the dedicated PIC archive `libaxon_ob_openblas.a`. oneMKL is supported on Linux x86-64. See [provider detection](cmake/NumericProviders.cmake) for the build requirements.
 
 In C, initialize options with `AXON_RUNTIME_OPTIONS_INIT` and use `axon_runtime_create` and `axon_runtime_destroy`. Existing [versioned ABI symbols](include/axon/abi/runtime.h) remain available.
 
 ## Tested hardware
 
+Each row covers the device and features in the linked records. Verify the configuration again if you change the build or driver.
+
 | Hardware | Environment | Test coverage |
 |---|---|---|
 | [Raspberry Pi Zero W Rev 1.1](benchmarks/devices/INDEX.md) | ARMv6 · Raspberry Pi OS 13 | Fixed pools, local workers, GEMM, Python RFFT and temperature readings |
-| [Intel Xeon E5-2696 v4](benchmarks/runtime.ko.md) | KVM guest · x86-64 Linux | Frame pools, inter-thread communication and calibration cache reuse |
+| [Intel Xeon E5-2696 v4](benchmarks/runtime.ko.md) | KVM guest · x86-64 Linux | Frame pools, calibration cache, [Python execution plans and CPU graphs](benchmarks/adaptive-execution-20261228/README.ko.md) |
 | [Intel Xeon E5-2696 v4](benchmarks/rt-scaling/INDEX.md) | KVM guest · Debian 13 PREEMPT_RT | Matrix–vector and matrix–matrix products at 1 ms intervals with 1–4 workers |
 | [Intel Xeon w3-2423](benchmarks/performance-20261227/xeon/counter-summary.csv) | Linux · x86-64 | AVX2, AVX-512, CPU and L1D counters |
-| [NVIDIA DGX Spark · GB10](benchmarks/execution/dgx-spark-gb10/) | Linux · AArch64 · CUDA | NEON, NumPy integration and CUDA graphs |
+| [NVIDIA DGX Spark · GB10](benchmarks/execution/dgx-spark-gb10/) | Linux · AArch64 · CUDA | NEON, CUDA graphs, [unified memory transfers](benchmarks/pcie-20261228/README.md), [joint CPU and GPU execution](benchmarks/heterogeneous-20261228/README.md) |
 | [NVIDIA Tesla V100-SXM2-16GB](benchmarks/execution/xeon-e5-2696-v4-kvm-v100/) | Linux · CUDA 12.6 | Pinned host buffers, device arrays, cuBLAS and graph replay |
-| [NVIDIA GeForce RTX 2080 Ti](benchmarks/execution/xeon-e5-2696-v4-kvm-2080ti/) | KVM · Linux · CUDA | Python device arrays, transfers and graph execution |
-| [NVIDIA RTX A4000 × 2 · RTX PRO 4000 Blackwell](benchmarks/python-fleet-20261227/) | Linux · CUDA | Per-GPU Python bindings, buffer reuse and graph execution |
+| [NVIDIA GeForce RTX 2080 Ti](benchmarks/execution/xeon-e5-2696-v4-kvm-2080ti/) | KVM · Linux · CUDA | Device arrays, pinned and mapped memory, graph execution and row partitioning |
+| [NVIDIA RTX A4000 × 2 · RTX PRO 4000 Blackwell](benchmarks/python-fleet-20261227/) | Linux · CUDA | Per-GPU Python integration, [GDRCopy on selected devices](benchmarks/pcie-20261228/README.md), [Fabric and NCCL](benchmarks/fabric-20261228/README.md) |
 
 [QEMU functional tests](benchmarks/runtime.ko.md) covered instruction detection and kernel selection on the Arm Cortex-A7 and Cortex-A53 and the x86 `Nehalem` and `max` CPU models. Performance on physical devices requires separate measurements.
 
 ## Profiles
+
+**Measurement and policy activation are separate steps.** The `benchmarks/` directory contains device measurements. The `profiles/` directory describes the review process. The repository currently ships no default policy JSON files. You can use the default execution path without selecting a file.
 
 | Type | Purpose | Setting or file location |
 |---|---|---|
@@ -291,13 +468,15 @@ In C, initialize options with `AXON_RUNTIME_OPTIONS_INIT` and use `axon_runtime_
 | Calibration cache | Reuse CPU calibration data for the same device and workload | `<cache-dir>/axon-<key-checksum>.profile` |
 | [Database calibration cache](docs/database.ko.md) | Select batch sizes for SQLite and PostgreSQL and pipeline settings for PostgreSQL | `<cache-dir>/axon-db-<key>.profile` |
 | [Device](docs/device-profiles.ko.md) | Compare direct calls, fixed pools and workers by matrix size | `benchmarks/devices/<target>/<UTC>.json` |
-| [Application workload](docs/adaptive-workload.ko.md) | Trace explicit plans and apply a validated choice at the next preparation | `<private-dir>/<workload-key>.json` |
+| [CPU application policy](docs/adaptive-execution.ko.md) | Choose a validated fixed-buffer matrix product plan by call count and startup state | `<private-dir>/<storage-key>.json` · `adaptive.Profiles` |
+| [GPU operation policy](docs/gpu-admission.ko.md) | Select operations for a specific device and build | `AXON_GPU_PROFILE` or `AXON_GPU_PROFILE_DIR/<device_key>.json` |
+| [Host transfer policy](docs/host-transfer.ko.md) | Select a transfer method for CUDA slots | `~/.local/share/axon/gpu/transfers/installed/<device_key>.json` or `AXON_TRANSFER_PROFILE_DIR` |
 | [Python](docs/python.ko.md#python-프로파일) | Record execution paths by shape and call count | `benchmarks/python/<target>/<UTC>.json` |
 | [CPU panels](benchmarks/panels/) | Compare tile sizes, row strides and prefetch distances for constant weights | `benchmarks/panels/<target>/<YYYYMMDD>-<fingerprint>.json` |
 | [CUDA graphs](benchmarks/execution/) | Compare staged, chained and replay modes | `benchmarks/execution/<target>/<UTC>.json` |
 | Device RT profile | Record how periodic tasks behave as the worker count changes on Linux PREEMPT_RT | `benchmarks/rt-scaling/<target>/<UTC-timestamp>.json` |
 
-Browse the original JSON files in the [profile catalog](benchmarks/PROFILES.md). Measurements leave runtime settings unchanged. Policies validated across independent boots are managed separately for [devices](profiles/devices/), [CPU panels](profiles/panels/), [Python](profiles/python/) and [CUDA graphs](profiles/execution/).
+Browse the original JSON files in the [profile catalog](benchmarks/PROFILES.md). Measurements leave runtime settings unchanged. For instructions on registering policies validated across independent boots, see [devices](profiles/devices/), [CPU panels](profiles/panels/), [Python](profiles/python/) and [CUDA graphs](profiles/execution/).
 
 The SDK and wheel exclude measurement files. [Build and verify a separate evidence ZIP](docs/benchmark-archive.ko.md).
 
@@ -306,6 +485,38 @@ python3 tools/profile_catalog.py
 python3 tools/profile_catalog.py --kind panel --json
 python3 tools/profile_catalog.py --kind device --target raspberry-pi-zero-w --json
 ```
+
+### Use profiles in an application
+
+Set `AXON_PYTHON_PROFILE` to select an existing [Python execution policy](profiles/python/). This example uses a separate [application policy](docs/adaptive-execution.ko.md) to prepare a fixed-buffer CPU matrix product. An empty directory selects the default path.
+
+```python
+from pathlib import Path
+import axon
+import axon_adaptive as adaptive
+import numpy as np
+
+root = Path.home() / ".local" / "share" / "axon" / "sensor"
+root.mkdir(mode=0o700, parents=True, exist_ok=True)
+rt = axon.Runtime(profile=adaptive.Profiles(root, app="sensor"), device="cpu")
+w = np.ones((512, 16), dtype=np.float32)
+w.flags.writeable = False
+x = np.ones((16, 1), dtype=w.dtype)
+out = np.empty((512, 1), dtype=w.dtype)
+plan = rt.prepare_matmul(w, x, out, expected_calls=512)
+print(rt.adaptive_status, rt.last_selection["reason"])
+watch = adaptive.observe_plan(plan, sample_every=32, capacity=32)
+for i in range(512):
+    x.fill(i)
+    watch.execute()
+seen, dropped, lines = watch.finish()
+print(seen, dropped, len(lines.splitlines()))  # 512 0 16
+plan.execute()
+```
+
+1. **Observe** — [`adaptive.observe_plan`](docs/adaptive-workload.ko.md) tracks only the wrapped plan. Sampling every 32nd call records 16 events over 512 calls with zero drops. After `finish()`, resume calling `plan.execute()`.
+2. **Validate and save** — [`assess_total` and `publish_total`](docs/adaptive-total.ko.md) use measured time from preparation through consumption of the last result. Use at least six paired measurements from a separate validation set. Every pair must show a lower total time with no increase in p99. The median of the paired total-time ratios must be at most 0.9. AXON also checks correctness, sample counts and memory limits.
+3. **Apply and roll back** — At creation, the runtime reads up to 128 entries from a directory private to the user. After a file change or `rollback_total`, call `rt.reload_adaptive()` and prepare the plan again. Running plans stay unchanged. Expired, corrupt or mismatched entries fall back to the default path.
 
 ### Create a device profile
 
@@ -348,11 +559,16 @@ mkdir -p -m 700 "$cache_dir"
   --tune-kernels --numeric matmul,f32,auto,64,1,256 --numeric rfft,f32,auto,1024
 ```
 
+With `--cache-only`, AXON reuses validated settings and reserves temporary storage only when it could select a candidate that needs it.
+
 The first successful write reports `cache=written`. Running the same build on the same hardware with matching workload settings reports `cache=hit` when AXON reuses the file. Use `--retune` to refresh the cache or `--cache-only` to skip calibration on a cache miss.
 
 In C++, set `RuntimeOptions.cache_directory` before initialization. Leave it empty to disable file storage.
 
 ### Create a database calibration cache
+
+<details>
+<summary>Choose a batch size with SQLite</summary>
 
 With SQLite 3.37 or later and its development files, use [`axon_db_profile`](tools/db_profile.cpp) to compare batch sizes in a temporary file. The tool prints JSON and removes the temporary database.
 
@@ -367,7 +583,12 @@ mkdir -p -m 700 "$cache_dir"
 
 At startup, call [`load_batch_profile()` and `configure_batch()`](include/axon/db/profile.hpp) with a matching key. `configure_batch()` sets PostgreSQL pipeline limits. The application groups writes using the recommended `rows` count. `rows=0` means no candidate met the constraints. [PostgreSQL profiling instructions](docs/database.ko.md#db-프로파일-만들기)
 
+</details>
+
 ### Create an RT profile for a device
+
+<details>
+<summary>Record worker counts and CPU placement on PREEMPT_RT</summary>
 
 [`tools/rt_scaling.py`](tools/rt_scaling.py) varies the number of workers running a matrix–vector product every millisecond. It records latency, missed deadlines and CPU usage in JSON along with the hardware, kernel version and CPU placement. AXON keeps these device records separate from the calibration cache. The runtime does not load them automatically.
 
@@ -382,7 +603,7 @@ cmake --build build --parallel 2 --target axon_periodic_bench axon_rt_profile ax
 Choose a `target` name that identifies the hardware and OS. Use 1–80 lowercase ASCII letters, digits or hyphens, starting with a letter or digit. By default, the tool records every worker count from one through the number of logical CPUs in `--cpus`. Use `--counts 1,2,4` to select specific counts.
 
 ```bash
-target=pi5-debian-rt
+target=board-a-debian-rt
 root=benchmarks/rt-scaling
 file="$root/$target/$(date -u +%Y%m%dT%H%M%SZ).json"
 python3 tools/rt_scaling.py run build "$file" --target "$target" --cpus 0,1,2,3
@@ -392,3 +613,9 @@ python3 tools/profile_catalog.py --write-index
 ```
 
 The tool creates the device directory automatically. Use a new UTC timestamp for each recording on the same device. Add the JSON file and the updated [`INDEX.md`](benchmarks/rt-scaling/INDEX.md) to Git together.
+
+</details>
+
+## Further reading
+
+[Contributing](CONTRIBUTING.md) · [License](LICENSE) · [Python inputs and outputs](docs/python.ko.md) · [Profile catalog](benchmarks/PROFILES.md) · [Raw data and reproduction steps](benchmarks/adaptive-execution-20261228/README.ko.md)

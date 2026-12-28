@@ -16,19 +16,20 @@
 </p>
 
 <p align="center">
-  <strong>AXON</strong> は Linux ボードとサーバーで周期的な処理を実行する C++23 フレームワークです。入出力バッファと計算プランを一度準備し、各周期で入力値を更新して同じプランを実行します。GPU、通信、データベースは必要なモジュールだけをビルドできます。
-  Python からは NumPy 配列を AXON に渡し、複数行を 1 回の呼び出しで処理できます。
+  <strong>AXON</strong> は、Linux ボードやサーバーで同じ計算を繰り返すアプリケーション向けの C++23 実行フレームワークです。<br>
+  Python から入出力用の NumPy 配列を指定すると、C++ 側で事前に準備した実行計画と作業領域を再利用します。
 </p>
 
 <p align="center">
   <a href="#クイックスタート">クイックスタート</a> ·
   <a href="#python-と-numpy-の連携">Python</a> ·
   <a href="#ライブラリの構成">ライブラリの構成</a> ·
-  <a href="#データベース">データベース</a> ·
+  <a href="#メモリ構成と命令の実行順序">メモリと実行順序</a> ·
+  <a href="#cuda-のデータ転送">CUDA</a> ·
+  <a href="#協調計算と分散実行">協調計算と分散実行</a> ·
   <a href="#ビルド">ビルド</a> ·
-  <a href="#テスト済みハードウェア">テスト済みハードウェア</a> ·
-  <a href="#プロファイル">プロファイル</a> ·
-  <a href="#機器別-rt-プロファイルの作成">RT プロファイルの作成</a>
+  <a href="#テスト済みハードウェア">ハードウェア</a> ·
+  <a href="#プロファイル">プロファイル</a>
 </p>
 
 <p align="center">
@@ -39,6 +40,35 @@
 </p>
 
 ## クイックスタート
+
+| アプリケーションでの用途 | 最初に使う API | 再利用するリソース |
+|---|---|---|
+| 毎回異なる NumPy 配列で同じ式を計算する | [`rt.prepare(lambda x, w: x @ w, …)`](#python-と-numpy-の連携) | 演算順序、作業領域、定数に指定した値 |
+| 同じ配列の入力値だけを更新する | [`rt.prepare_matmul`](#固定バッファと-fft)、`rt.prepare_chain` | 入出力のバインディングと中間バッファ |
+| C++ でフレームを周期的に処理する | [`Runtime::prepare_gemv`](#cpp-sdk)、[`SlotWorker`](docs/rt-slots.ko.md) | 数値計算の実行計画、固定スロット、メモリプール |
+| 重みを GPU に常駐させて入力を入れ替える | [`rt.prepare_cuda_slots`](#cuda-のデータ転送) | GPU 配列、転送バッファ、実行ストリーム |
+| プロセス間やサーバー間でリクエストを渡す | [`Peer`, `Server`](#転送経路) | リクエスト用スロットと通信チャネル |
+| 周期タスクから別スレッドに DB 書き込みを依頼する | [`db::Worker`](#データベース) | 固定スロットと DB 接続 |
+
+### Python パッケージのインストール
+
+Linux 上で CPython 3.10 以上と対応する開発用ヘッダー、C++23 コンパイラを用意し、リポジトリのルートでインストールします。配布パッケージ名は `axon-runtime` で、コードでは `import axon` を使います。
+
+```bash
+python3 -m venv .venv
+. .venv/bin/activate
+CMAKE_BUILD_PARALLEL_LEVEL=2 python -m pip install .
+python -m pip check
+```
+
+[CPU 用 wheel](docs/install-python.ko.md) は NumPy 2.x、内蔵 CPU カーネル、ローカルワーカーを使います。CUDA、外部 BLAS、oneTBB または gRPC が必要な場合は [CMake ビルド](#ビルド)を選んでください。
+
+<a id="cpp-sdk"></a>
+
+### C++ SDK
+
+<details>
+<summary>CPU 用 SDK のインストールから行列ベクトル積の実行まで</summary>
 
 Linux 上で CMake 3.20 以上と C++23 対応のコンパイラおよび標準ライブラリを使用します。AXON リポジトリのルートで次のコマンドを実行すると、gRPC を使わずに CPU 用 SDK を `build/sdk` にインストールし、利用可能な CPU と命令セットを表示します。
 
@@ -91,97 +121,67 @@ cmake --build build/demo --parallel 2
 
 行列のサイズとメモリ配置が同じなら `plan` を再利用できます。`numeric_only` は整数演算の調整と oneTBB の初期化を省きます。バッチを並列実行する場合はこの指定を外してください。
 
+</details>
+
 ## Python と NumPy の連携
 
-Python で処理の流れを制御し、AXON の CPython 拡張モジュールで NumPy 配列を処理します。例えば、256 個のセンサーからそれぞれ 3 つの測定値を受け取り、同じ重みを適用する場合は行列全体を一度に渡します。AXON は入力を直接読み、指定した出力配列に結果を書き込みます。
-
-Linux で内蔵 CPU カーネルを使う場合は、AXON のソースルートで [Python パッケージ](docs/install-python.ko.md)をインストールします。CPython 3.10 以上、対応する開発用ヘッダー、C++23 コンパイラーが必要です。NumPy 2.x もインストールされます。
-
-```bash
-python3 -m venv .venv
-. .venv/bin/activate
-CMAKE_BUILD_PARALLEL_LEVEL=2 python -m pip install .
-```
-
-CUDA や外部 BLAS を使う場合は [CMake ビルド](docs/python.ko.md#빌드와-설치)で必要なモジュールを有効にします。
+1 回の計算には `axon.matmul(x, w, out=out)` を使います。フレームごとに同じ計算を繰り返す場合は、**ループの外で実行計画を準備**してください。次の例では、256 個のセンサーからそれぞれ受け取った 3 つの測定値に、同じ重みを適用します。フレームごとに配列のアドレスが変わっても、1 回の呼び出しで全行を処理できます。
 
 ```python
 import axon
 import numpy as np
 
+rt = axon.Runtime(device="cpu")
+x = np.ones((256, 3), dtype=np.float32)
+w = np.array([[1], [2], [3]], dtype=x.dtype)
+out = np.empty((256, 1), dtype=x.dtype)
+plan = rt.prepare(lambda x, w: x @ w, x, w, constants=(1,), expected_calls=1000)
+
+for frame in (x, 2 * x):
+    plan(frame, out=out)
+    print(out[0, 0])  # 6.0, 12.0
+```
+
+- `constants=(1,)` は準備時に第 2 引数の値をコピーします。重みも変わる場合はこの指定を外し、`plan(frame, w, out=out)` を呼び出します。`expected_calls` は実行経路の選択に使う予想呼び出し回数です。
+- `prepare` は、2 次元行列を左から順に掛ける式に対応しています。CPU では C++ 側で形状、データ型、アラインメント、出力の書き込み可否を確認し、GIL を解放して計算します。任意の Python 関数全体をコンパイルする機能はありません。
+- ネイティブバイトオーダーの `float32` または `float64` で、アラインメントを満たす C 連続配列を使ってください。上の式では、可変入力のうち出力と重なるものだけを作業領域にコピーします。コピーしたバイト数は `plan.transfer_stats["last_snapshot_bytes"]` で確認できます。
+- `out` を省略すると、既定の出力配列は次の呼び出しで上書きされます。実行中に配列を変更したり解放したりしないでください。同時に呼び出す場合は、呼び出しごとに実行計画と出力を用意します。
+
+[入出力の要件](docs/python-boundary.ko.md) · [デバイスの自動選択](docs/automatic-runtime.ko.md) · [フレームへの直接書き込み](docs/cpu-frames.ko.md)
+
+### 固定バッファと FFT
+
+配列のアドレスも固定できる場合は、最初に入出力を一度だけバインドします。`execute()` は毎回同じ配列を使います。次の例では、プールから取得した配列を行列積の出力と実数 FFT の入力で共有します。
+
+```python
+import axon
+import numpy as np
+
+rt = axon.Runtime(device="cpu")
 a = np.arange(1, 769, dtype=np.float32).reshape(256, 3)
-x = np.empty(3, dtype=np.float32)
+x = np.empty(3, dtype=a.dtype)
 pool = axon.BufferPool(block_bytes=1024, slots=1)
-out = pool.empty(256)
-plan = axon.prepare_matmul(a, x, out=out)
+out = pool.empty(256, dtype=a.dtype)
+product = rt.prepare_matmul(a, x, out=out, expected_calls=1000)
+fft = axon.prepare_fft(out, op="rfft")
+graph = axon.graph([product, fft])
 
 for weights in ((1, 2, 3), (3, 2, 1)):
     x[:] = weights
-    plan.execute()
-    print(out[:2].tolist())  # [14.0, 32.0], [10.0, 28.0]
+    spectrum = graph.execute()
+    print(out[:2].tolist(), spectrum.shape)
 ```
 
-1 回の計算には `axon.matmul(a, x, out=out)` を使います。繰り返し処理では `prepare_matmul` がカーネルを選択し、配列を保持します。同じ配列の値を更新して `execute()` を呼びます。選択結果は `plan.provider` と `plan.kernel` で確認できます。
+出力の先頭 2 要素は順に `[14.0, 32.0]` と `[10.0, 28.0]` で、スペクトルの形状は `(129,)` です。バッファを固定する行列積では、入力と出力が重ならないようにします。実行計画とすべてのビューが参照を解放すると、ブロックがプールに戻ります。 実行したカーネルとプロバイダーは `product.kernel` と `product.provider` で、選択理由は `rt.last_selection` で確認できます。
 
-複数の行列は 3 次元配列にまとめて渡せます。次の例では先ほどの `out` を FFT の入力として再利用します。グラフは両方の計画のバッファを確認し、GIL を一度だけ解放して順に実行します。
+| 目的 | 方法 |
+|---|---|
+| 元の行列が変わっても準備時の重みを維持する | 同じ Runtime の `rt.constant(B)` を `rt.prepare_matmul` に渡す |
+| 複数の行列を順に掛けるときに中間配列を再利用する | `rt.prepare_chain([A, B, C], out=out)` で準備し、`execute()` を呼び出す |
+| `(X @ W) @ V` の中間配列のサイズを抑える | CPU で式を準備するときに [`tile_rows=4096`](docs/cpu-tiles.ko.md) のように行数を指定。FP32 で中間配列が 32 列なら 512 KiB を使用 |
+| 別のプロセスにフレームを渡す | [`axon_frames.FrameWriter`](docs/cpu-frames.ko.md) で Linux の memfd に直接書き込み、シールしてから読み取り専用でマッピング |
 
-```python
-fft = axon.prepare_fft(out, op="rfft")
-graph = axon.graph([plan, fft])
-spectrum = graph.execute()
-print(spectrum.shape)  # (129,)
-```
-
-C 順序で連続した `float32` または `float64` の CPU 配列を使い、出力は入力と重ならないようにします。実行中は入力の変更や出力へのアクセスを避けてください。実行計画とすべてのビューが参照を解放すると、ブロックがプールに戻ります。
-
-### 固定行列の再利用
-
-同じ重みを繰り返し使う場合は、`rt.constant(B)` で現在の値を一度コピーします。元の行列の変更を毎回反映する場合は、`B` を直接渡します。
-
-```python
-import axon
-import numpy as np
-
-A = np.ones((128, 128), dtype=np.float64)
-B = np.eye(128, dtype=A.dtype)
-
-rt = axon.Runtime()
-w = rt.constant(B)
-plan = rt.prepare_matmul(A, w, expected_calls=10000)
-result = plan.execute()
-print(rt.last_selection)
-```
-
-`expected_calls` は予想実行回数です。`execute()` は呼び出すたびに 1 回計算します。選択された実行経路とその理由は `rt.last_selection` で確認できます。
-
-`Runtime` の既定値は `policy="auto"` です。`"latency"`、`"throughput"`、`"realtime"` も選べます。`memory_limit="64MiB"` は AXON が管理するホストメモリの上限です。`deadline_us=1000` を指定すると、実行後に経過時間を確認します。指定時間以上かかった場合は、出力を書き込んだ後に `TimeoutError` が発生します。
-
-[実行方法の自動選択（韓国語）](docs/automatic-runtime.ko.md) · [C++ の実行ポリシー（韓国語）](docs/runtime-policy.ko.md)
-
-[信号処理の例](docs/python.ko.md#행렬곱에서-실수-fft로-연결하기)では中間配列とスペクトルをプールから確保します。[センサーの例](docs/sensor.ko.md)では直近の温度データから周波数ごとの振幅を計算します。
-
-小さな行列積とリアルタイム処理には内蔵カーネルを使います。AVX2 と FMA に対応した CPU で M・N・K がすべて 256 以上、実行予定が 20 回以上の通常の密行列積では、利用可能な BLAS を優先し、使えない場合は内蔵カーネルを使います。`Runtime(calibrate=True)` でプロバイダーを比較できます。`rt.prepare_chain` は連続した行列積の中間バッファを再利用します。[固定ホストメモリと GPU 常駐配列](docs/python-device.ko.md)は `rt.cuda` で確保します。
-
-検証した [Python 実行ポリシー](profiles/python/)のパスを `AXON_PYTHON_PROFILE` に指定します。
-
-[使い方とバッファの寿命（韓国語）](docs/python.ko.md) · [NumPy・ctypes との性能比較](tools/benchmark_python.py)
-
-### 複数の行列積をまとめて準備する
-
-`prepare` は左から順に計算する 2 次元行列の積を一つの実行計画にまとめます。`constants=(1,)` は第 2 引数の値を準備時にコピーします。省略すると毎回両方の入力を渡します。既定のデバイスは CPU です。CUDA ビルドで `device="auto"` を指定すると、予定呼び出し回数と準備予算に応じて CPU と GPU を比較します。出力配列は再利用されます。結果を別々に保存するには `out=` を指定します。
-
-```python
-import axon
-import numpy as np
-
-X = np.ones((128, 128), dtype=np.float32)
-W = np.eye(128, dtype=X.dtype)
-rt = axon.Runtime(device="auto")
-plan = rt.prepare(lambda x, w: (x @ w) @ w, X, W,
-                  constants=(1,), expected_calls=1000)
-result = plan(X)
-print(plan.selection["device"])
-```
+[Python API](docs/python.ko.md) · [センサーと FFT の例](docs/sensor.ko.md) · [数値計算カーネルと SIMD](docs/numeric-kernels.ko.md)
 
 ## ライブラリの構成
 
@@ -197,29 +197,198 @@ print(plan.selection["device"])
 | [データベース](docs/database.ko.md) | `db::Pool`, `db::Statement`, `db::Worker` | 接続プール、トランザクション、プリペアドステートメント、バッチ書き込み、カーソル、固定スロットワーカー |
 | [C インターフェース](include/axon/runtime.h) | `axon_runtime`, `axon_buffer_pool` | ランタイム、[メモリ](include/axon/memory.h)、[数値計算](include/axon/numeric.h)、[配列](include/axon/array.h)の C API |
 
+## メモリ構成と命令の実行順序
+
+同じ計算を繰り返すときは、**バッファの所有者** と **その値を最後に読み取る命令** をあらかじめ決めます。ここでは先ほどの Python の例に加え、C++ のプールと CUDA のスロットを図で説明します。矢印は所有権の移動や演算間の依存関係を示します。データのコピーが発生する箇所には `memcpy`、`H2D`、`D2H` と記しています。
+
+### ブロックのライフサイクル
+
+C++ の [`memory::Pool`](include/axon/memory/pool.hpp) は、64 バイト境界に整列したブロックをサイズ別に管理します。`try_acquire(n)` が成功すると、指定した範囲をゼロで埋めた `Buffer` が返ります。書き込み権限は単一の所有者に限定されます。取得したブロックには次の 3 通りの使い方があります。
+
+```mermaid
+flowchart TD
+    P[("Pool · size class")] -->|"try_acquire(n)"| B["Buffer · 1 writer"]
+    B -->|"freeze()"| F["Frame · N readers"]
+    B -->|"move"| A["Arena · PMR"]
+    B -->|"~Buffer()"| R["Release block"]
+    F -->|"last reference"| R
+    A -->|"~Arena()"| R
+    R -->|"local pool · remote thread"| Q["pending"]
+    Q -->|"owner collects"| S[("Free list")]
+    R -->|"direct return"| S
+```
+
+- **直接使用** — `Buffer` を破棄するとブロックが返却されます。返却後や `freeze()` の呼び出し後は、それまでの書き込み用ビューを使わないでください。
+- **読み取り専用で共有** — `std::move(buf).freeze()` は、同じブロックを読み取り専用の [`Frame`](include/axon/memory/frame.hpp) に渡します。最後の参照がなくなるとブロックが返却されます。プロセス間で受け渡す場合は、別途 memfd をシールします。
+- **リクエスト内で複数回割り当て** — [`Arena`](include/axon/memory/arena.hpp) は受け取ったブロック内で順に領域を割り当てます。すべてのオブジェクトを破棄してから `reset()` を呼ぶと、同じ領域を先頭から再利用できます。空きが足りない場合は割り当てに失敗します。Arena を破棄するとブロックがプールに戻ります。
+
 ### バッファとオブジェクトの事前確保
 
-[`memory::Pool`](include/axon/memory/pool.hpp) のサイズクラスは `{ブロックサイズ（バイト）, 初期個数, 最大個数}` で指定します。`{1024, 8, 8}` は 1 KiB のブロックを最初に 8 個確保します。`{1024, 2, 8}` は 2 個から始めて最大 8 個まで増やします。8 個すべてが使用中の場合、`pool.try_acquire(1024)` はエラー `status::busy` を返します。
+[`memory::Pool`](include/axon/memory/pool.hpp) のサイズクラスは `{ブロックサイズ（バイト）, 初期個数, 最大個数}` で指定します。`{1024, 8, 8}` は 1 KiB のブロックを最初に 8 個確保します。`{1024, 2, 8}` は 2 個から始めて最大 8 個まで増やします。8 個すべてが使用中の場合、`pool.try_acquire(1024)` はエラー `status::busy` を返します。この場合、より大きなサイズクラスやヒープからの代替割り当ては行いません。
+
+`PoolStats` はデータ領域をブロック単位で集計します。[`MemoryBudget`](include/axon/memory/budget.hpp) を指定すると、プールの管理情報も予算に含まれます。
 
 `embedded` は実行方針を指定します。ランタイムのフレームプールは既定で無効です。1 KiB のブロックを 8 個固定で確保するには `./build/axon_profile --memory-budget 8192 --frame-bytes 1024 --simultaneous 8 --pool-policy required` を指定します。
 
 ### スレッドごとのプールとリクエスト用の記憶領域
 
-`Pool::local` ではプールを作成したスレッドだけがブロックを取得でき、他のスレッドから返却されたブロックをまとめて回収します。同じプールのフレームは `pool.release_frames(frames, 32)` で一括返却できます。[`Peer` の設定](bulk.example.yaml)では、`frame_pool` でフレームの格納領域、`queue_slots` でキューの容量、`request_slots` で応答待ちのリクエスト用スロット数を指定します。
+[`Pool::local`](src/pool.cpp) では、プールを作成したスレッドだけがブロックを取得できます。別のスレッドが最後の参照を解放すると、そのブロックは `pending` に入ります。作成元のスレッドが次にブロックを取得するときか、`stats()` を呼んだときにまとめて回収します。同じプールのフレームは `pool.release_frames(frames, 32)` で一括返却できます。[`Peer` の設定](bulk.example.yaml)では、`frame_pool` でフレームの格納領域、`queue_slots` でキューの容量、`request_slots` で応答待ちのリクエスト用スロット数を指定します。
 
 完成したペイロードは `pool.copy_body(body)` でプールのブロックに 1 回だけコピーします。ヘッダーと本文が別々なら `peer.copy_body(prefix, body)` でまとめられます。一部だけを書き込む場合は `pool.try_frame(size, fill)` を使うと残りの領域はゼロのままです。
 
-### バッチ実行とデバイスの選択
+### 実行計画とメモリ上限
 
-自動モードで oneTBB が利用できる場合、`Runtime::prepare_numeric_batch()` はジョブ数と予想されるアイドル時間を基に逐次実行と並列実行を比較します。`run_numeric_batch()` は調整時の待ち時間を挟まずに準備した計画を実行します。
+Python では、呼び出し元が渡す NumPy 配列、実行計画が保持する作業領域、デバイスメモリの寿命がそれぞれ異なります。
 
-`batch_capacity` と `batch_slots` で[出力の重複検査](docs/execution.ko.md)に必要な領域を事前に確保できます。連続した出力ブロックの順番が入れ替わった場合はビットマップを使い、間隔が不規則な場合はアドレス順に索引を並べて検査します。
+| 格納領域 | 確保方法 | 再利用できるタイミング |
+|---|---|---|
+| フレームと `out` | 呼び出し元が NumPy で用意 | 同期呼び出しから戻った後。結果を保持する場合は、次の呼び出しに別の `out` を指定 |
+| [`BufferPool`](src/python_pool.cpp) のブロック | 固定スロットを借りて NumPy 配列として公開 | 配列と、それを保持するビューや実行計画からの参照がすべてなくなった後 |
+| [`HostArena`](python/_axon_planner.py) | 準備時に指定のプールを使用。指定がなければ適切なサイズの空きブロックを探し、必要に応じて予算内で追加 | 返却済みのブロックを次の準備時に再利用。プールも Arena もなければ[一部の一時配列](python/_axon_policy.py)は `np.empty` で確保 |
+| C++ の [`GraphPlan`](src/graph.cpp) | 準備時に実行スロットごとに作業用ブロックを確保 | グラフ内で最後の読み取りを終えた領域を別の中間値に割り当て可能。実行後はスロットを返却し、ブロックは実行計画が保持 |
+| CUDA スロット | 準備時にデバイス上の入力・中間値・出力の領域を確保し、必要に応じてページロックしたホストバッファも確保 | 同期実行の完了後、またはデバイス上の結果を借りた場合はその返却後 |
 
-`runtime.arrays()` は既定で入力のあるデバイスを使います。ホスト入力では `ArrayContext::tune()` で転送と同期を含めた CPU と CUDA の実行コストを比較できます。`copy_never` を有効にすると、AXON によるコピーが必要な計画を拒否します。
+Python の既定値は `device="cpu"` と `policy="auto"` です。[実行ポリシー](docs/automatic-runtime.ko.md#실행-정책)は `latency`、`throughput`、`realtime` からも選べます。利用可能な CPU とメモリ上限は `rt.hardware_profile` で確認できます。
 
-[C++ の `TuningCosts`](docs/tuning-costs.ko.md) または [Python の `tuning_costs`](docs/benchmark-python-total.ko.md) を渡すと、予想実行回数で準備・転送・再配置のコストを回収できる場合に限り、自動調整で新しい候補を探索します。
+- **CPU** — [数値計算カーネル](docs/numeric-kernels.ko.md)は、配列の形状と CPU の対応命令に応じてスカラー、NEON、AVX2・FMA、AVX-512 のいずれかを選びます。出力が 2～7 列の FP32 行列積には専用の AVX2 カーネルもあります。外部プロバイダーを組み込んだビルドでは OpenBLAS と oneMKL を比較できます。
+- **バッチ** — [`Runtime::prepare_numeric_batch()`](docs/execution.ko.md) では、独立したジョブの逐次実行と oneTBB による並列実行を比較できます。`batch_capacity` と `batch_slots` で、出力の重複検査に必要な作業領域を予約します。
+- **グラフ** — C++ の [`GraphPlan`](docs/graph-lifetime.ko.md) は、最後の参照が終わった一時領域を再利用します。`GraphLayout::compact` を指定すると、使用期間が重ならない CPU の一時バッファをより小さな領域にまとめます。まとめられない場合は既定の配置を維持します。
+- **メモリ** — Python の `Runtime(memory_limit="64MiB")` は AXON が管理するホストメモリに上限を設けます。予約量とピーク値は `rt.memory_stats()` で確認できます。外部の NumPy 配列、プロセス全体の RSS、GPU メモリは別途確認してください。
+- **周期実行** — [固定スロットと PREEMPT_RT](docs/rt-slots.ko.md) を使う場合は、実行前にプールとワーカーを準備します。Python の固定バッファ用実行計画では、完了後に `deadline_us` で指定した期限を確認します。`TimeoutError` が発生しても出力はすでに書き込まれている場合があります。ハードリアルタイム性は保証しません。
 
-[Python の CUDA 実行計画](docs/gpu-policy.ko.md)では、固定重みのバッチ用に転送バッファーを事前に確保し、GPU 上の入力に転置した重みと列ごとのバイアスを適用できます。[GPU プロファイルの導入と復元](docs/gpu-admission.ko.md)では、デバイスとビルドごとに検証した実行規則を管理します。
+[実行ポリシー](docs/runtime-policy.ko.md) · [準備コストと損益分岐点](docs/tuning-costs.ko.md) · [組み込み向けの構成](docs/embedded-runtime.ko.md) · [Python の準備・転送コストの比較](docs/benchmark-python-total.ko.md)
+
+### CPU で呼び出しごとに新しい配列を受け取る
+
+最初の例の `rt.prepare(lambda x, w: x @ w, …)` は式とバッファを準備します。[Runtime の式キャッシュ](python/_axon_runtime.py)にはオペランドの順序だけを記録します。重みのコピー、既定の出力、入力を退避する領域は実行計画が所有します。 準備時には入力例の `x` も退避領域にコピーします。図の条件付きコピーは、その後の呼び出しごとに判定します。
+
+```mermaid
+sequenceDiagram
+    participant App as Python
+    participant Plan as Runtime / plan
+    participant Mem as CPU buffers
+    participant Op as C++ kernel
+    App->>Plan: prepare(fn, x, w, constants=(1,))
+    Plan->>Mem: copy x and w, reserve default out
+    Plan->>Op: bind product
+    loop per frame
+        App->>Plan: plan(frame, out=out)
+        Plan->>Plan: busy, shape, dtype, strides, access
+        alt frame overlaps out
+            Plan->>Mem: memcpy frame to input slot
+        else disjoint
+            Plan->>Plan: bind frame directly
+        end
+        Plan->>Op: release GIL, run
+        Op->>Mem: write out
+        Op-->>Plan: status
+        Plan-->>App: reacquire GIL, return out
+    end
+```
+
+上の図は正常に完了する場合の流れです。[C++ のエントリーポイント](src/python_expression.inc)は、出力が書き込み不可の場合や形状が一致しない場合に計算を始める前にエラーを返します。入力 `frame` が出力と一部でも重なる場合は、その入力全体を先に退避します。FP32 の `256 × 3` の例では、`last_snapshot_bytes` は重なりがなければ 0、あれば 3,072 です。準備時にコピーした重みはこの値に含まれません。
+
+### 固定バッファで行列積と FFT をつなぐ
+
+2 番目の例では、`product` の出力と `fft` の入力に **同じ `out` 配列** を指定します。[`graph.execute()`](src/python.cpp) は最初にすべてのステップのバインディングを確認し、GIL を一度だけ解放して登録順に実行します。途中で失敗した場合は後続のステップをスキップします。
+
+```mermaid
+flowchart LR
+    A["a · FP32<br/>256 × 3"] --> M["GEMV"]
+    X["x · FP32<br/>3"] --> M
+    M --> B[("out · FP32<br/>1,024 B")]
+    B --> F["RFFT"]
+    F --> Y["complex64<br/>129 bins"]
+```
+
+プールが提供する 1,024 バイトには 256 個の中間値が入ります。スペクトルの 129 要素には別の配列で 1,032 バイトを使います。入力とカーネルの作業領域も別途必要です。CPU の `prepare_chain` は左から順に積を求め、最大 2 個の中間バッファを交互に使います。例えば `A @ B @ C @ D @ E` では `scratch[0] → scratch[1] → scratch[0] → out` の順に書き込みます。
+
+<details>
+<summary>CPU 命令の実行順序の例 · AVX2 と FMA でセンサーデータを 8 行ずつ処理</summary>
+
+ここでは、[カーネル選択処理](src/matmul.cpp)で `gemv_short_avx2_fma` が選ばれた場合を示します。[`short_gemv<3>`](src/matmul_simd.inc) は 3 個の重みをそれぞれ 8 レーンに展開し、8 行ずつ 32 回処理します。各レーンがセンサー 1 個分の結果を計算します。
+
+```text
+a[8 × 3]  →  3 × loadu  →  permute + shuffle  →  c0, c1, c2
+s0         =  c0 × x[0]
+s1         =  fmadd(c1, x[1], s0)
+s2         =  fmadd(c2, x[2], s1)
+out[8]    ←  storeu(s2)
+```
+
+`c0` から `c2` は、それぞれ 8 行の同じ列の値を集めたベクトルです。FMA が使えない場合は乗算と加算を分けます。NEON 経路では 4 行ずつ処理し、ベクトル幅に満たない残りの行はスカラー演算で処理します。この順序はソースコード上のデータ依存関係を示しています。CPU が実際に命令を発行する順序は異なる場合があります。
+
+</details>
+
+### CUDA のデータ転送
+
+CUDA 対応ビルドで CPU と GPU を自動選択するには `device="auto"` を指定します。[`ArrayContext::tune()`](docs/arrays.ko.md) は、ホスト側の入力を転送し同期するコストも含めて比較します。`copy_never` を指定すると、AXON によるコピーが必要な計画を拒否します。
+
+`W` と `V` をあらかじめ GPU に転送し、`rt.prepare_cuda_slots([x, W, V], stage_host=True, mode="chained", transfer="whole")` で用意した 1 つのスロットを例にします。[`slot.execute(x, out=out)`](src/python_exchange.inc) は入力と出力を確認し、次の順序で 1 フレームを処理します。
+
+```mermaid
+sequenceDiagram
+    participant H as NumPy
+    participant P as Pinned RAM
+    participant G as GPU stream
+    participant D as Device buffers
+    Note over G,D: W, V resident
+    H->>P: memcpy x
+    P->>G: H2D
+    G->>D: X
+    G->>D: T = X @ W
+    G->>D: Y = T @ V
+    D-->>P: D2H Y
+    Note over H,P: wait for completion
+    P-->>H: validate out, memcpy Y
+```
+
+[転送と演算](src/array.cpp)を同じストリームに順番に投入し、最後に 1 回だけ完了を待ちます。上の経路ではフレームごとにホスト内のコピーが 2 回、ホストとデバイス間の転送が 2 回発生します。同一コンテキストで作成した別々のページロック済みバッファを `stage_host=False` で直接接続できる場合は、ホスト内のコピーを 2 回とも省けます。[`borrow()`](python/_axon_runtime.py) を使うと D2H を省けます。スロットを返却する前に GPU 側で結果を使う処理を完了してください。
+
+| データの配置と使い方 | 推奨する方法 |
+|---|---|
+| 重みは固定し、NumPy の入力は毎回入れ替える | [`rt.cuda.upload`](docs/python-device.ko.md) で重みを一度だけ転送し、`rt.prepare_cuda_slots(..., stage_host=True)` でページロックしたホストバッファを再利用 |
+| データ生成側が入力バッファに直接書き込める | `rt.cuda.pinned` でページロックした配列を作成し、[スロット](docs/host-transfer.ko.md)に渡す |
+| 次の演算も同じ GPU で実行する | `with slot.borrow(x) as y:` の中でデバイス上の結果を使い、スロットを返却する前に処理を完了 |
+| 独立した FP32 バッチで固定の重みを使う | [`axon_duplex.prepare`](docs/adaptive-duplex.ko.md) は既定で 1 スロットを要求。`mode="apply"` で検証済みの場合のみ 2 スロットを使用。出力は `ticket.wait()` の後に使用 |
+
+通常の `rt.prepare_gemm_pipeline` では、`update_weights` がアイドル時にバージョンを確認し、変更した範囲だけを転送します。固定重み専用の `axon_duplex` では、重みが変わったら実行計画を準備し直します。
+
+[CUDA エンジン](docs/cuda-engine.ko.md) · [グラフの実行と再生](docs/gpu-policy.ko.md) · [ホストとの転送](docs/host-transfer.ko.md) · [GPU トレース](docs/gpu-tracing.ko.md)
+
+### 協調計算と分散実行
+
+次の実験用モジュールは、ソースからビルドするときに明示的に有効にします。標準の CPU 用 wheel とインストール用 C++ SDK には、これらの C++ ターゲットは含まれません。
+
+| モジュール | 機能と適用範囲 |
+|---|---|
+| [PCIe 転送](docs/pcie-copy.ko.md) | デバイスの対応状況とメモリ上限を確認し、ページロックメモリを使う DMA、マッピングしたホストメモリ、オプションの GDRCopy を比較します。 |
+| [`RowPlan`](docs/heterogeneous.ko.md) | FP32 または FP64 の `W @ X` を出力行ごとに CPU と GPU に分けて計算します。[常駐する重み](docs/residency.ko.md)はバージョンを確認して変更した範囲だけを更新します。 |
+| [`SplitAttention`](docs/split-attention.ko.md) | 固定の K と V をトークン単位で分割し、両デバイスで求めたスコアの最大値、指数関数の値の総和、重み付き和を統合してから正規化します。 |
+| [AXON Fabric](docs/fabric.ko.md) | [ワーカーごとのデータ](docs/fabric-resident.ko.md)を保持し、[実行計画](docs/fabric-planner.ko.md)で準備、待機、通信、計算、結果の統合にかかるコストを比較します。検証済みのリモート候補がない場合は、有効なローカル経路を使います。 |
+
+<details>
+<summary>CPU と GPU で 1 つの行列積の出力行を分担する手順</summary>
+
+[`RowPlan` の `Schedule::overlap`](src/heterogeneous.cpp) では、GPU 側の転送と演算を先に投入してから、CPU が残りの行を計算します。`g` は GPU が担当する行数です。
+
+```mermaid
+flowchart TD
+    X["X"] --> U["H2D · X"]
+    U --> G["GPU · W[:g] @ X"]
+    G --> D["D2H · Y[:g]"]
+    X --> C["CPU · W[g:] @ X"]
+    C --> H["Y[g:]"]
+    D --> J["CPU complete + GPU fence"]
+    H --> J
+    J --> O["Y"]
+```
+
+両方の経路が同じ `X` を読み、異なる行に書き込みます。部分結果を足し合わせる処理はありません。両方の処理が完了してから `Y` を使ってください。実際に並行して実行できる時間は、デバイスとメモリ帯域幅によって変わります。
+
+</details>
+
+[Fabric の転送](docs/fabric-transport.ko.md)では、送信済みかどうかが不明なリクエストは他のデバイスに再送せず、リクエスト ID で結果を照会します。[UCX・NCCL・NIXL との連携](docs/fabric-vendor.ko.md)は環境ごとに設定します。VRAM はデバイスごとに管理します。
 
 ### データベース
 
@@ -254,6 +423,10 @@ add_subdirectory(axon)
 | `AXON_WITH_AVX512` | `ON` | x86-64 で AVX-512F 行列積カーネルと調整候補を組み込む |
 | `AXON_WITH_CUDA` | `OFF` | [CUDA ドライバー、cuBLAS、cuFFT](docs/cuda-engine.ko.md) |
 | `AXON_WITH_CUDA_OPS` | `OFF` | CUDA ビルドで NVRTC を使い、[行演算とバッチ行列積の計 18 種](include/axon/abi/operators.h)をコンパイル |
+| `AXON_WITH_PCIE` | `OFF` | 64 ビット Linux 用の実験的な CUDA 転送スロット。`AXON_WITH_GDRCOPY` と `AXON_WITH_CUDA_BATCH_COPY` は別途指定 |
+| `AXON_WITH_HETEROGENEOUS` | `OFF` | `axon::heterogeneous` による行分割とメモリ常駐。GPU を使う分割アテンションには CUDA と CUDA_OPS が必要 |
+| `AXON_WITH_ADAPTIVE` | `OFF` | C++ の[ワークロードイベント](docs/adaptive-events.ko.md)。[CUPTI](docs/adaptive-activity.ko.md) は `AXON_ADAPTIVE_WITH_CUPTI` で別途有効化 |
+| `AXON_WITH_FABRIC` | `OFF` | `axon::fabric` による分散実行計画。Peer/Server の転送には Bulk が必要。`AXON_FABRIC_WITH_UCX` と `AXON_FABRIC_WITH_NCCL` を選択可能 |
 | `AXON_WITH_LOCAL`, `AXON_WITH_SHM_SLOTS` | `OFF` | ローカルワーカーと共有スロットを個別に有効化。共有スロットには `axon::shm_slots` を別途リンク |
 | `AXON_WITH_BULK` | `ON` | gRPC、Protobuf、yaml-cpp を使った通信と [YAML によるランタイム設定](runtime.example.yaml) |
 | `AXON_WITH_MDNS` | 環境依存 | Bulk で `avahi-core` を検出すると既定で有効 |
@@ -262,26 +435,32 @@ add_subdirectory(axon)
 | `AXON_WITH_POSTGRESQL`, `AXON_WITH_SQLITE` | `OFF` | PostgreSQL と SQLite のドライバーを個別に有効化 |
 | `AXON_WITH_MYSQL`, `AXON_WITH_DUCKDB`, `AXON_WITH_ODBC`, `AXON_WITH_ADBC` | `OFF` | MySQL・MariaDB、DuckDB、ODBC、Arrow ADBC との連携 |
 
+`AXON_WITH_ADAPTIVE` または `AXON_WITH_FABRIC` を有効にすると、`AXON_WITH_HETEROGENEOUS` も有効になります。Python の CPU 実行を計測する機能は、これらの C++ オプションを指定しなくても wheel から利用できます。CUDA 用の Python 拡張モジュールを使うには、[CMake で Python と CUDA を両方有効にします](docs/python.ko.md#빌드와-설치)。
+
 OpenBLAS モジュールには専用の PIC 静的ライブラリ `libaxon_ob_openblas.a` が必要です。oneMKL は Linux x86-64 に対応しています。検出条件は[数値計算モジュールの設定](cmake/NumericProviders.cmake)で確認できます。
 
 C では `AXON_RUNTIME_OPTIONS_INIT` でオプションを初期化し、`axon_runtime_create` と `axon_runtime_destroy` を使います。既存の[バージョン付き ABI シンボル](include/axon/abi/runtime.h)も引き続き利用できます。
 
 ## テスト済みハードウェア
 
+各行に、リンク先の記録で動作を確認した機器と機能を示します。ビルドやドライバーが変わった場合は、使用する環境で改めて確認してください。
+
 | ハードウェア | 実行環境 | テスト範囲 |
 |---|---|---|
 | [Raspberry Pi Zero W Rev 1.1](benchmarks/devices/INDEX.md) | ARMv6 · Raspberry Pi OS 13 | 固定プール、ローカルワーカー、行列積、Python RFFT、温度センサー |
-| [Intel Xeon E5-2696 v4](benchmarks/runtime.ko.md) | KVM ゲスト · x86-64 Linux | フレームプール、スレッド間通信、キャリブレーションキャッシュの再利用 |
+| [Intel Xeon E5-2696 v4](benchmarks/runtime.ko.md) | KVM ゲスト · x86-64 Linux | フレームプール、キャリブレーションキャッシュ、[Python の実行計画と CPU グラフ](benchmarks/adaptive-execution-20261228/README.ko.md) |
 | [Intel Xeon E5-2696 v4](benchmarks/rt-scaling/INDEX.md) | KVM ゲスト · Debian 13 PREEMPT_RT | 1～4 個のワーカーで行列ベクトル積と行列積を 1 ms 周期で実行 |
 | [Intel Xeon w3-2423](benchmarks/performance-20261227/xeon/counter-summary.csv) | Linux · x86-64 | AVX2・AVX-512、CPU と L1D のカウンター |
-| [NVIDIA DGX Spark · GB10](benchmarks/execution/dgx-spark-gb10/) | Linux · AArch64 · CUDA | NEON、NumPy 連携、CUDA グラフ |
+| [NVIDIA DGX Spark · GB10](benchmarks/execution/dgx-spark-gb10/) | Linux · AArch64 · CUDA | NEON、CUDA グラフ、[統合メモリ環境での転送](benchmarks/pcie-20261228/README.md)、[協調計算](benchmarks/heterogeneous-20261228/README.md) |
 | [NVIDIA Tesla V100-SXM2-16GB](benchmarks/execution/xeon-e5-2696-v4-kvm-v100/) | Linux · CUDA 12.6 | ページロックメモリ、GPU 常駐配列、cuBLAS、グラフ再生 |
-| [NVIDIA GeForce RTX 2080 Ti](benchmarks/execution/xeon-e5-2696-v4-kvm-2080ti/) | KVM · Linux · CUDA | Python デバイス配列、転送、グラフ実行 |
-| [NVIDIA RTX A4000 × 2 · RTX PRO 4000 Blackwell](benchmarks/python-fleet-20261227/) | Linux · CUDA | GPU ごとの Python 連携、バッファ再利用、グラフ実行 |
+| [NVIDIA GeForce RTX 2080 Ti](benchmarks/execution/xeon-e5-2696-v4-kvm-2080ti/) | KVM · Linux · CUDA | デバイス配列、ページロックとメモリマッピング、グラフ実行、行分割 |
+| [NVIDIA RTX A4000 × 2 · RTX PRO 4000 Blackwell](benchmarks/python-fleet-20261227/) | Linux · CUDA | GPU ごとの Python 連携、[一部のデバイスでの GDRCopy](benchmarks/pcie-20261228/README.md)、[Fabric と NCCL](benchmarks/fabric-20261228/README.md) |
 
 [QEMU での機能テスト](benchmarks/runtime.ko.md)では、Arm Cortex-A7・Cortex-A53 と x86 の `Nehalem`・`max` モデルで、対応命令の検出と実行カーネルの選択を確認しました。実機の性能は別途測定する必要があります。
 
 ## プロファイル
+
+**測定と適用は別の手順です。** `benchmarks/` には機器ごとの測定記録があり、`profiles/` にはレビュー手順があります。現在のリポジトリには、標準配布用のポリシー JSON はありません。ファイルを指定しなくても既定の実行経路を利用できます。
 
 | 種類 | 用途 | 設定項目または保存先 |
 |---|---|---|
@@ -289,13 +468,15 @@ C では `AXON_RUNTIME_OPTIONS_INIT` でオプションを初期化し、`axon_r
 | キャリブレーションキャッシュ | 同じ機器・処理条件で CPU の調整値を再利用 | `<cache-dir>/axon-<キーのチェックサム>.profile` |
 | [DB キャリブレーションキャッシュ](docs/database.ko.md) | SQLite と PostgreSQL のバッチサイズ、PostgreSQL のパイプライン設定を選択 | `<cache-dir>/axon-db-<key>.profile` |
 | [デバイス](docs/device-profiles.ko.md) | 行列サイズ別に直接実行・固定プール・ワーカーを比較 | `benchmarks/devices/<target>/<UTC>.json` |
-| [アプリの負荷](docs/adaptive-workload.ko.md) | 指定した実行計画を計測し、独立検証後に次の準備時に適用 | `<private-dir>/<workload-key>.json` |
+| [CPU アプリケーションポリシー](docs/adaptive-execution.ko.md) | 呼び出し回数と開始時の状態ごとに検証した、固定バッファでの行列積の実行経路 | `<private-dir>/<storage-key>.json` · `adaptive.Profiles` |
+| [GPU 演算ポリシー](docs/gpu-admission.ko.md) | デバイスとビルドに合う演算を選択 | `AXON_GPU_PROFILE` または `AXON_GPU_PROFILE_DIR/<device_key>.json` |
+| [ホスト転送ポリシー](docs/host-transfer.ko.md) | CUDA スロットの転送方法を選択 | `~/.local/share/axon/gpu/transfers/installed/<device_key>.json` または `AXON_TRANSFER_PROFILE_DIR` |
 | [Python](docs/python.ko.md#python-프로파일) | 形状と呼び出し回数ごとの実行経路を記録 | `benchmarks/python/<target>/<UTC>.json` |
 | [CPU パネル](benchmarks/panels/) | 固定行列のタイルサイズ、行間隔、先読み距離を比較 | `benchmarks/panels/<target>/<YYYYMMDD>-<fingerprint>.json` |
 | [CUDA グラフ](benchmarks/execution/) | 段階実行・連続実行・再生を比較 | `benchmarks/execution/<target>/<UTC>.json` |
 | 機器別 RT プロファイル | Linux PREEMPT_RT でワーカー数ごとの周期処理の特性を記録 | `benchmarks/rt-scaling/<target>/<UTC 時刻>.json` |
 
-[プロファイル一覧](benchmarks/PROFILES.md)から元の JSON を参照できます。記録を追加しても実行設定は変わりません。複数回の起動で検証した設定は[デバイス](profiles/devices/)、[CPU パネル](profiles/panels/)、[Python](profiles/python/)、[CUDA グラフ](profiles/execution/)ごとに管理します。
+[機器別プロファイル一覧](benchmarks/PROFILES.md)から元の JSON を参照できます。測定ファイルを追加しても実行設定は変わりません。複数回の起動で検証した設定の登録手順は、[デバイス](profiles/devices/)、[CPU パネル](profiles/panels/)、[Python](profiles/python/)、[CUDA グラフ](profiles/execution/)の各ページで確認できます。
 
 SDK と wheel には測定データを含めません。[測定データの ZIP の作成と検証](docs/benchmark-archive.ko.md)を参照してください。
 
@@ -304,6 +485,38 @@ python3 tools/profile_catalog.py
 python3 tools/profile_catalog.py --kind panel --json
 python3 tools/profile_catalog.py --kind device --target raspberry-pi-zero-w --json
 ```
+
+### アプリケーションでのプロファイルの利用
+
+既存の [Python 実行ポリシー](profiles/python/)は `AXON_PYTHON_PROFILE` で指定します。次の例では、別途用意した[アプリケーションポリシー](docs/adaptive-execution.ko.md)に従って、固定バッファで実行する CPU 行列積を準備します。ディレクトリが空の場合は既定の経路で実行します。
+
+```python
+from pathlib import Path
+import axon
+import axon_adaptive as adaptive
+import numpy as np
+
+root = Path.home() / ".local" / "share" / "axon" / "sensor"
+root.mkdir(mode=0o700, parents=True, exist_ok=True)
+rt = axon.Runtime(profile=adaptive.Profiles(root, app="sensor"), device="cpu")
+w = np.ones((512, 16), dtype=np.float32)
+w.flags.writeable = False
+x = np.ones((16, 1), dtype=w.dtype)
+out = np.empty((512, 1), dtype=w.dtype)
+plan = rt.prepare_matmul(w, x, out, expected_calls=512)
+print(rt.adaptive_status, rt.last_selection["reason"])
+watch = adaptive.observe_plan(plan, sample_every=32, capacity=32)
+for i in range(512):
+    x.fill(i)
+    watch.execute()
+seen, dropped, lines = watch.finish()
+print(seen, dropped, len(lines.splitlines()))  # 512 0 16
+plan.execute()
+```
+
+1. **計測** — [`adaptive.observe_plan`](docs/adaptive-workload.ko.md) は指定した計画だけを計測します。上の例では 512 回の呼び出しを 32 回に 1 回の割合で記録し、記録は 16 件、取りこぼしは 0 件です。`finish()` の後は元の `plan.execute()` を使います。
+2. **検証と保存** — [`assess_total` と `publish_total`](docs/adaptive-total.ko.md) では、準備の開始から最後の結果を使い終えるまでの実測値を使います。独立した検証用データを 6 組以上用意し、各組で総時間が短縮され、p99 が悪化しないことを確認します。各組の総時間の比率は、中央値が 0.9 以下であることが条件です。計算結果の正しさ、サンプル数、メモリ上限も確認します。
+3. **適用と復元** — Runtime の作成時にユーザー専用ディレクトリから最大 128 件を読み込みます。ファイルの変更後や `rollback_total` の実行後は `rt.reload_adaptive()` を呼び出し、実行計画を準備し直します。実行中の計画は変更されません。期限切れ、破損、条件の不一致がある場合は既定の経路を使います。
 
 ### デバイスプロファイルの作成
 
@@ -346,11 +559,16 @@ mkdir -p -m 700 "$cache_dir"
   --tune-kernels --numeric matmul,f32,auto,64,1,256 --numeric rfft,f32,auto,1024
 ```
 
+`--cache-only` では検証済みの値を使い、一時領域を必要とする候補が選ばれる可能性がある場合に限ってその領域を確保します。
+
 初回の保存時には `cache=written` と表示されます。同じビルド、機器、処理設定で再実行し、キャッシュを読み込むと `cache=hit` と表示されます。`--retune` は調整値を再計算し、`--cache-only` は一致するキャッシュがない場合に調整を省略します。
 
 C++ では初期化前に `RuntimeOptions.cache_directory` にパスを設定します。空のままならファイルに保存しません。
 
 ### DB キャリブレーションキャッシュの作成
+
+<details>
+<summary>SQLite でバッチサイズを選ぶ</summary>
 
 SQLite 3.37 以上の開発用ファイルを用意すると、[`axon_db_profile`](tools/db_profile.cpp) で一時ファイルを使ってバッチサイズを比較できます。結果を JSON で出力し、一時データベースを削除します。
 
@@ -365,7 +583,12 @@ mkdir -p -m 700 "$cache_dir"
 
 アプリケーションの初期化時に同じ条件のキーで [`load_batch_profile()` と `configure_batch()`](include/axon/db/profile.hpp) を呼び出します。`configure_batch()` は PostgreSQL のパイプラインの上限を設定します。アプリケーション側で推奨行数 `rows` を基に書き込みをまとめます。`rows=0` は条件を満たす候補がないことを示します。[PostgreSQL のプロファイル作成手順](docs/database.ko.md#db-프로파일-만들기)
 
+</details>
+
 ### 機器別 RT プロファイルの作成
+
+<details>
+<summary>PREEMPT_RT でワーカー数と CPU 配置を記録する</summary>
 
 [`tools/rt_scaling.py`](tools/rt_scaling.py) は 1 ms ごとに行列ベクトル積を計算するワーカーの数を変えながら、遅延時間、デッドライン超過回数、CPU 使用率を記録します。機器情報、カーネルのバージョン、CPU の割り当ても同じ JSON ファイルに保存します。機器別の記録用ファイルのため、ランタイムは自動で読み込みません。
 
@@ -380,7 +603,7 @@ cmake --build build --parallel 2 --target axon_periodic_bench axon_rt_profile ax
 `target` には機器と OS を識別する名前を 1～80 文字で指定します。使用できる文字は半角の英小文字、数字、ハイフンで、先頭は英小文字または数字にします。既定では、ワーカー数が 1 から `--cpus` に列挙した論理 CPU 数までの各構成を記録します。特定のワーカー数だけを記録するには、`--counts 1,2,4` のように指定します。
 
 ```bash
-target=pi5-debian-rt
+target=board-a-debian-rt
 root=benchmarks/rt-scaling
 file="$root/$target/$(date -u +%Y%m%dT%H%M%SZ).json"
 python3 tools/rt_scaling.py run build "$file" --target "$target" --cpus 0,1,2,3
@@ -390,3 +613,9 @@ python3 tools/profile_catalog.py --write-index
 ```
 
 新しい機器のディレクトリは自動で作成されます。同じ機器で再度収集する際は、新しい UTC 時刻をファイル名に使います。生成した JSON と更新した [`INDEX.md`](benchmarks/rt-scaling/INDEX.md) を一緒に Git に登録します。
+
+</details>
+
+## 関連資料
+
+[コントリビューションガイド](CONTRIBUTING.md) · [ライセンス](LICENSE) · [Python の入出力](docs/python.ko.md) · [プロファイル一覧](benchmarks/PROFILES.md) · [測定データと再現手順](benchmarks/adaptive-execution-20261228/README.ko.md)
