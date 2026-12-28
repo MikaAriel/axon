@@ -236,7 +236,7 @@ class Runtime:
 
     @property
     def memory_limit(self):
-        if self._budget is not None:
+        if self._arena is not None:
             import axon
             return axon._budget_stats(self._budget)["limit_bytes"] + self._arena.prepaid
         hw = self._hardware()

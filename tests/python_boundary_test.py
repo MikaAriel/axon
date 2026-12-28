@@ -43,6 +43,23 @@ class Boundary(unittest.TestCase):
             self.assertLessEqual(rt.memory_stats()["peak_bytes"], 1<<20)
             np.testing.assert_array_equal(limited(x, x), x)
 
+    def test_memory_limit_during_first_context_publication(self):
+        rt = axon.Runtime(device="cpu", profile="off")
+        x = np.eye(8, dtype="f")
+        limits = []
+
+        class Observe(dict):
+            def __setitem__(self, key, value):
+                # Simulate a concurrent property read while the context table
+                # is being populated and the arena is not yet visible.
+                limits.append(rt.memory_limit)
+                super().__setitem__(key, value)
+
+        rt._contexts = Observe()
+        p = rt.prepare(product, x, x, expected_calls=8)
+        self.assertEqual(limits, [rt.memory_limit])
+        np.testing.assert_array_equal(p(x, x), x)
+
     def test_concurrent_first_reservation_uses_one_budget(self):
         rt = axon.Runtime(device="cpu", profile="off")
         x = np.eye(16, dtype="f")

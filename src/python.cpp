@@ -90,17 +90,19 @@ struct View {
         }
         data = PyArray_DATA(array);
         count = 1;
-        const auto max = std::numeric_limits<Index>::max() / PyArray_ITEMSIZE(array);
+        // Use checked products for both element and byte extents. The latter
+        // must fit NumPy's signed index even on a 32-bit target.
         for (int i = 0; i < rank; ++i) {
             const Index d = PyArray_DIM(array, i);
-            if (d < 1 || count > std::size_t(max / d)) {
+            if (d < 1 || __builtin_mul_overflow(count, d, &count)) {
                 PyErr_SetString(PyExc_ValueError, "invalid or empty array dimensions");
                 return false;
             }
             shape[i] = d;
-            count *= d;
         }
-        if (!data || count * PyArray_ITEMSIZE(array) > UINTPTR_MAX - reinterpret_cast<uintptr_t>(data)) {
+        Index bytes;
+        if (!data || __builtin_mul_overflow(count, PyArray_ITEMSIZE(array), &bytes) ||
+            std::size_t(bytes) > UINTPTR_MAX - reinterpret_cast<uintptr_t>(data)) {
             PyErr_SetString(PyExc_ValueError, "invalid array storage");
             return false;
         }
@@ -150,12 +152,16 @@ struct Product {
         calls = b.rank == 3 ? b.shape[0] : 1;
         k = a.shape[a.rank-1];
         n = vector ? 1 : b.shape[b.rank-1];
-        m = a.count / calls / k;
+        // The validated input extent bounds both row counts, including a
+        // rank-three left operand flattened for a shared right operand.
+        const auto rows = std::size_t(a.shape[0]) * (stacked ? std::size_t(a.shape[1]) : 1);
+        m = b.rank == 3 ? std::size_t(a.shape[1]) : rows;
         auto dims = a.shape;
         const int ndim = a.rank - int(vector);
         if (!vector) dims[ndim-1] = static_cast<Index>(n);
         auto item = std::size_t(PyArray_ITEMSIZE(a.array));
-        if (a.count / k > std::size_t(PY_SSIZE_T_MAX) / item / n) {
+        Py_ssize_t output_bytes;
+        if (__builtin_mul_overflow(rows * item, n, &output_bytes)) {
             PyErr_SetString(PyExc_OverflowError, "output too large");
             return nullptr;
         }
