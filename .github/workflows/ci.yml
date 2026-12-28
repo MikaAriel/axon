@@ -61,6 +61,7 @@ jobs:
             python -B "benchmarks/$suite-20261227/verify.py"
           done
           python -B benchmarks/rt-checkpoint-20261227/gpu/verify.py
+          python -B benchmarks/heterogeneous-20261228/verify.py
       - name: Package the tested C++ SDK
         if: matrix.python == 'OFF'
         run: |

@@ -155,7 +155,9 @@ python3 -B benchmarks/heterogeneous-20261228/verify.py
 정확성을 파일만으로 재확인할 수는 없다. 각 p99는 관측 순위다. 독립 세션이 3개라
 p99.9나 기한 보장을 주장하지 않는다. CPU CTest 114개, 신규 4개 ASan·UBSan 및
 누수 검사, 설치 wheel smoke 3개를 통과했다. 실제 네 장치에서 신규 검사 3개와
-기존 CUDA 엔진·그래프·파이프라인 검사를 수행했다. TSan은 이번에 검증하지 않았다.
+기존 CUDA 엔진·그래프·파이프라인 검사를 수행했다. 로컬 GCC 13에서 TSan은 메모리 매핑 오류로 시작하지 못했다.
+별도 Xeon의 GCC 15에서 CPU 소스와 신규 검사 4개를 TSan으로 빌드해 통과했다.
+GPU DMA와 실제 장치 스케줄링은 TSan 검사 대상에서 제외된다.
 
 [소스 빌드](../../docs/heterogeneous.ko.md)에서 x86은 OpenBLAS, PCIE, GDRCOPY를
 켰고 ARM은 껐다. 두 빌드 모두 TBB, oneMKL, BULK는 껐다. CPU 공급자는 한 스레드다.

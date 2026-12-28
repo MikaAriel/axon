@@ -46,7 +46,7 @@ size_t sum(std::initializer_list<size_t> terms) {
 // shards. No scratch is needed for a leaf or an empty partition.
 constexpr size_t leaf=128;
 size_t reduction_space(size_t n, size_t d) {
-    return n ? product({std::bit_width((n-1)/leaf), d+1}) : 0;
+    return n ? product({static_cast<size_t>(std::bit_width((n - 1) / leaf)), d + 1}) : 0;
 }
 
 size_t rows(AttentionShape s) {
