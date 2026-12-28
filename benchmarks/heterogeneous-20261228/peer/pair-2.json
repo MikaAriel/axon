@@ -1,0 +1,683 @@
+{
+  "schema": "axon-shard-1",
+  "transport": "caller_stdio",
+  "endpoint": "LocalPeer",
+  "operation": "axon_math_gemv_f32",
+  "shape": [
+    256,
+    256
+  ],
+  "version": 1,
+  "placement": "resident_only",
+  "repeats": 32,
+  "status": "verified",
+  "fallback": null,
+  "profiles": [
+    {
+      "kernel": "gemv_avx2_fma",
+      "startup_ns": 37678627,
+      "rtt_ns": [
+        5423157,
+        5069988,
+        5416842,
+        5395703,
+        5503078
+      ],
+      "probe_ns": [
+        6308999,
+        6381882,
+        6733854
+      ],
+      "probe_bytes": 32768,
+      "sample_gemv_ns": [
+        23184,
+        10006,
+        10048
+      ],
+      "bytes_per_second": 5134535.549231403,
+      "verified": {
+        "cpu": true,
+        "nccl": false,
+        "nixl": false,
+        "gpudirect": false
+      }
+    },
+    {
+      "kernel": "gemv_neon",
+      "startup_ns": 31135570,
+      "rtt_ns": [
+        5699038,
+        5492642,
+        6669485,
+        7027458,
+        6569439
+      ],
+      "probe_ns": [
+        7216846,
+        7885698,
+        6712442
+      ],
+      "probe_bytes": 32768,
+      "sample_gemv_ns": [
+        4560,
+        9104,
+        4800
+      ],
+      "bytes_per_second": 4540487.631300433,
+      "verified": {
+        "cpu": true,
+        "nccl": false,
+        "nixl": false,
+        "gpudirect": false
+      }
+    }
+  ],
+  "stage_ns": [
+    6051256,
+    6651143
+  ],
+  "plan": [
+    {
+      "first_row": 0,
+      "rows": 128,
+      "worker": 0,
+      "resident": true,
+      "payload_bytes": 512,
+      "estimated_ns": 5526610.0,
+      "may_stage_worker": 0,
+      "may_stage_estimated_ns": 5526610.0
+    },
+    {
+      "first_row": 128,
+      "rows": 128,
+      "worker": 1,
+      "resident": true,
+      "payload_bytes": 512,
+      "estimated_ns": 6687000.0,
+      "may_stage_worker": 1,
+      "may_stage_estimated_ns": 6687000.0
+    }
+  ],
+  "setup_ns": 227626690,
+  "samples": [
+    {
+      "sequence": 1,
+      "wall_ns": 7787195,
+      "shards": [
+        {
+          "shard": 0,
+          "wall_ns": 5627173,
+          "local_peer_ns": 263907,
+          "local_peer_dispatches": 1
+        },
+        {
+          "shard": 1,
+          "wall_ns": 7521531,
+          "local_peer_ns": 652466,
+          "local_peer_dispatches": 1
+        }
+      ]
+    },
+    {
+      "sequence": 2,
+      "wall_ns": 7713693,
+      "shards": [
+        {
+          "shard": 0,
+          "wall_ns": 5679133,
+          "local_peer_ns": 61983,
+          "local_peer_dispatches": 2
+        },
+        {
+          "shard": 1,
+          "wall_ns": 7466144,
+          "local_peer_ns": 646401,
+          "local_peer_dispatches": 2
+        }
+      ]
+    },
+    {
+      "sequence": 3,
+      "wall_ns": 7793375,
+      "shards": [
+        {
+          "shard": 0,
+          "wall_ns": 5337241,
+          "local_peer_ns": 55656,
+          "local_peer_dispatches": 3
+        },
+        {
+          "shard": 1,
+          "wall_ns": 7584259,
+          "local_peer_ns": 900417,
+          "local_peer_dispatches": 3
+        }
+      ]
+    },
+    {
+      "sequence": 4,
+      "wall_ns": 7678777,
+      "shards": [
+        {
+          "shard": 0,
+          "wall_ns": 5735722,
+          "local_peer_ns": 80976,
+          "local_peer_dispatches": 4
+        },
+        {
+          "shard": 1,
+          "wall_ns": 7497405,
+          "local_peer_ns": 846929,
+          "local_peer_dispatches": 4
+        }
+      ]
+    },
+    {
+      "sequence": 5,
+      "wall_ns": 8448778,
+      "shards": [
+        {
+          "shard": 0,
+          "wall_ns": 5881986,
+          "local_peer_ns": 217249,
+          "local_peer_dispatches": 5
+        },
+        {
+          "shard": 1,
+          "wall_ns": 8261492,
+          "local_peer_ns": 868050,
+          "local_peer_dispatches": 5
+        }
+      ]
+    },
+    {
+      "sequence": 6,
+      "wall_ns": 6670917,
+      "shards": [
+        {
+          "shard": 0,
+          "wall_ns": 5759670,
+          "local_peer_ns": 162393,
+          "local_peer_dispatches": 6
+        },
+        {
+          "shard": 1,
+          "wall_ns": 6475315,
+          "local_peer_ns": 350081,
+          "local_peer_dispatches": 6
+        }
+      ]
+    },
+    {
+      "sequence": 7,
+      "wall_ns": 7365829,
+      "shards": [
+        {
+          "shard": 0,
+          "wall_ns": 5958433,
+          "local_peer_ns": 186925,
+          "local_peer_dispatches": 7
+        },
+        {
+          "shard": 1,
+          "wall_ns": 7197848,
+          "local_peer_ns": 781473,
+          "local_peer_dispatches": 7
+        }
+      ]
+    },
+    {
+      "sequence": 8,
+      "wall_ns": 7235470,
+      "shards": [
+        {
+          "shard": 0,
+          "wall_ns": 5250038,
+          "local_peer_ns": 185620,
+          "local_peer_dispatches": 8
+        },
+        {
+          "shard": 1,
+          "wall_ns": 7072122,
+          "local_peer_ns": 1083794,
+          "local_peer_dispatches": 8
+        }
+      ]
+    },
+    {
+      "sequence": 9,
+      "wall_ns": 6347673,
+      "shards": [
+        {
+          "shard": 0,
+          "wall_ns": 4659265,
+          "local_peer_ns": 217742,
+          "local_peer_dispatches": 9
+        },
+        {
+          "shard": 1,
+          "wall_ns": 6173376,
+          "local_peer_ns": 558993,
+          "local_peer_dispatches": 9
+        }
+      ]
+    },
+    {
+      "sequence": 10,
+      "wall_ns": 7259370,
+      "shards": [
+        {
+          "shard": 0,
+          "wall_ns": 4929019,
+          "local_peer_ns": 59972,
+          "local_peer_dispatches": 10
+        },
+        {
+          "shard": 1,
+          "wall_ns": 7071955,
+          "local_peer_ns": 1058898,
+          "local_peer_dispatches": 10
+        }
+      ]
+    },
+    {
+      "sequence": 11,
+      "wall_ns": 7507923,
+      "shards": [
+        {
+          "shard": 0,
+          "wall_ns": 5741594,
+          "local_peer_ns": 60429,
+          "local_peer_dispatches": 11
+        },
+        {
+          "shard": 1,
+          "wall_ns": 7270911,
+          "local_peer_ns": 1066306,
+          "local_peer_dispatches": 11
+        }
+      ]
+    },
+    {
+      "sequence": 12,
+      "wall_ns": 7568004,
+      "shards": [
+        {
+          "shard": 0,
+          "wall_ns": 6778980,
+          "local_peer_ns": 98501,
+          "local_peer_dispatches": 12
+        },
+        {
+          "shard": 1,
+          "wall_ns": 7378442,
+          "local_peer_ns": 1056897,
+          "local_peer_dispatches": 12
+        }
+      ]
+    },
+    {
+      "sequence": 13,
+      "wall_ns": 5954508,
+      "shards": [
+        {
+          "shard": 0,
+          "wall_ns": 5794623,
+          "local_peer_ns": 69234,
+          "local_peer_dispatches": 13
+        },
+        {
+          "shard": 1,
+          "wall_ns": 5796245,
+          "local_peer_ns": 63568,
+          "local_peer_dispatches": 13
+        }
+      ]
+    },
+    {
+      "sequence": 14,
+      "wall_ns": 7087510,
+      "shards": [
+        {
+          "shard": 0,
+          "wall_ns": 5061431,
+          "local_peer_ns": 147899,
+          "local_peer_dispatches": 14
+        },
+        {
+          "shard": 1,
+          "wall_ns": 6911435,
+          "local_peer_ns": 619889,
+          "local_peer_dispatches": 14
+        }
+      ]
+    },
+    {
+      "sequence": 15,
+      "wall_ns": 6584844,
+      "shards": [
+        {
+          "shard": 0,
+          "wall_ns": 4534572,
+          "local_peer_ns": 51687,
+          "local_peer_dispatches": 15
+        },
+        {
+          "shard": 1,
+          "wall_ns": 6419515,
+          "local_peer_ns": 460449,
+          "local_peer_dispatches": 15
+        }
+      ]
+    },
+    {
+      "sequence": 16,
+      "wall_ns": 7982827,
+      "shards": [
+        {
+          "shard": 0,
+          "wall_ns": 5685742,
+          "local_peer_ns": 59374,
+          "local_peer_dispatches": 16
+        },
+        {
+          "shard": 1,
+          "wall_ns": 7835552,
+          "local_peer_ns": 912161,
+          "local_peer_dispatches": 16
+        }
+      ]
+    },
+    {
+      "sequence": 17,
+      "wall_ns": 7121601,
+      "shards": [
+        {
+          "shard": 0,
+          "wall_ns": 5675686,
+          "local_peer_ns": 160009,
+          "local_peer_dispatches": 17
+        },
+        {
+          "shard": 1,
+          "wall_ns": 6968666,
+          "local_peer_ns": 656385,
+          "local_peer_dispatches": 17
+        }
+      ]
+    },
+    {
+      "sequence": 18,
+      "wall_ns": 6460773,
+      "shards": [
+        {
+          "shard": 0,
+          "wall_ns": 5651043,
+          "local_peer_ns": 184673,
+          "local_peer_dispatches": 18
+        },
+        {
+          "shard": 1,
+          "wall_ns": 6324316,
+          "local_peer_ns": 636545,
+          "local_peer_dispatches": 18
+        }
+      ]
+    },
+    {
+      "sequence": 19,
+      "wall_ns": 7772108,
+      "shards": [
+        {
+          "shard": 0,
+          "wall_ns": 6081409,
+          "local_peer_ns": 82485,
+          "local_peer_dispatches": 19
+        },
+        {
+          "shard": 1,
+          "wall_ns": 7610922,
+          "local_peer_ns": 929282,
+          "local_peer_dispatches": 19
+        }
+      ]
+    },
+    {
+      "sequence": 20,
+      "wall_ns": 6770413,
+      "shards": [
+        {
+          "shard": 0,
+          "wall_ns": 5613857,
+          "local_peer_ns": 98210,
+          "local_peer_dispatches": 20
+        },
+        {
+          "shard": 1,
+          "wall_ns": 6621862,
+          "local_peer_ns": 910050,
+          "local_peer_dispatches": 20
+        }
+      ]
+    },
+    {
+      "sequence": 21,
+      "wall_ns": 5772314,
+      "shards": [
+        {
+          "shard": 0,
+          "wall_ns": 5341305,
+          "local_peer_ns": 232203,
+          "local_peer_dispatches": 21
+        },
+        {
+          "shard": 1,
+          "wall_ns": 5640900,
+          "local_peer_ns": 482129,
+          "local_peer_dispatches": 21
+        }
+      ]
+    },
+    {
+      "sequence": 22,
+      "wall_ns": 6780565,
+      "shards": [
+        {
+          "shard": 0,
+          "wall_ns": 5279295,
+          "local_peer_ns": 59434,
+          "local_peer_dispatches": 22
+        },
+        {
+          "shard": 1,
+          "wall_ns": 6615508,
+          "local_peer_ns": 556993,
+          "local_peer_dispatches": 22
+        }
+      ]
+    },
+    {
+      "sequence": 23,
+      "wall_ns": 7835280,
+      "shards": [
+        {
+          "shard": 0,
+          "wall_ns": 5762537,
+          "local_peer_ns": 153184,
+          "local_peer_dispatches": 23
+        },
+        {
+          "shard": 1,
+          "wall_ns": 7693510,
+          "local_peer_ns": 786161,
+          "local_peer_dispatches": 23
+        }
+      ]
+    },
+    {
+      "sequence": 24,
+      "wall_ns": 6808857,
+      "shards": [
+        {
+          "shard": 0,
+          "wall_ns": 5198132,
+          "local_peer_ns": 160379,
+          "local_peer_dispatches": 24
+        },
+        {
+          "shard": 1,
+          "wall_ns": 6643478,
+          "local_peer_ns": 905410,
+          "local_peer_dispatches": 24
+        }
+      ]
+    },
+    {
+      "sequence": 25,
+      "wall_ns": 6866796,
+      "shards": [
+        {
+          "shard": 0,
+          "wall_ns": 5499410,
+          "local_peer_ns": 164625,
+          "local_peer_dispatches": 25
+        },
+        {
+          "shard": 1,
+          "wall_ns": 6711668,
+          "local_peer_ns": 956865,
+          "local_peer_dispatches": 25
+        }
+      ]
+    },
+    {
+      "sequence": 26,
+      "wall_ns": 7668477,
+      "shards": [
+        {
+          "shard": 0,
+          "wall_ns": 5940196,
+          "local_peer_ns": 67901,
+          "local_peer_dispatches": 26
+        },
+        {
+          "shard": 1,
+          "wall_ns": 7495976,
+          "local_peer_ns": 957010,
+          "local_peer_dispatches": 26
+        }
+      ]
+    },
+    {
+      "sequence": 27,
+      "wall_ns": 8361971,
+      "shards": [
+        {
+          "shard": 0,
+          "wall_ns": 5820641,
+          "local_peer_ns": 92167,
+          "local_peer_dispatches": 27
+        },
+        {
+          "shard": 1,
+          "wall_ns": 8172724,
+          "local_peer_ns": 958450,
+          "local_peer_dispatches": 27
+        }
+      ]
+    },
+    {
+      "sequence": 28,
+      "wall_ns": 7514186,
+      "shards": [
+        {
+          "shard": 0,
+          "wall_ns": 6069464,
+          "local_peer_ns": 164752,
+          "local_peer_dispatches": 28
+        },
+        {
+          "shard": 1,
+          "wall_ns": 7260690,
+          "local_peer_ns": 1015761,
+          "local_peer_dispatches": 28
+        }
+      ]
+    },
+    {
+      "sequence": 29,
+      "wall_ns": 7699641,
+      "shards": [
+        {
+          "shard": 0,
+          "wall_ns": 5888259,
+          "local_peer_ns": 89263,
+          "local_peer_dispatches": 29
+        },
+        {
+          "shard": 1,
+          "wall_ns": 7502390,
+          "local_peer_ns": 532097,
+          "local_peer_dispatches": 29
+        }
+      ]
+    },
+    {
+      "sequence": 30,
+      "wall_ns": 7242229,
+      "shards": [
+        {
+          "shard": 0,
+          "wall_ns": 5319314,
+          "local_peer_ns": 160256,
+          "local_peer_dispatches": 30
+        },
+        {
+          "shard": 1,
+          "wall_ns": 7067841,
+          "local_peer_ns": 959330,
+          "local_peer_dispatches": 30
+        }
+      ]
+    },
+    {
+      "sequence": 31,
+      "wall_ns": 6771384,
+      "shards": [
+        {
+          "shard": 0,
+          "wall_ns": 5482074,
+          "local_peer_ns": 179019,
+          "local_peer_dispatches": 31
+        },
+        {
+          "shard": 1,
+          "wall_ns": 6631949,
+          "local_peer_ns": 569569,
+          "local_peer_dispatches": 31
+        }
+      ]
+    },
+    {
+      "sequence": 32,
+      "wall_ns": 7275451,
+      "shards": [
+        {
+          "shard": 0,
+          "wall_ns": 5773957,
+          "local_peer_ns": 172397,
+          "local_peer_dispatches": 32
+        },
+        {
+          "shard": 1,
+          "wall_ns": 7086073,
+          "local_peer_ns": 995745,
+          "local_peer_dispatches": 32
+        }
+      ]
+    }
+  ],
+  "verified_rows_per_repeat": 256,
+  "output_sum": 57810978,
+  "setup_and_runs_ns": 459845318
+}
