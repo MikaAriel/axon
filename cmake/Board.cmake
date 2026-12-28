@@ -38,7 +38,8 @@ if(TARGET axon_python)
     install(FILES ${axon_python_helpers} DESTINATION "${CMAKE_INSTALL_LIBDIR}" COMPONENT sdk)
 endif()
 install(DIRECTORY include/axon DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}" COMPONENT sdk
-    PATTERN "features.hpp" EXCLUDE)
+    PATTERN "features.hpp" EXCLUDE
+    PATTERN "fabric_*.hpp" EXCLUDE) # Source-only experimental targets.
 # With plain -I the full SDK is visible. With CMake each target instead
 # supplies only its own capabilities and those of its public dependencies.
 set(AXON_HAS_LOCAL ${AXON_WITH_LOCAL})
