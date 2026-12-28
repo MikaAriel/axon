@@ -1,0 +1,14 @@
+{
+  "current": {
+    "payload_equal": true,
+    "rebuilt_wheel_sha256": "05d40be774c8d4f1715d5f31d4d9e49ada157b190da6da31977570b7620c3b9c",
+    "source": "f5ec07272b340f9ceb7250ddcaa8273e5a4fff68",
+    "wheel_sha256": "24e98cc0081a5bbcb90e3915162cd55b3bfebaba4e14caa6218ca7e9d889b46b"
+  },
+  "diagnostic.csv": "866bc798945d2bc23109de41def5b5c9e4d087c147e8963a113265a0a881a0e1",
+  "previous": {
+    "source": "1ffa1ea8ab72ae65c386a221b5dc5d5df2b88c26",
+    "wheel_sha256": "e96f89e0ceb4fcb9f52682d885b482f787df4d268ea3b50999d7406de4c5cddc"
+  },
+  "verification.json": "e2381f4eaf3608f6501ac96fc2d34212eb5b70040ae1b087a4a09aa7637cbe1a"
+}

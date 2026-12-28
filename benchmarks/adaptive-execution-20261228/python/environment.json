@@ -1,0 +1,18 @@
+{
+  "arch": "x86_64",
+  "cpu": 10,
+  "kernel": "6.8.0-155-generic",
+  "launcher": "069402be6e37af504024a84dd90b752dbc2612f0b2ee90bebf41fa3bcd669f22",
+  "model": "Intel(R) Xeon(R) CPU E5-2696 v4 @ 2.20GHz",
+  "sha256": {
+    "session-1.json.gz": "949970fed8dd05077e9d95af71b6ba4ea024fa883d57e11fee5d9d58eaa07d10",
+    "session-2.json.gz": "3f2dd33f1defdc91a688617c570e1ab2778ea8bcc04fbffce44a3d73dddc66d1",
+    "session-3.json.gz": "000624e529a61e0b9d5a16b5cc8c74e28b361d3be37cc11c496d1a14251fdbe3",
+    "session-4.json.gz": "d73c9d340fa42e42f9c84b58359e0a1c90001c42767042577be11034c70e4c48",
+    "session-5.json.gz": "59fe83fc4e1c9e3af6a8c265efc1d0560980b50440b8008e0a1b9ac5a38e8d6d",
+    "session-6.json.gz": "a131e82877527aafd1722a26059937d9854454736882acc5e6c16dd266047fdf",
+    "session-7.json.gz": "28c185649dce7abc84aa1567e991aebdd565b3363e534c8f1a05f868fc1f5868",
+    "session-8.json.gz": "5242ef4cf4597c5af58d1a888c2ade29d601e13c8802426e9b4c782c5fc49216"
+  },
+  "worker": "c6f548ea43acb9ae8912059cce9bc9c91f9998a360dc9c687aec449d620aac1b"
+}

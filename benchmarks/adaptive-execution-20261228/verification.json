@@ -1,0 +1,200 @@
+{
+  "asan_ubsan_lsan": [
+    "graph_lifetime",
+    "workload_trace",
+    "adaptive_total_replay",
+    "cuda_pipeline_mock"
+  ],
+  "cpu_ctest": {
+    "failed": 0,
+    "passed": 130
+  },
+  "cuda": {
+    "compiled": true,
+    "hardware": false,
+    "host_mock_passed": true
+  },
+  "native_flags": {
+    "ADAPTIVE": true,
+    "BULK": false,
+    "CUDA": false,
+    "FABRIC": true,
+    "LOCAL": true,
+    "ONEMKL": false,
+    "OPENBLAS": false,
+    "PYTHON": true,
+    "TBB": false
+  },
+  "sanitized_python": {
+    "leaks": false,
+    "tests": 58
+  },
+  "tsan_instrumented_sources": [
+    "workload_trace.cpp",
+    "graph.cpp",
+    "heterogeneous.cpp",
+    "residency.cpp"
+  ],
+  "wheel": {
+    "adaptive_duplex_test.py": {
+      "passed": 7,
+      "ran": 7,
+      "skipped": 0
+    },
+    "adaptive_policy_test.py": {
+      "passed": 14,
+      "ran": 14,
+      "skipped": 0
+    },
+    "adaptive_runtime_test.py": {
+      "passed": 7,
+      "ran": 7,
+      "skipped": 0
+    },
+    "adaptive_total_test.py": {
+      "passed": 4,
+      "ran": 4,
+      "skipped": 0
+    },
+    "execution_profile_test.py": {
+      "passed": 5,
+      "ran": 5,
+      "skipped": 0
+    },
+    "python_auto_test.py": {
+      "passed": 11,
+      "ran": 11,
+      "skipped": 0
+    },
+    "python_benchmark_test.py": {
+      "passed": 13,
+      "ran": 13,
+      "skipped": 0
+    },
+    "python_boundary_test.py": {
+      "passed": 15,
+      "ran": 15,
+      "skipped": 0
+    },
+    "python_constant_native_test.py": {
+      "passed": 10,
+      "ran": 10,
+      "skipped": 0
+    },
+    "python_cuda_batch_test.py": {
+      "passed": 1,
+      "ran": 12,
+      "skipped": 11
+    },
+    "python_descriptor_test.py": {
+      "passed": 3,
+      "ran": 3,
+      "skipped": 0
+    },
+    "python_device_test.py": {
+      "passed": 6,
+      "ran": 18,
+      "skipped": 12
+    },
+    "python_execution_test.py": {
+      "passed": 7,
+      "ran": 11,
+      "skipped": 4
+    },
+    "python_fft_competition_test.py": {
+      "passed": 6,
+      "ran": 6,
+      "skipped": 0
+    },
+    "python_fft_test.py": {
+      "passed": 10,
+      "ran": 10,
+      "skipped": 0
+    },
+    "python_frames_test.py": {
+      "passed": 7,
+      "ran": 7,
+      "skipped": 0
+    },
+    "python_gpu_async_test.py": {
+      "passed": 3,
+      "ran": 3,
+      "skipped": 0
+    },
+    "python_gpu_policy_test.py": {
+      "passed": 13,
+      "ran": 16,
+      "skipped": 3
+    },
+    "python_gpu_reuse_test.py": {
+      "passed": 8,
+      "ran": 8,
+      "skipped": 0
+    },
+    "python_plans_test.py": {
+      "passed": 8,
+      "ran": 8,
+      "skipped": 0
+    },
+    "python_pool_test.py": {
+      "passed": 7,
+      "ran": 7,
+      "skipped": 0
+    },
+    "python_profile_test.py": {
+      "passed": 9,
+      "ran": 9,
+      "skipped": 0
+    },
+    "python_resident_test.py": {
+      "passed": 13,
+      "ran": 22,
+      "skipped": 9
+    },
+    "python_sensor_test.py": {
+      "passed": 4,
+      "ran": 4,
+      "skipped": 0
+    },
+    "python_streaming_test.py": {
+      "passed": 1,
+      "ran": 6,
+      "skipped": 5
+    },
+    "python_test.py": {
+      "passed": 8,
+      "ran": 8,
+      "skipped": 0
+    },
+    "python_tile_test.py": {
+      "passed": 8,
+      "ran": 8,
+      "skipped": 0
+    },
+    "python_total_test.py": {
+      "passed": 8,
+      "ran": 8,
+      "skipped": 0
+    },
+    "python_transfer_profile_test.py": {
+      "passed": 6,
+      "ran": 6,
+      "skipped": 0
+    },
+    "python_workloads_test.py": {
+      "passed": 4,
+      "ran": 4,
+      "skipped": 0
+    },
+    "trace_gpu_plan_test.py": {
+      "passed": 8,
+      "ran": 8,
+      "skipped": 0
+    },
+    "wheel_smoke.py": {
+      "passed": 3,
+      "ran": 3,
+      "skipped": 0
+    }
+  }
+}

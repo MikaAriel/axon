@@ -1,0 +1,23 @@
+{
+  "architecture": "x86_64",
+  "cpu": 10,
+  "deadline_ns": 1000000,
+  "executable_sha256": "d1bc0aa2674a59a4e9f5e75f4a8505a608a2ad8ba3767d78017b551aeb16cdce",
+  "graph_budget": 4194304,
+  "model": "Intel(R) Xeon(R) CPU E5-2696 v4 @ 2.20GHz",
+  "sha256": {
+    "session-0.csv.gz": "76cba9a842255d520ac18ebb62e00bff8f87f6bed854aaf65a1d9a83058cd56b",
+    "session-1.csv.gz": "a3a01be6b542a000ccc5a4099424d11cb67de6063e2ba2e1dc95594e00750ad4",
+    "session-2.csv.gz": "d490f2b1a90e2cd5e2344b17c37f0ebbd1fa0c925daef626796a95e34ad1bc6d",
+    "session-3.csv.gz": "e4cfd52a9494147dfbe746c311116f4374eef9478c246dce4894b935e3f49e08",
+    "session-4.csv.gz": "a74f99ac56c0402c1ede57f4db761af0fc97cfc5603b683ad0862b50fe1d5b01",
+    "session-5.csv.gz": "8fefe7ee1e03cfd60e5cec86f85779b5f2cef15bc3bf6f77fc3d15c836707ec5"
+  },
+  "sources": {
+    "include/axon/task/graph.hpp": "7827fee2193b3249a77a981dcf0e2b5181e7ede461d62de376847259c681714c",
+    "src/graph.cpp": "dd24456cc9fc467cd74c9c1d1620691fe7c97113fe2ce0ba4f40408be948cdf3",
+    "tests/graph_lifetime_test.cpp": "87d4747c1f6c0e0d12a2191bf62a7165d37c1343e2a46c7f7f383fae931e7fa2",
+    "tools/benchmark_graph_lifetime.py": "9a8049d5277e0a68e5b3898e854cb1b2fdf751307417ad78527cd8f5ac4c6a34"
+  },
+  "system": "6.8.0-155-generic"
+}

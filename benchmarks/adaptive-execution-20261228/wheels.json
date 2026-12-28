@@ -1,0 +1,22 @@
+{
+  "current": [
+    [
+      3,
+      12,
+      3
+    ],
+    "2.5.5",
+    "e15cc88b32588a7d9c5a1713b7a17a1f9183db9a3cf9c1efba8e0deb5264f645",
+    "24e98cc0081a5bbcb90e3915162cd55b3bfebaba4e14caa6218ca7e9d889b46b"
+  ],
+  "previous": [
+    [
+      3,
+      12,
+      3
+    ],
+    "2.5.5",
+    "6444672fbee94bd8868eae9352971bf6aaf7b9376611a57c391c8291fa443dfb",
+    "e96f89e0ceb4fcb9f52682d885b482f787df4d268ea3b50999d7406de4c5cddc"
+  ]
+}
