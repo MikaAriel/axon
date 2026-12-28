@@ -1,0 +1,366 @@
+WARNING: num_write_iters is not a multiple of 100. Increasing num_write_iters from 256 to 300.
+selecting device 0
+allocated size: 65536
+gpu alloc fn: cuMemAlloc
+use force pcie: no
+
+Starting run 1 of 3
+cuMemcpy_H2D num iters for each size: 300
+Test 		 Size(B) 	 Median Time(us) 	 Min. Time(us)
+cuMemcpy_H2D 	        1 	      3.9930 	      3.9057
+cuMemcpy_H2D 	        2 	      3.9867 	      3.8973
+cuMemcpy_H2D 	        4 	      4.0020 	      3.8887
+cuMemcpy_H2D 	        8 	      3.9243 	      3.8907
+cuMemcpy_H2D 	       16 	      3.9382 	      3.8973
+cuMemcpy_H2D 	       32 	      3.9320 	      3.8927
+cuMemcpy_H2D 	       64 	      3.9292 	      3.8920
+cuMemcpy_H2D 	      128 	      3.9150 	      3.7370
+cuMemcpy_H2D 	      256 	      3.9247 	      3.7033
+cuMemcpy_H2D 	      512 	      3.9522 	      3.8887
+cuMemcpy_H2D 	     1024 	      4.1033 	      3.9940
+cuMemcpy_H2D 	     2048 	      4.3700 	      4.1543
+cuMemcpy_H2D 	     4096 	      4.7372 	      4.6220
+cuMemcpy_H2D 	     8192 	      4.9140 	      4.7900
+cuMemcpy_H2D 	    16384 	      5.8692 	      5.7637
+cuMemcpy_H2D 	    32768 	      6.9190 	      6.8340
+cuMemcpy_H2D 	    65536 	      9.4483 	      9.3460
+
+cuMemcpy_D2H num iters for each size: 16
+Test 		 Size(B) 	 Median Time(us) 	 Min. Time(us)
+cuMemcpy_D2H 	        1 	      4.0545 	      3.9370
+cuMemcpy_D2H 	        2 	      4.0040 	      3.9330
+cuMemcpy_D2H 	        4 	      3.9890 	      3.9310
+cuMemcpy_D2H 	        8 	      3.9960 	      3.9350
+cuMemcpy_D2H 	       16 	      4.0020 	      3.9420
+cuMemcpy_D2H 	       32 	      3.9935 	      3.9410
+cuMemcpy_D2H 	       64 	      3.9865 	      3.9340
+cuMemcpy_D2H 	      128 	      3.9750 	      3.9280
+cuMemcpy_D2H 	      256 	      3.9850 	      3.9550
+cuMemcpy_D2H 	      512 	      3.9735 	      3.9390
+cuMemcpy_D2H 	     1024 	      3.9960 	      3.9620
+cuMemcpy_D2H 	     2048 	      4.0215 	      3.9720
+cuMemcpy_D2H 	     4096 	      4.1835 	      4.1260
+cuMemcpy_D2H 	     8192 	      4.4780 	      4.4410
+cuMemcpy_D2H 	    16384 	      5.1280 	      5.0540
+cuMemcpy_D2H 	    32768 	      6.3340 	      6.2730
+cuMemcpy_D2H 	    65536 	      8.8655 	      8.8070
+
+
+info.mapped_size: 65536
+info.page_size: 4096
+info.mapped: 1
+info.wc_mapping: 1
+page offset: 0
+use cold cache: no
+store fences: enabled
+load fences (gdr_copy_from_mapping): enabled
+
+gdr_copy_to_mapping num iters for each size: 300
+WARNING: Measuring the API invocation overhead as observed by the CPU. Data might not be ordered all the way to the GPU internal visibility.
+Test 			 Size(B) 	 Median Time(us) 	 Min. Time(us)
+gdr_copy_to_mapping 	        1 	      0.1263 	      0.0220
+gdr_copy_to_mapping 	        2 	      0.1260 	      0.0180
+gdr_copy_to_mapping 	        4 	      0.1260 	      0.0210
+gdr_copy_to_mapping 	        8 	      0.1260 	      0.0097
+gdr_copy_to_mapping 	       16 	      0.0923 	      0.0147
+gdr_copy_to_mapping 	       32 	      0.1257 	      0.0213
+gdr_copy_to_mapping 	       64 	      0.0947 	      0.0250
+gdr_copy_to_mapping 	      128 	      0.1277 	      0.0277
+gdr_copy_to_mapping 	      256 	      0.0937 	      0.0273
+gdr_copy_to_mapping 	      512 	      0.1343 	      0.0357
+gdr_copy_to_mapping 	     1024 	      0.1497 	      0.0480
+gdr_copy_to_mapping 	     2048 	      0.1817 	      0.1460
+gdr_copy_to_mapping 	     4096 	      0.3527 	      0.2007
+gdr_copy_to_mapping 	     8192 	      0.7155 	      0.3953
+gdr_copy_to_mapping 	    16384 	      1.4360 	      0.9397
+gdr_copy_to_mapping 	    32768 	      2.8800 	      2.3017
+gdr_copy_to_mapping 	    65536 	      5.7437 	      5.4287
+
+gdr_copy_from_mapping num iters for each size: 16
+Test 			 Size(B) 	 Median Time(us) 	 Min. Time(us)
+gdr_copy_from_mapping 	        1 	      0.5605 	      0.5580
+gdr_copy_from_mapping 	        2 	      0.5600 	      0.5570
+gdr_copy_from_mapping 	        4 	      0.5615 	      0.5580
+gdr_copy_from_mapping 	        8 	      0.5610 	      0.5590
+gdr_copy_from_mapping 	       16 	      0.5645 	      0.5580
+gdr_copy_from_mapping 	       32 	      0.5665 	      0.5600
+gdr_copy_from_mapping 	       64 	      0.5705 	      0.5620
+gdr_copy_from_mapping 	      128 	      0.5685 	      0.5610
+gdr_copy_from_mapping 	      256 	      0.5725 	      0.5660
+gdr_copy_from_mapping 	      512 	      0.5805 	      0.5670
+gdr_copy_from_mapping 	     1024 	      0.5985 	      0.5890
+gdr_copy_from_mapping 	     2048 	      1.1300 	      1.1110
+gdr_copy_from_mapping 	     4096 	      2.1920 	      2.1510
+gdr_copy_from_mapping 	     8192 	      4.2970 	      4.2200
+gdr_copy_from_mapping 	    16384 	      8.5400 	      8.4720
+gdr_copy_from_mapping 	    32768 	     17.0095 	     16.8890
+gdr_copy_from_mapping 	    65536 	     34.6615 	     34.5070
+unmapping buffer
+unpinning buffer
+closing gdrdrv
+
+Starting run 2 of 3
+cuMemcpy_H2D num iters for each size: 300
+Test 		 Size(B) 	 Median Time(us) 	 Min. Time(us)
+cuMemcpy_H2D 	        1 	      3.9133 	      3.8753
+cuMemcpy_H2D 	        2 	      3.9088 	      3.8767
+cuMemcpy_H2D 	        4 	      3.9078 	      3.8660
+cuMemcpy_H2D 	        8 	      3.9103 	      3.8790
+cuMemcpy_H2D 	       16 	      3.9285 	      3.8900
+cuMemcpy_H2D 	       32 	      3.9360 	      3.8793
+cuMemcpy_H2D 	       64 	      3.9330 	      3.8857
+cuMemcpy_H2D 	      128 	      3.9402 	      3.9107
+cuMemcpy_H2D 	      256 	      3.9498 	      3.9117
+cuMemcpy_H2D 	      512 	      3.9662 	      3.9120
+cuMemcpy_H2D 	     1024 	      4.1245 	      4.0287
+cuMemcpy_H2D 	     2048 	      4.2152 	      4.1260
+cuMemcpy_H2D 	     4096 	      4.4087 	      4.3260
+cuMemcpy_H2D 	     8192 	      4.8880 	      4.7960
+cuMemcpy_H2D 	    16384 	      5.8325 	      5.6520
+cuMemcpy_H2D 	    32768 	      6.9093 	      6.7933
+cuMemcpy_H2D 	    65536 	      9.4155 	      9.3490
+
+cuMemcpy_D2H num iters for each size: 16
+Test 		 Size(B) 	 Median Time(us) 	 Min. Time(us)
+cuMemcpy_D2H 	        1 	      4.1135 	      3.9680
+cuMemcpy_D2H 	        2 	      3.9735 	      3.9390
+cuMemcpy_D2H 	        4 	      3.9875 	      3.9420
+cuMemcpy_D2H 	        8 	      3.9845 	      3.9590
+cuMemcpy_D2H 	       16 	      4.0720 	      3.9410
+cuMemcpy_D2H 	       32 	      3.9800 	      3.9230
+cuMemcpy_D2H 	       64 	      3.9970 	      3.9400
+cuMemcpy_D2H 	      128 	      3.9985 	      3.9170
+cuMemcpy_D2H 	      256 	      4.0480 	      3.9710
+cuMemcpy_D2H 	      512 	      4.0175 	      3.9320
+cuMemcpy_D2H 	     1024 	      4.0350 	      3.9550
+cuMemcpy_D2H 	     2048 	      4.0695 	      3.9840
+cuMemcpy_D2H 	     4096 	      4.1920 	      4.1070
+cuMemcpy_D2H 	     8192 	      4.5055 	      4.4340
+cuMemcpy_D2H 	    16384 	      5.1045 	      5.0330
+cuMemcpy_D2H 	    32768 	      6.3845 	      6.3160
+cuMemcpy_D2H 	    65536 	      8.8510 	      8.8020
+
+
+info.mapped_size: 65536
+info.page_size: 4096
+info.mapped: 1
+info.wc_mapping: 1
+page offset: 0
+use cold cache: no
+store fences: enabled
+load fences (gdr_copy_from_mapping): enabled
+
+gdr_copy_to_mapping num iters for each size: 300
+WARNING: Measuring the API invocation overhead as observed by the CPU. Data might not be ordered all the way to the GPU internal visibility.
+Test 			 Size(B) 	 Median Time(us) 	 Min. Time(us)
+gdr_copy_to_mapping 	        1 	      0.1263 	      0.0123
+gdr_copy_to_mapping 	        2 	      0.1260 	      0.0143
+gdr_copy_to_mapping 	        4 	      0.1263 	      0.0143
+gdr_copy_to_mapping 	        8 	      0.1257 	      0.0100
+gdr_copy_to_mapping 	       16 	      0.0923 	      0.0160
+gdr_copy_to_mapping 	       32 	      0.1260 	      0.0240
+gdr_copy_to_mapping 	       64 	      0.0947 	      0.0270
+gdr_copy_to_mapping 	      128 	      0.1273 	      0.0237
+gdr_copy_to_mapping 	      256 	      0.0937 	      0.0290
+gdr_copy_to_mapping 	      512 	      0.1345 	      0.0430
+gdr_copy_to_mapping 	     1024 	      0.1493 	      0.0573
+gdr_copy_to_mapping 	     2048 	      0.1820 	      0.1470
+gdr_copy_to_mapping 	     4096 	      0.3527 	      0.1913
+gdr_copy_to_mapping 	     8192 	      0.7155 	      0.3963
+gdr_copy_to_mapping 	    16384 	      1.4355 	      0.9410
+gdr_copy_to_mapping 	    32768 	      2.8800 	      2.2533
+gdr_copy_to_mapping 	    65536 	      5.7585 	      5.1563
+
+gdr_copy_from_mapping num iters for each size: 16
+Test 			 Size(B) 	 Median Time(us) 	 Min. Time(us)
+gdr_copy_from_mapping 	        1 	      0.5610 	      0.5570
+gdr_copy_from_mapping 	        2 	      0.5600 	      0.5590
+gdr_copy_from_mapping 	        4 	      0.5600 	      0.5570
+gdr_copy_from_mapping 	        8 	      0.5610 	      0.5600
+gdr_copy_from_mapping 	       16 	      0.5615 	      0.5590
+gdr_copy_from_mapping 	       32 	      0.5610 	      0.5580
+gdr_copy_from_mapping 	       64 	      0.5700 	      0.5600
+gdr_copy_from_mapping 	      128 	      0.5620 	      0.5500
+gdr_copy_from_mapping 	      256 	      0.5710 	      0.5630
+gdr_copy_from_mapping 	      512 	      0.5805 	      0.5700
+gdr_copy_from_mapping 	     1024 	      0.6025 	      0.5890
+gdr_copy_from_mapping 	     2048 	      1.1240 	      1.1090
+gdr_copy_from_mapping 	     4096 	      2.1880 	      2.1560
+gdr_copy_from_mapping 	     8192 	      4.3035 	      4.2660
+gdr_copy_from_mapping 	    16384 	      8.5170 	      8.4450
+gdr_copy_from_mapping 	    32768 	     16.9665 	     16.8980
+gdr_copy_from_mapping 	    65536 	     34.5430 	     34.4420
+unmapping buffer
+unpinning buffer
+closing gdrdrv
+
+Starting run 3 of 3
+cuMemcpy_H2D num iters for each size: 300
+Test 		 Size(B) 	 Median Time(us) 	 Min. Time(us)
+cuMemcpy_H2D 	        1 	      3.9210 	      3.8753
+cuMemcpy_H2D 	        2 	      3.9087 	      3.8690
+cuMemcpy_H2D 	        4 	      3.9032 	      3.8707
+cuMemcpy_H2D 	        8 	      3.9082 	      3.8717
+cuMemcpy_H2D 	       16 	      3.9122 	      3.8730
+cuMemcpy_H2D 	       32 	      3.9167 	      3.8797
+cuMemcpy_H2D 	       64 	      3.9287 	      3.8063
+cuMemcpy_H2D 	      128 	      3.9325 	      3.7933
+cuMemcpy_H2D 	      256 	      3.9560 	      3.9097
+cuMemcpy_H2D 	      512 	      3.9680 	      3.9203
+cuMemcpy_H2D 	     1024 	      4.1223 	      4.0387
+cuMemcpy_H2D 	     2048 	      4.2122 	      4.1200
+cuMemcpy_H2D 	     4096 	      4.4378 	      4.3360
+cuMemcpy_H2D 	     8192 	      4.8913 	      4.8027
+cuMemcpy_H2D 	    16384 	      5.8478 	      5.7297
+cuMemcpy_H2D 	    32768 	      6.8697 	      6.8127
+cuMemcpy_H2D 	    65536 	      9.3848 	      9.2613
+
+cuMemcpy_D2H num iters for each size: 16
+Test 		 Size(B) 	 Median Time(us) 	 Min. Time(us)
+cuMemcpy_D2H 	        1 	      4.0805 	      3.9340
+cuMemcpy_D2H 	        2 	      4.0110 	      3.9560
+cuMemcpy_D2H 	        4 	      4.0290 	      3.9620
+cuMemcpy_D2H 	        8 	      3.9935 	      3.9320
+cuMemcpy_D2H 	       16 	      4.0455 	      3.9500
+cuMemcpy_D2H 	       32 	      4.0120 	      3.9730
+cuMemcpy_D2H 	       64 	      3.9940 	      3.9550
+cuMemcpy_D2H 	      128 	      3.9910 	      3.9260
+cuMemcpy_D2H 	      256 	      4.0200 	      3.9930
+cuMemcpy_D2H 	      512 	      3.9970 	      3.9580
+cuMemcpy_D2H 	     1024 	      4.0390 	      3.9740
+cuMemcpy_D2H 	     2048 	      4.0470 	      3.9900
+cuMemcpy_D2H 	     4096 	      4.1795 	      4.1050
+cuMemcpy_D2H 	     8192 	      4.5305 	      4.4100
+cuMemcpy_D2H 	    16384 	      5.1345 	      5.0530
+cuMemcpy_D2H 	    32768 	      6.3650 	      6.3270
+cuMemcpy_D2H 	    65536 	      8.8700 	      8.7840
+
+
+info.mapped_size: 65536
+info.page_size: 4096
+info.mapped: 1
+info.wc_mapping: 1
+page offset: 0
+use cold cache: no
+store fences: enabled
+load fences (gdr_copy_from_mapping): enabled
+
+gdr_copy_to_mapping num iters for each size: 300
+WARNING: Measuring the API invocation overhead as observed by the CPU. Data might not be ordered all the way to the GPU internal visibility.
+Test 			 Size(B) 	 Median Time(us) 	 Min. Time(us)
+gdr_copy_to_mapping 	        1 	      0.1263 	      0.0153
+gdr_copy_to_mapping 	        2 	      0.1263 	      0.0127
+gdr_copy_to_mapping 	        4 	      0.1262 	      0.0187
+gdr_copy_to_mapping 	        8 	      0.1260 	      0.0113
+gdr_copy_to_mapping 	       16 	      0.0927 	      0.0170
+gdr_copy_to_mapping 	       32 	      0.1260 	      0.0257
+gdr_copy_to_mapping 	       64 	      0.0947 	      0.0160
+gdr_copy_to_mapping 	      128 	      0.1277 	      0.0263
+gdr_copy_to_mapping 	      256 	      0.0933 	      0.0253
+gdr_copy_to_mapping 	      512 	      0.1343 	      0.0400
+gdr_copy_to_mapping 	     1024 	      0.1492 	      0.0537
+gdr_copy_to_mapping 	     2048 	      0.1820 	      0.1510
+gdr_copy_to_mapping 	     4096 	      0.3530 	      0.1977
+gdr_copy_to_mapping 	     8192 	      0.7155 	      0.3920
+gdr_copy_to_mapping 	    16384 	      1.4363 	      0.9400
+gdr_copy_to_mapping 	    32768 	      2.8807 	      2.2533
+gdr_copy_to_mapping 	    65536 	      5.7533 	      5.1587
+
+gdr_copy_from_mapping num iters for each size: 16
+Test 			 Size(B) 	 Median Time(us) 	 Min. Time(us)
+gdr_copy_from_mapping 	        1 	      0.5590 	      0.5560
+gdr_copy_from_mapping 	        2 	      0.5610 	      0.5590
+gdr_copy_from_mapping 	        4 	      0.5610 	      0.5510
+gdr_copy_from_mapping 	        8 	      0.5600 	      0.5570
+gdr_copy_from_mapping 	       16 	      0.5610 	      0.5570
+gdr_copy_from_mapping 	       32 	      0.5635 	      0.5600
+gdr_copy_from_mapping 	       64 	      0.5610 	      0.5600
+gdr_copy_from_mapping 	      128 	      0.5680 	      0.5600
+gdr_copy_from_mapping 	      256 	      0.5720 	      0.5620
+gdr_copy_from_mapping 	      512 	      0.5800 	      0.5680
+gdr_copy_from_mapping 	     1024 	      0.5955 	      0.5860
+gdr_copy_from_mapping 	     2048 	      1.1290 	      1.1160
+gdr_copy_from_mapping 	     4096 	      2.1835 	      2.1580
+gdr_copy_from_mapping 	     8192 	      4.2875 	      4.2760
+gdr_copy_from_mapping 	    16384 	      8.5215 	      8.4770
+gdr_copy_from_mapping 	    32768 	     16.9605 	     16.8120
+gdr_copy_from_mapping 	    65536 	     34.5935 	     34.4390
+unmapping buffer
+unpinning buffer
+closing gdrdrv
+
+Aggregate cuMemcpy_H2D latency across 3 runs:
+  size=1 latency aggregate: Average(of medians)= 3.94244 us, Median= 3.921 us, Stdev= 0.0439499 us, Stdev%= 1.11479%, Min= 3.91333 us, Max= 3.993 us
+  size=2 latency aggregate: Average(of medians)= 3.93472 us, Median= 3.90883 us, Stdev= 0.0449853 us, Stdev%= 1.14329%, Min= 3.90867 us, Max= 3.98667 us
+  size=4 latency aggregate: Average(of medians)= 3.93767 us, Median= 3.90783 us, Stdev= 0.0557631 us, Stdev%= 1.41615%, Min= 3.90317 us, Max= 4.002 us
+  size=8 latency aggregate: Average(of medians)= 3.91428 us, Median= 3.91033 us, Stdev= 0.00877549 us, Stdev%= 0.224192%, Min= 3.90817 us, Max= 3.92433 us
+  size=16 latency aggregate: Average(of medians)= 3.92628 us, Median= 3.9285 us, Stdev= 0.0131417 us, Stdev%= 0.334711%, Min= 3.91217 us, Max= 3.93817 us
+  size=32 latency aggregate: Average(of medians)= 3.92822 us, Median= 3.932 us, Stdev= 0.0102053 us, Stdev%= 0.259794%, Min= 3.91667 us, Max= 3.936 us
+  size=64 latency aggregate: Average(of medians)= 3.93028 us, Median= 3.92917 us, Stdev= 0.00237073 us, Stdev%= 0.0603197%, Min= 3.92867 us, Max= 3.933 us
+  size=128 latency aggregate: Average(of medians)= 3.92922 us, Median= 3.9325 us, Stdev= 0.0128995 us, Stdev%= 0.328298%, Min= 3.915 us, Max= 3.94017 us
+  size=256 latency aggregate: Average(of medians)= 3.9435 us, Median= 3.94983 us, Stdev= 0.016599 us, Stdev%= 0.420921%, Min= 3.92467 us, Max= 3.956 us
+  size=512 latency aggregate: Average(of medians)= 3.96211 us, Median= 3.96617 us, Stdev= 0.00866079 us, Stdev%= 0.21859%, Min= 3.95217 us, Max= 3.968 us
+  size=1024 latency aggregate: Average(of medians)= 4.11672 us, Median= 4.12233 us, Stdev= 0.0116456 us, Stdev%= 0.282886%, Min= 4.10333 us, Max= 4.1245 us
+  size=2048 latency aggregate: Average(of medians)= 4.26578 us, Median= 4.21517 us, Stdev= 0.0902716 us, Stdev%= 2.11618%, Min= 4.21217 us, Max= 4.37 us
+  size=4096 latency aggregate: Average(of medians)= 4.52789 us, Median= 4.43783 us, Stdev= 0.181826 us, Stdev%= 4.01568%, Min= 4.40867 us, Max= 4.73717 us
+  size=8192 latency aggregate: Average(of medians)= 4.89778 us, Median= 4.89133 us, Stdev= 0.0141474 us, Stdev%= 0.288853%, Min= 4.888 us, Max= 4.914 us
+  size=16384 latency aggregate: Average(of medians)= 5.84983 us, Median= 5.84783 us, Stdev= 0.018415 us, Stdev%= 0.314795%, Min= 5.8325 us, Max= 5.86917 us
+  size=32768 latency aggregate: Average(of medians)= 6.89933 us, Median= 6.90933 us, Stdev= 0.0261428 us, Stdev%= 0.378917%, Min= 6.86967 us, Max= 6.919 us
+  size=65536 latency aggregate: Average(of medians)= 9.41622 us, Median= 9.4155 us, Stdev= 0.0317562 us, Stdev%= 0.337249%, Min= 9.38483 us, Max= 9.44833 us
+
+Aggregate cuMemcpy_D2H latency across 3 runs:
+  size=1 latency aggregate: Average(of medians)= 4.08283 us, Median= 4.0805 us, Stdev= 0.0295691 us, Stdev%= 0.724231%, Min= 4.0545 us, Max= 4.1135 us
+  size=2 latency aggregate: Average(of medians)= 3.99617 us, Median= 4.004 us, Stdev= 0.0199395 us, Stdev%= 0.498965%, Min= 3.9735 us, Max= 4.011 us
+  size=4 latency aggregate: Average(of medians)= 4.00183 us, Median= 3.989 us, Stdev= 0.023539 us, Stdev%= 0.588205%, Min= 3.9875 us, Max= 4.029 us
+  size=8 latency aggregate: Average(of medians)= 3.99133 us, Median= 3.9935 us, Stdev= 0.00604842 us, Stdev%= 0.151539%, Min= 3.9845 us, Max= 3.996 us
+  size=16 latency aggregate: Average(of medians)= 4.03983 us, Median= 4.0455 us, Stdev= 0.0353424 us, Stdev%= 0.874847%, Min= 4.002 us, Max= 4.072 us
+  size=32 latency aggregate: Average(of medians)= 3.99517 us, Median= 3.9935 us, Stdev= 0.016065 us, Stdev%= 0.40211%, Min= 3.98 us, Max= 4.012 us
+  size=64 latency aggregate: Average(of medians)= 3.9925 us, Median= 3.994 us, Stdev= 0.00540833 us, Stdev%= 0.135462%, Min= 3.9865 us, Max= 3.997 us
+  size=128 latency aggregate: Average(of medians)= 3.98817 us, Median= 3.991 us, Stdev= 0.0120035 us, Stdev%= 0.300977%, Min= 3.975 us, Max= 3.9985 us
+  size=256 latency aggregate: Average(of medians)= 4.01767 us, Median= 4.02 us, Stdev= 0.0315647 us, Stdev%= 0.785649%, Min= 3.985 us, Max= 4.048 us
+  size=512 latency aggregate: Average(of medians)= 3.996 us, Median= 3.997 us, Stdev= 0.022017 us, Stdev%= 0.550977%, Min= 3.9735 us, Max= 4.0175 us
+  size=1024 latency aggregate: Average(of medians)= 4.02333 us, Median= 4.035 us, Stdev= 0.0237557 us, Stdev%= 0.590448%, Min= 3.996 us, Max= 4.039 us
+  size=2048 latency aggregate: Average(of medians)= 4.046 us, Median= 4.047 us, Stdev= 0.0240156 us, Stdev%= 0.593565%, Min= 4.0215 us, Max= 4.0695 us
+  size=4096 latency aggregate: Average(of medians)= 4.185 us, Median= 4.1835 us, Stdev= 0.00638357 us, Stdev%= 0.152535%, Min= 4.1795 us, Max= 4.192 us
+  size=8192 latency aggregate: Average(of medians)= 4.50467 us, Median= 4.5055 us, Stdev= 0.0262599 us, Stdev%= 0.582949%, Min= 4.478 us, Max= 4.5305 us
+  size=16384 latency aggregate: Average(of medians)= 5.12233 us, Median= 5.128 us, Stdev= 0.0157824 us, Stdev%= 0.308109%, Min= 5.1045 us, Max= 5.1345 us
+  size=32768 latency aggregate: Average(of medians)= 6.36117 us, Median= 6.365 us, Stdev= 0.0254673 us, Stdev%= 0.400356%, Min= 6.334 us, Max= 6.3845 us
+  size=65536 latency aggregate: Average(of medians)= 8.86217 us, Median= 8.8655 us, Stdev= 0.00992891 us, Stdev%= 0.112037%, Min= 8.851 us, Max= 8.87 us
+
+Aggregate gdr_copy_to_mapping latency across 3 runs:
+  size=1 latency aggregate: Average(of medians)= 0.126333 us, Median= 0.126333 us, Stdev= 0 us, Stdev%= 0%, Min= 0.126333 us, Max= 0.126333 us
+  size=2 latency aggregate: Average(of medians)= 0.126111 us, Median= 0.126 us, Stdev= 0.00019245 us, Stdev%= 0.152604%, Min= 0.126 us, Max= 0.126333 us
+  size=4 latency aggregate: Average(of medians)= 0.126167 us, Median= 0.126167 us, Stdev= 0.000166667 us, Stdev%= 0.1321%, Min= 0.126 us, Max= 0.126333 us
+  size=8 latency aggregate: Average(of medians)= 0.125889 us, Median= 0.126 us, Stdev= 0.00019245 us, Stdev%= 0.152873%, Min= 0.125667 us, Max= 0.126 us
+  size=16 latency aggregate: Average(of medians)= 0.0924444 us, Median= 0.0923333 us, Stdev= 0.00019245 us, Stdev%= 0.208179%, Min= 0.0923333 us, Max= 0.0926667 us
+  size=32 latency aggregate: Average(of medians)= 0.125889 us, Median= 0.126 us, Stdev= 0.00019245 us, Stdev%= 0.152873%, Min= 0.125667 us, Max= 0.126 us
+  size=64 latency aggregate: Average(of medians)= 0.0946667 us, Median= 0.0946667 us, Stdev= 0 us, Stdev%= 0%, Min= 0.0946667 us, Max= 0.0946667 us
+  size=128 latency aggregate: Average(of medians)= 0.127556 us, Median= 0.127667 us, Stdev= 0.00019245 us, Stdev%= 0.150876%, Min= 0.127333 us, Max= 0.127667 us
+  size=256 latency aggregate: Average(of medians)= 0.0935556 us, Median= 0.0936667 us, Stdev= 0.00019245 us, Stdev%= 0.205707%, Min= 0.0933333 us, Max= 0.0936667 us
+  size=512 latency aggregate: Average(of medians)= 0.134389 us, Median= 0.134333 us, Stdev= 9.6225e-05 us, Stdev%= 0.0716019%, Min= 0.134333 us, Max= 0.1345 us
+  size=1024 latency aggregate: Average(of medians)= 0.149389 us, Median= 0.149333 us, Stdev= 0.000254588 us, Stdev%= 0.170419%, Min= 0.149167 us, Max= 0.149667 us
+  size=2048 latency aggregate: Average(of medians)= 0.181889 us, Median= 0.182 us, Stdev= 0.00019245 us, Stdev%= 0.105806%, Min= 0.181667 us, Max= 0.182 us
+  size=4096 latency aggregate: Average(of medians)= 0.352778 us, Median= 0.352667 us, Stdev= 0.00019245 us, Stdev%= 0.0545528%, Min= 0.352667 us, Max= 0.353 us
+  size=8192 latency aggregate: Average(of medians)= 0.7155 us, Median= 0.7155 us, Stdev= 0 us, Stdev%= 0%, Min= 0.7155 us, Max= 0.7155 us
+  size=16384 latency aggregate: Average(of medians)= 1.43594 us, Median= 1.436 us, Stdev= 0.000419435 us, Stdev%= 0.0292097%, Min= 1.4355 us, Max= 1.43633 us
+  size=32768 latency aggregate: Average(of medians)= 2.88022 us, Median= 2.88 us, Stdev= 0.0003849 us, Stdev%= 0.0133636%, Min= 2.88 us, Max= 2.88067 us
+  size=65536 latency aggregate: Average(of medians)= 5.75183 us, Median= 5.75333 us, Stdev= 0.00752957 us, Stdev%= 0.130907%, Min= 5.74367 us, Max= 5.7585 us
+
+Aggregate gdr_copy_from_mapping latency across 3 runs:
+  size=1 latency aggregate: Average(of medians)= 0.560167 us, Median= 0.5605 us, Stdev= 0.00104083 us, Stdev%= 0.185808%, Min= 0.559 us, Max= 0.561 us
+  size=2 latency aggregate: Average(of medians)= 0.560333 us, Median= 0.56 us, Stdev= 0.00057735 us, Stdev%= 0.103037%, Min= 0.56 us, Max= 0.561 us
+  size=4 latency aggregate: Average(of medians)= 0.560833 us, Median= 0.561 us, Stdev= 0.000763763 us, Stdev%= 0.136184%, Min= 0.56 us, Max= 0.5615 us
+  size=8 latency aggregate: Average(of medians)= 0.560667 us, Median= 0.561 us, Stdev= 0.00057735 us, Stdev%= 0.102976%, Min= 0.56 us, Max= 0.561 us
+  size=16 latency aggregate: Average(of medians)= 0.562333 us, Median= 0.5615 us, Stdev= 0.00189297 us, Stdev%= 0.336628%, Min= 0.561 us, Max= 0.5645 us
+  size=32 latency aggregate: Average(of medians)= 0.563667 us, Median= 0.5635 us, Stdev= 0.00275379 us, Stdev%= 0.488549%, Min= 0.561 us, Max= 0.5665 us
+  size=64 latency aggregate: Average(of medians)= 0.567167 us, Median= 0.57 us, Stdev= 0.00534634 us, Stdev%= 0.94264%, Min= 0.561 us, Max= 0.5705 us
+  size=128 latency aggregate: Average(of medians)= 0.566167 us, Median= 0.568 us, Stdev= 0.00361709 us, Stdev%= 0.638874%, Min= 0.562 us, Max= 0.5685 us
+  size=256 latency aggregate: Average(of medians)= 0.571833 us, Median= 0.572 us, Stdev= 0.000763763 us, Stdev%= 0.133564%, Min= 0.571 us, Max= 0.5725 us
+  size=512 latency aggregate: Average(of medians)= 0.580333 us, Median= 0.5805 us, Stdev= 0.000288675 us, Stdev%= 0.049743%, Min= 0.58 us, Max= 0.5805 us
+  size=1024 latency aggregate: Average(of medians)= 0.598833 us, Median= 0.5985 us, Stdev= 0.00351188 us, Stdev%= 0.586454%, Min= 0.5955 us, Max= 0.6025 us
+  size=2048 latency aggregate: Average(of medians)= 1.12767 us, Median= 1.129 us, Stdev= 0.00321455 us, Stdev%= 0.285062%, Min= 1.124 us, Max= 1.13 us
+  size=4096 latency aggregate: Average(of medians)= 2.18783 us, Median= 2.188 us, Stdev= 0.00425245 us, Stdev%= 0.194368%, Min= 2.1835 us, Max= 2.192 us
+  size=8192 latency aggregate: Average(of medians)= 4.296 us, Median= 4.297 us, Stdev= 0.00804674 us, Stdev%= 0.187308%, Min= 4.2875 us, Max= 4.3035 us
+  size=16384 latency aggregate: Average(of medians)= 8.52617 us, Median= 8.5215 us, Stdev= 0.0121895 us, Stdev%= 0.142965%, Min= 8.517 us, Max= 8.54 us
+  size=32768 latency aggregate: Average(of medians)= 16.9788 us, Median= 16.9665 us, Stdev= 0.026727 us, Stdev%= 0.157414%, Min= 16.9605 us, Max= 17.0095 us
+  size=65536 latency aggregate: Average(of medians)= 34.5993 us, Median= 34.5935 us, Stdev= 0.059465 us, Stdev%= 0.171867%, Min= 34.543 us, Max= 34.6615 us

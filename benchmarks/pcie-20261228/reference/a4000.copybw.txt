@@ -1,0 +1,79 @@
+WARNING: num_write_iters is not a multiple of 100. Increasing num_write_iters from 256 to 300.
+selecting device 0
+testing size: 65536
+rounded size: 65536
+gpu alloc fn: cuMemAlloc
+use force pcie: no
+info.mapped_size: 65536
+info.page_size: 4096
+info.mapped: 1
+info.wc_mapping: 1
+page offset: 0
+store fences: enabled
+writing test, size=1 offset=0 num_iters=300
+write BW: median 7.58892MB/s, min 3.45117MB/s
+reading test, size=1 offset=0 num_iters=16
+read BW: median 1.77593MB/s, min 1.26987MB/s
+writing test, size=2 offset=0 num_iters=300
+write BW: median 15.2182MB/s, min 14.7856MB/s
+reading test, size=2 offset=0 num_iters=16
+read BW: median 3.55517MB/s, min 3.04202MB/s
+writing test, size=4 offset=0 num_iters=300
+write BW: median 30.5176MB/s, min 29.8801MB/s
+reading test, size=4 offset=0 num_iters=16
+read BW: median 7.11697MB/s, min 6.98663MB/s
+writing test, size=8 offset=0 num_iters=300
+write BW: median 61.0352MB/s, min 59.7603MB/s
+reading test, size=8 offset=0 num_iters=16
+read BW: median 14.2339MB/s, min 13.9989MB/s
+writing test, size=16 offset=0 num_iters=300
+write BW: median 165.856MB/s, min 161.754MB/s
+reading test, size=16 offset=0 num_iters=16
+read BW: median 28.4679MB/s, min 14.1547MB/s
+writing test, size=32 offset=0 num_iters=300
+write BW: median 244.141MB/s, min 238.419MB/s
+reading test, size=32 offset=0 num_iters=16
+read BW: median 56.8298MB/s, min 56.7241MB/s
+writing test, size=64 offset=0 num_iters=300
+write BW: median 649.31MB/s, min 596.435MB/s
+reading test, size=64 offset=0 num_iters=16
+read BW: median 113.66MB/s, min 113.448MB/s
+writing test, size=128 offset=0 num_iters=300
+write BW: median 966.256MB/s, min 943.843MB/s
+reading test, size=128 offset=0 num_iters=16
+read BW: median 227.531MB/s, min 116.257MB/s
+writing test, size=256 offset=0 num_iters=300
+write BW: median 2620.48MB/s, min 2551.99MB/s
+reading test, size=256 offset=0 num_iters=16
+read BW: median 447.144MB/s, min 229.671MB/s
+writing test, size=512 offset=0 num_iters=300
+write BW: median 3671.29MB/s, min 3546.84MB/s
+reading test, size=512 offset=0 num_iters=16
+read BW: median 881.374MB/s, min 460.209MB/s
+writing test, size=1024 offset=0 num_iters=300
+write BW: median 6598.4MB/s, min 6438.87MB/s
+reading test, size=1024 offset=0 num_iters=16
+read BW: median 1699.85MB/s, min 608.829MB/s
+writing test, size=2048 offset=0 num_iters=300
+write BW: median 10810.7MB/s, min 10614.8MB/s
+reading test, size=2048 offset=0 num_iters=16
+read BW: median 1809.29MB/s, min 1743.86MB/s
+writing test, size=4096 offset=0 num_iters=300
+write BW: median 11118.4MB/s, min 10770.9MB/s
+reading test, size=4096 offset=0 num_iters=16
+read BW: median 1849.99MB/s, min 1776.38MB/s
+writing test, size=8192 offset=0 num_iters=300
+write BW: median 10939.3MB/s, min 10815.6MB/s
+reading test, size=8192 offset=0 num_iters=16
+read BW: median 1881.17MB/s, min 1507.91MB/s
+writing test, size=16384 offset=0 num_iters=300
+write BW: median 10887.2MB/s, min 7903.39MB/s
+reading test, size=16384 offset=0 num_iters=16
+read BW: median 1903.75MB/s, min 1356.45MB/s
+writing test, size=32768 offset=0 num_iters=300
+write BW: median 10853.8MB/s, min 10810.7MB/s
+reading test, size=32768 offset=0 num_iters=16
+read BW: median 1906.59MB/s, min 1794.64MB/s
+unmapping buffer
+unpinning buffer
+closing gdrdrv

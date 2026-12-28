@@ -1,0 +1,49 @@
+{
+  "source": "8b30834ffdab62495635872fec54fe1c734fd096",
+  "base": "c0e115f07ad271c18ccea52122413d608a3de8c3",
+  "cpu": 4,
+  "nice": 19,
+  "single_numa_node": true,
+  "sampling": {
+    "independent_processes_per_mode": 3,
+    "boots_per_device": 1,
+    "mixed_h2d_bytes": 262144,
+    "capacity_bytes": 4194304,
+    "bar_request_bytes": 65536,
+    "sample_ns": ["event_record_return", "completed", "caller_thread_cpu"],
+    "first_index_excluded": 0
+  },
+  "cuda_header_sha256": {
+    "12060": "7313ec1a0642c1a02736b6178136eaa9df5e048a8b9707e43ad2119c1c677bcb",
+    "12080": "4568cc9e7a321e47707cd6403980f21ac2e2e55170500d0e0a3f54feb03a9acb",
+    "13000": "64025f81a9d6d2b10e9e11654f3523e5b046d01b883f0b9ca474e463274b80d4"
+  },
+  "gdrcopy": {
+    "tag": "v2.7",
+    "commit": "7344efbd4e0a2ba9da2183b4cc0f10a092b3ca67",
+    "libgdrapi_sha256": "fe12d7b5b7bb11102ca69a9c1b188cc4e97fa6f626669542d9ef5f998c0fd2a4",
+    "backend": "DMA-BUF mmap",
+    "mapped_size": 65536,
+    "reported_page_size": 4096,
+    "wc": true
+  },
+  "devices": {
+    "blackwell": {"name":"RTX PRO 4000 Blackwell","driver":"620.73.04","cc":"12.0","cpu":"Xeon w3-2423","memory_mib":24467,"idle_mib":2,"bar1_mib":32768,"node":0,"link_after_check":"Gen5 x16"},
+    "a4000": {"name":"RTX A4000","driver":"620.73.04","cc":"8.6","cpu":"Xeon w3-2423","memory_mib":16376,"idle_mib":1,"bar1_mib":32768,"node":0,"link_after_check":"Gen4 x8"},
+    "2080ti": {"name":"GeForce RTX 2080 Ti","driver":"595.91.07","cc":"7.5","cpu":"Xeon E5-2696 v4 VM","memory_mib":11264,"idle_mib":1,"bar1_mib":256,"node":null,"link_after_check":"Gen3 x16"},
+    "gb10": {"name":"GB10","driver":"580.196.07","cc":"12.1","cpu":"DGX Spark Arm","memory_mib":null,"idle_mib":null,"bar1_mib":null,"node":null,"link_after_check":null}
+  },
+  "collectors": [
+    {"prefix":["raw/blackwell","raw/a4000"],"gcc":"15.2.0","headers":12060,"gdrcopy":true,"sha256":"c0f48bd953ded9be9fa940c2b6f8fbd39df3d36d8ef1cd63295ba244d9e464dd"},
+    {"prefix":["raw/2080ti"],"gcc":"13.3.0","headers":12060,"gdrcopy":false,"sha256":"dc234f1ba08a30f7b42e2c0b1c1da817a98340e812c6d43e916d5d67aee3fdb9"},
+    {"prefix":["raw/gb10"],"gcc":"13.3.0","headers":13000,"gdrcopy":false,"sha256":"261337328053b00c5b63b055f498613093ce23f845198eec633cfe6ff96b1210"},
+    {"prefix":["batch/blackwell-batch"],"gcc":"15.2.0","headers":12080,"gdrcopy":false,"sha256":"48e2c058665e7c4109e5e5cadcda3fb9c713919ad3db2049be23d708e9b53ef2"}
+  ],
+  "checks": {
+    "cpu_ctest_passed": 110,
+    "cpu_ctest_failed": 0,
+    "host_sanitizers": ["pcie_wc ASan+UBSan+LSan", "pcie_gdr mock ASan+UBSan+LSan"],
+    "explicit_check_and_post_submission_fault_passed": ["blackwell", "a4000", "2080ti", "gb10", "blackwell-batch"],
+    "existing_cuda_passed_on_gb10": ["cuda_engine", "cuda_pipeline", "array_graph_cuda"]
+  }
+}
