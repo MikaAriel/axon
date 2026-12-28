@@ -374,7 +374,7 @@ struct Transform {
 
 void scalar_plans() {
     Temp directory;
-    // Three FP32 columns keep AUTO on the baseline on every SIMD target.
+    // Three rows and three FP32 columns keep AUTO on the scalar path.
     auto s = numeric_options(AXON_NUMERIC_MATMUL, 32, 3);
     s.m = 3;
     s.k = 65;
@@ -438,6 +438,46 @@ void scalar_plans() {
     auto explicit_axon = prepare();
     unchanged(explicit_axon);
     check(!explicit_axon.diagnostics().contains("kernel_trials"));
+}
+
+void narrow_plans() {
+    if (!(axon_math_kernels(1) & AXON_MATH_KERNEL_AVX2)) return;
+    Temp directory;
+    RuntimeOptions options{.cache_directory = directory.path, .backend = Parallel::serial,
+                           .numeric_only = true};
+    auto s = numeric_options(AXON_NUMERIC_MATMUL, 32, 7);
+    s.m = 67;
+    s.k = s.lda = 32;
+    s.ldb = 7;
+    s.axon_only = true;
+    auto prepare = [&] {
+        Runtime runtime(options);
+        runtime.initialize();
+        return runtime.prepare_numeric(s);
+    };
+    auto plain = prepare();
+    check(plain.diagnostics().contains(R"("kernel":"narrow_avx2","fused":false)"));
+    check(!plain.diagnostics().contains("kernel_trials"));
+    options.tune_kernels = true;
+    auto measured = prepare();
+    check(measured.diagnostics().contains(R"("kernel_trials":{"baseline":)"));
+    check(measured.diagnostics().contains(R"("kernel_cache":"written")"));
+    options.cache_only = true;
+    options.calibration_budget_bytes = 0;
+    auto replay = prepare();
+    check(replay.diagnostics().contains(R"("kernel_cache":"hit")"));
+    check(std::string_view(measured.kernel_name()) == replay.kernel_name());
+    std::array<float, 67 * 32> a{};
+    std::array<float, 32 * 7> b{};
+    std::array<float, 67 * 7> out{};
+    a.fill(2);
+    b.fill(-3);
+    check(replay.execute(a.data(), a.size(), b.data(), b.size(), out.data(), out.size()) == AXON_OK);
+    check(std::ranges::all_of(out, [](float v) { return v == -192; }));
+    s.kernel = AXON_MATH_KERNEL_BASELINE;
+    auto forced = prepare();
+    check(std::string_view(forced.kernel_name()) == "baseline");
+    check(!forced.diagnostics().contains("kernel_trials"));
 }
 
 void wide_plans() {
@@ -511,6 +551,7 @@ int main() {
     cached(Profile::embedded);
     cached(Profile::throughput);
     scalar_plans();
+    narrow_plans();
     wide_plans();
     transforms();
 }

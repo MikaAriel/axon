@@ -74,7 +74,19 @@ def _matrix(a, shape, dtype, output=False):
             (not output or a.flags.writeable), "incompatible matrix shape, layout or access")
 
 
-def _Execution(rt, arrays, order, changing, device, calls):
+def _tile_graph(host, operands, dest, calls, width):
+    """Bind one pair and reuse it even for the last window."""
+    import axon
+
+    x, w, v = operands
+    minimum = 8 if w.shape[1] == 1 or v.shape[1] == 1 else 4
+    require(width >= min(len(x), minimum), "tile_rows too small for the CPU kernel")
+    scratch = host._allocate((width, w.shape[1]), x.dtype)
+    return axon.graph([host.prepare_matmul(x[:width], w, scratch, expected_calls=calls),
+                       host.prepare_matmul(scratch, v, dest[:width], expected_calls=calls)])
+
+
+def _Execution(rt, arrays, order, changing, device, calls, tile_rows=None):
     start = perf_counter_ns()
     if device == "cuda":
         return _CudaExecution(rt, arrays, order, changing, device, calls, start)
@@ -94,11 +106,22 @@ def _Execution(rt, arrays, order, changing, device, calls):
         else:
             buf = host.constant(a)
         data.append(buf)
-    graph = host.prepare_chain([data[i] for i in order], out=dest, expected_calls=calls)
+    operands = [data[i] for i in order]
+    if tile_rows is None:
+        graph = host.prepare_chain(operands, out=dest, expected_calls=calls)
+    else:
+        graph = _tile_graph(host, operands, dest, calls, tile_rows)
     selection = dict(device=device, method="expression", binding=host.last_selection,
                      expected_calls=calls, arguments=changing, reason="explicit",
                      extra_uploads=0, direct_cpu=True)
-    plan = axon._bind_expression(graph, tuple(data[i] for i in changing), selection)
+    variables = tuple(data[i] for i in changing)
+    if len(order) == 3:
+        selection["intermediate_bytes"] = (tile_rows or shape[0]) * operands[1].shape[1] * dest.itemsize
+    if tile_rows is None:
+        plan = axon._bind_expression(graph, variables, selection)
+    else:
+        selection.update(tile_rows=tile_rows, tail_rows=shape[0] % tile_rows)
+        plan = axon._bind_expression(graph, variables, selection, operands[0], dest)
     selection["binding_ns"] = perf_counter_ns() - start
     return plan
 
@@ -350,12 +373,14 @@ class _DirectSlot(_CudaSlot):
 class Runtime(_Policy):
     """Prepare CPU or GPU operations for repeated, shape-stable inputs."""
 
-    def prepare(self, fn, *examples, constants=(), expected_calls=1, device=None):
+    def prepare(self, fn, *examples, constants=(), expected_calls=1, device=None, tile_rows=None):
         """Bind a plain Python function containing a left-to-right matrix product.
 
         Every argument is refreshed on each call unless its zero-based index is
         in constants. The default result is reused at the next call. Supply
         out= for independent storage. No reassociation or general Python tracing.
+        Optional tile_rows limits intermediate storage for a two-product CPU
+        chain with a changing first operand and no repeated left parameter.
         """
         self.last_selection = None
         start = perf_counter_ns()
@@ -369,6 +394,10 @@ class Runtime(_Policy):
                 and len(set(constants)) == len(constants), "invalid constant indices")
         changing = tuple(i for i in range(len(examples)) if i not in constants)
         require(changing, "at least one input must change")
+        if tile_rows is not None:
+            require(type(tile_rows) is int and 0 < tile_rows <= sys.maxsize, "invalid tile_rows")
+            require(target == "cpu" and len(order) == 3 and order[0] in changing and
+                    order.count(order[0]) == 1, "tile_rows needs a two-step CPU chain with a changing left input")
         for a in examples:
             if type(a) is not np.ndarray or a.dtype not in (np.float32, np.float64):
                 raise TypeError("expected native float32 or float64 arrays")
@@ -377,11 +406,13 @@ class Runtime(_Policy):
         require(all(examples[i].shape[1] == examples[j].shape[0] for i, j in zip(order, order[1:])),
                 "incompatible product dimensions")
         if self.pool is None and self._arena is None:
-            self._enable_arena()
+            self._enable_arena(prepared_cpu=target == "cpu" and expected_calls > 1)
         if target == "auto":
             plan = _choose(self, examples, order, changing, expected_calls, start)
         else:
-            plan = _Execution(self, examples, order, changing, target, expected_calls)
+            if tile_rows is not None:
+                tile_rows = min(tile_rows, examples[order[0]].shape[0])
+            plan = _Execution(self, examples, order, changing, target, expected_calls, tile_rows)
         self.last_selection = plan.selection
         plan.selection["descriptor_cache"] = descriptor_cache
         plan.selection["prepare_ns"] = perf_counter_ns() - start

@@ -236,13 +236,42 @@ class Runtime:
 
     @property
     def memory_limit(self):
+        if self._budget is not None:
+            import axon
+            return axon._budget_stats(self._budget)["limit_bytes"] + self._arena.prepaid
         hw = self._hardware()
+        if hw["memory_limit"] == 0:
+            raise MemoryError("cgroup permits no reservations")
         return min(x for x in (self._limit, hw["physical_memory"], hw["memory_limit"], sys.maxsize) if x)
 
-    def _enable_arena(self):
-        if self._arena is None:
-            self._arena = HostArena(self.memory_limit, self.pool)
-            self._budget = self._arena.budget
+    def _enable_arena(self, *, prepared_cpu=False):
+        if self._arena is not None:
+            return
+        with self._expression_lock:
+            if self._arena is None:
+                self._init_arena(prepared_cpu)
+
+    def _init_arena(self, prepared_cpu):
+        # Avoid a second machine scan on the first ordinary CPU expression.
+        # Explicit limits, external pools and policies keep their own setup.
+        if (prepared_cpu and self.device == "cpu" and self.policy == "auto"
+                and self.pool is None and self._limit is None and self._hardware_cache is None
+                and not self._contexts and not self._only and not self._directory
+                and not self._tune and not self._calibrate and self._policy is None
+                and self._budgets == (0, 4 * 1024 * 1024)):
+            import axon
+            cpu, budget, hardware_ns = axon._cpu_arena(self._cache_size)
+            arena = HostArena(axon._budget_stats(budget)["limit_bytes"], None, budget=budget)
+            self._budget = budget
+            self._contexts[False] = cpu
+            self._arena_hardware_ns = hardware_ns
+        else:
+            arena = HostArena(self.memory_limit, self.pool)
+            self._budget = arena.budget
+            # An earlier fixed plan may have created a context with no budget.
+            # Existing plans retain their own lifetime. New plans must charge here.
+            self._contexts.clear()
+        self._arena = arena  # Publish the arena only after its context and budget.
 
     def _allocate(self, shape, dtype, *, optional=False):
         store = self._arena or self.pool

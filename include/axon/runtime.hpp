@@ -170,7 +170,7 @@ struct RuntimePlan {
     RuntimeTimings timings{};
 };
 
-namespace detail { class Executor; }
+namespace detail { class Executor; struct PythonCpuArena; }
 
 namespace tuner {
 // Pure decision rule. The current implementation wins ambiguous comparisons.
@@ -184,6 +184,8 @@ class ArrayContext;
 struct ArrayOptions;
 class Runtime {
     friend class ArrayContext;
+    friend struct detail::PythonCpuArena;
+    const RuntimePlan& initialize_impl(bool derive_host_budget);
     RuntimeOptions options_;
     NumericPlan prepare_numeric_impl(NumericOptions, NumericAlignment, std::uint64_t,
                                      NumericSelection*, const TuningCosts*) const;

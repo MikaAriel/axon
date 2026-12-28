@@ -49,6 +49,7 @@ std::string_view expected_path(uint32_t kernel, size_t m, size_t n, size_t k, si
         if (packed && (k == 2 || k == 3 || k == 4 || (sizeof(T) == 4 && k == 8)))
             return __builtin_cpu_supports("fma") ? "gemv_short_avx2_fma" : "gemv_short_avx2";
 #endif
+        if (sizeof(T) == 4 && m >= 6 && n >= 2 && n <= 7 && k >= 7 && k <= 64) return "narrow_avx2";
         const bool gemv = n == 1 && bs == 1 && k >= 64 / sizeof(T);
         if (!gemv && (m < 4 || n < 32 / sizeof(T))) return "baseline";
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
@@ -232,6 +233,60 @@ void check_boundaries(auto multiply) {
                       "GEMM tail changed reduction order, contraction or signed zero");
     }
     check(std::fesetenv(&environment) == 0, "restore floating-point environment");
+}
+
+// Exercise each possible row remainder at the end of three independent
+// guard pages. Packed and padded matrices have no accessible final padding.
+template<class T>
+void check_narrow(auto multiply, auto path) {
+    std::fenv_t environment;
+    check(std::fegetenv(&environment) == 0, "read narrow floating-point environment");
+    for (size_t n = 2; n <= 7; ++n) {
+        for (size_t k : {6, 7, 8, 15, 16, 31, 32, 33, 63, 64, 65}) {
+            compare<T>(multiply, path, 13, n, k, 0);
+            compare<T>(multiply, path, 13, n, k, 1);
+        }
+        for (size_t m = 6; m <= 11; ++m) {
+            const size_t k = 32, pad = m % 2 ? 3 : 0;
+            const size_t as = k + pad, bs = n + pad;
+            const size_t ac = (m - 1) * as + k, bc = (k - 1) * bs + n;
+            Guarded<T> a(ac), b(bc), out(m * n);
+            auto run = [&] {
+                check(multiply(m, n, k, a.data, ac, as, b.data, bc, bs, out.data, m * n, 0)
+                      == AXON_OK, "guarded narrow GEMM");
+            };
+            std::fill_n(a.data, ac, T(0));
+            std::fill_n(b.data, bc, T(0));
+            for (size_t p = 0; p < k; ++p) std::fill_n(b.data + p * bs, n, T(1));
+            for (size_t i = 0; i < m; ++i) a.data[i * as + k - 1] = std::numeric_limits<T>::infinity();
+            std::feclearexcept(FE_ALL_EXCEPT);
+            run();
+            check(!std::fetestexcept(FE_INVALID), "inactive narrow lane raised invalid operation");
+            for (size_t i = 0; i < m * n; ++i)
+                check(out.data[i] == std::numeric_limits<T>::infinity(), "narrow infinity");
+            b.data[bc - 1] = T(0);
+            run();
+            check(std::isnan(out.data[m * n - 1]), "active narrow lane lost NaN");
+            b.data[bc - 1] = T(1);
+            for (size_t i = 0; i < m; ++i)
+                a.data[i * as + k - 1] = i % 2 ? -std::numeric_limits<T>::max() : std::numeric_limits<T>::min();
+            run();
+            for (size_t i = 0; i < m * n; ++i)
+                check(out.data[i] == a.data[(i / n) * as + k - 1], "narrow finite extreme");
+            if (expected_path<T>(0, m, n, k, as, bs) != "narrow_avx2") continue;
+            // Separate multiply/add must preserve the original scalar order.
+            const T eps = std::numeric_limits<T>::epsilon();
+            for (size_t i = 0; i < m; ++i) {
+                a.data[i * as] = -1;
+                a.data[i * as + k - 1] = 1 + eps;
+            }
+            std::fill_n(b.data + (k - 1) * bs, n, 1 - eps);
+            run();
+            for (size_t i = 0; i < m * n; ++i)
+                check(out.data[i] == 0 && !std::signbit(out.data[i]), "narrow FMA contraction");
+        }
+    }
+    check(std::fesetenv(&environment) == 0, "restore narrow floating-point environment");
 }
 
 template<class T>
@@ -455,6 +510,7 @@ template<class T>
 void exercise(auto multiply, auto path) {
     reject<T>(multiply, path);
     check_boundaries<T>(multiply);
+    check_narrow<T>(multiply, path);
     check_large_gemm<T>(multiply);
     check_panels<T>(multiply);
     for (size_t n : {1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129}) {

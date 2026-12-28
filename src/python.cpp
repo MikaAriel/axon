@@ -36,6 +36,19 @@
 #include "python_graph.hpp"
 int axon_python_register_pool(PyObject* module);
 
+namespace axon::detail {
+struct PythonCpuArena {
+    static std::unique_ptr<Runtime> make() {
+        RuntimeOptions options;
+        options.numeric_only = true;
+        options.backend = Parallel::serial;
+        auto runtime = std::make_unique<Runtime>(std::move(options));
+        runtime->initialize_impl(true);
+        return runtime;
+    }
+};
+}
+
 namespace {
 using namespace axon;
 using Index = npy_intp;
@@ -677,6 +690,7 @@ PyObject* new_type(const char* name, PyMethodDef* methods, PyGetSetDef* getters 
 
 PyMethodDef methods[] = {
     {"_bind_expression", bind_expression, METH_VARARGS, "Bind mutable CPU graph inputs."},
+    {"_cpu_arena", make_cpu_arena, METH_O, "Bind a serial CPU context and its managed budget together."},
     {"_hardware_profile", hardware_profile, METH_NOARGS, "Hardware and resource hints."},
     {"_memory_budget", new_budget, METH_O, "Shared memory budget for a runtime."},
     {"_budget_stats", budget_info, METH_O, "Read managed budget statistics."},

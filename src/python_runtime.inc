@@ -69,6 +69,8 @@ CpuRuntime* get_cpu_context(PyObject* obj) {
     return static_cast<CpuRuntime*>(PyCapsule_GetPointer(obj, cpu_capsule));
 }
 
+PyObject* wrap_context(std::unique_ptr<CpuRuntime> context);
+
 PyObject* make_cpu_context(PyObject*, PyObject* args) try {
     Py_ssize_t capacity, micros, bytes;
     int only, tune, force_search = 0;
@@ -100,6 +102,28 @@ PyObject* make_cpu_context(PyObject*, PyObject* args) try {
         context->configured = std::make_unique<Runtime>(std::move(options));
         context->configured->initialize();
     }
+    return wrap_context(std::move(context));
+} catch (const std::bad_alloc&) { return PyErr_NoMemory(); }
+  catch (const std::exception& e) { return PyErr_Format(PyExc_RuntimeError, "%s", e.what()); }
+
+PyObject* make_cpu_arena(PyObject*, PyObject* capacity) try {
+    const auto slots = PyLong_AsSsize_t(capacity);
+    if (PyErr_Occurred()) return nullptr;
+    if (slots < 0) return PyErr_Format(PyExc_ValueError, "invalid CPU cache size");
+    auto context = std::make_unique<CpuRuntime>();
+    context->capacity = static_cast<std::size_t>(slots);
+    context->configured = detail::PythonCpuArena::make();
+    const auto& plan = context->configured->plan();
+    py_device::Ref budget(wrap_budget(context->configured->managed_budget()));
+    if (!budget) return nullptr;
+    py_device::Ref cpu(wrap_context(std::move(context)));
+    if (!cpu) return nullptr;
+    return Py_BuildValue("OOK", cpu.get(), budget.get(),
+                         static_cast<unsigned long long>(plan.timings.hardware_ns));
+} catch (const std::bad_alloc&) { return PyErr_NoMemory(); }
+  catch (const std::exception& e) { return PyErr_Format(PyExc_RuntimeError, "%s", e.what()); }
+
+PyObject* wrap_context(std::unique_ptr<CpuRuntime> context) try {
     auto* obj = PyCapsule_New(context.get(), cpu_capsule, [](PyObject* capsule) {
         delete get_cpu_context(capsule);
     });

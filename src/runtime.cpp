@@ -240,7 +240,9 @@ Runtime::Runtime(RuntimeOptions o) : options_(std::move(o)) {
     validate(options_);
 }
 
-const RuntimePlan& Runtime::initialize() {
+const RuntimePlan& Runtime::initialize() { return initialize_impl(false); }
+
+const RuntimePlan& Runtime::initialize_impl(bool derive_host_budget) {
     if (plan_) return *plan_;
     const auto start = clock::now();
     auto elapsed = [](auto since) -> std::uint64_t {
@@ -252,6 +254,15 @@ const RuntimePlan& Runtime::initialize() {
     const auto detect_start = clock::now();
     p.hardware = hardware::detect();
     p.timings.hardware_ns = elapsed(detect_start);
+    if (derive_host_budget) {
+        // Only the private serial Python context uses this path. Its NumPy
+        // arena and numeric plans must charge the very same finite budget.
+        auto limit = std::uint64_t(std::numeric_limits<std::ptrdiff_t>::max());
+        if (p.hardware.physical_memory) limit = std::min(limit, p.hardware.physical_memory);
+        if (p.hardware.memory_limit) limit = std::min(limit, *p.hardware.memory_limit);
+        if (!limit) throw std::bad_alloc{};
+        options_.managed_budget = std::make_shared<memory::MemoryBudget>(limit);
+    }
     const auto plan_start = clock::now();
     p.thread_endpoint = endpoint(o);
     if (o.workload == Workload::thread) p.queue_slots = o.queue_slots.value_or(o.simultaneous);

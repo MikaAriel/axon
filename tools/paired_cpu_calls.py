@@ -19,7 +19,7 @@ CASES = ('small', 'square')
 COLLECTOR = Path(__file__).with_name("benchmark_cpu_boundary.py")
 
 
-def collect(locations, count, script):
+def collect(locations, count, script, lifecycle=False, seed=300):
     pairs = []
     for i in range(count):
         trial = {}
@@ -27,11 +27,15 @@ def collect(locations, count, script):
             with TemporaryDirectory() as work:
                 log = Path(work)/"measurements"
                 cmd = [sys.executable, '-B', str(COLLECTOR), str(log), '--cases', *CASES,
-                       '--counts', '1000', '--seed', str(300+i)]
+                       '--seed', str(seed+i)]
+                cmd.extend(['--lifecycle'] if lifecycle else ['--counts', '1000'])
                 subprocess.run(cmd, check=True, env=dict(os.environ, PYTHONPATH=str(locations[role])))
                 trial[role] = [json.loads(s) for s in log.read_text().splitlines()]
         pairs.append(trial)
-    return dict(script=script, pairs=pairs)
+    result = dict(script=script, pairs=pairs)
+    if lifecycle:
+        result.update(lifecycle=True, seed=seed, deadline_ns={'small': 10000, 'square': 500000})
+    return result
 
 
 def summarize(doc, script):
@@ -40,32 +44,69 @@ def summarize(doc, script):
     check(doc["script"] == script and 6 <= len(pairs) <= 100 and len(pairs) % 2 == 0,
           "wrong script or pair count")
     stats, builds, affinity = {}, {}, set()
+    extended = doc.get('lifecycle', False)
+    if extended:
+        check(doc['deadline_ns'] == {'small': 10000, 'square': 500000}, 'invalid synthetic deadline')
     for i, trial in enumerate(pairs):
         check(tuple(trial) == ROLES[::1 if i % 2 == 0 else -1], 'unbalanced comparison')
         for role, rows in trial.items():
             seen = set()
             for row in rows:
-                key = boundary.check(row, role, script)
+                record = row.copy()
+                setup = record.pop('setup') if extended else {}
+                key = boundary.check(record, role, script, direct_base=extended)
                 name, case, bits, mode, calls, fresh = key
-                check(key not in seen and row['seed']==300+i and case in CASES and
-                      calls == 1000 and not fresh, "duplicate/invalid comparison")
-                seen.add(key)
+                state = setup.get('state', '')
+                if extended:
+                    check(state in ('fresh', 'miss', 'hit') and
+                          set(setup) == {'state','runtime_init_ns','binding_ns','prepare_ns','descriptor'},
+                          "missing preparation metric")
+                    init, prepare, bind = (setup[k] for k in ('runtime_init_ns','prepare_ns','binding_ns'))
+                    check(all(type(t) is int and t >= 0 for t in (init,prepare,bind))
+                          and init + prepare <= row['setup_ns'] and bind <= prepare
+                          and (init > 0) == (state == 'fresh' and mode in ('expr', 'bound'))
+                          and (prepare > 0) == (mode in ('expr', 'bound'))
+                          and (bind > 0) == (mode == 'expr')
+                          and setup['descriptor'] == (('hit' if state == 'hit' else 'miss')
+                                                       if mode == 'expr' else 'na'),
+                          'wrong runtime, descriptor, or binding state')
+                check((key,state) not in seen and row['seed']==doc.get('seed',300)+i and case in CASES
+                      and (extended or calls == 1000) and not fresh, "duplicate/invalid comparison")
+                seen.add((key,state))
                 identity = (row['extension'], row['runtime'])
                 check(builds.setdefault(role, identity) == identity, "mixed wheels")
                 affinity.add((row['affinity'][0], row['scheduler'], row['python'], row['numpy']))
-                stats.setdefault(key[:4], []).append(boundary.summarize(key, row))
-            check(len(seen)==16, 'incomplete comparison')
+                sample = boundary.summarize(key, row)
+                if extended:
+                    deadline = doc['deadline_ns'][case]
+                    sample.update(setup, misses=sum(t>deadline for t in row['ns']))
+                stats.setdefault((*key[:4],state,calls), []).append(sample)
+            check(len(seen)==(192 if extended else 16), 'incomplete comparison')
     check(len(affinity)==1 and builds["base"] != builds["candidate"], "wheel/host mismatch")
     for case in CASES:
         for bits in (32, 64):
             for mode in boundary.MODES:
-                a,b = (stats[(role,case,bits,mode)] for role in ROLES)
-                result = dict(case=case, bits=bits, mode=mode, pairs=len(a))
-                for metric in ('p50_ns','p95_ns','p99_ns','max_ns','setup_ns','total_ns'):
-                    x,y = ([row[metric] for row in seq] for seq in (a,b))
-                    result.update({f'base_{metric}':median(x), f'candidate_{metric}':median(y),
-                                   f'ratio_{metric}':round(median(j/i for i,j in zip(x,y)),6)})
-                yield result
+                for state in (('fresh', 'miss', 'hit') if extended else ('',)):
+                    for calls in (boundary.CALLS if extended else (1000,)):
+                        a, b = (stats[(role,case,bits,mode,state,calls)] for role in ROLES)
+                        result = dict(case=case, bits=bits, mode=mode, pairs=len(a))
+                        metrics = ['p50_ns','p95_ns','p99_ns','max_ns','setup_ns','total_ns']
+                        if extended:
+                            result.update(state=state, calls=calls, samples=calls*len(a),
+                                          deadline_ns=doc['deadline_ns'][case])
+                            metrics += ['runtime_init_ns','prepare_ns','binding_ns','p999_ns']
+                            for role, samples in zip(ROLES, (a, b)):
+                                result[role+'_misses'] = sum(r['misses'] for r in samples)
+                                result[role+'_worst_ns'] = max(r['max_ns'] for r in samples)
+                                ref = stats[(role,case,bits,'numpy',state,calls)]
+                                result[role+'_vs_numpy_total'] = round(median(
+                                    x['total_ns']/y['total_ns'] for x,y in zip(samples,ref)),6)
+                        for metric in metrics:
+                            x,y = ([row[metric] for row in seq] for seq in (a,b))
+                            ratio = round(median(j/i for i,j in zip(x,y)),6) if min(x)>0 else ''
+                            result.update({f'base_{metric}':median(x), f'candidate_{metric}':median(y),
+                                           f'ratio_{metric}':ratio})
+                        yield result
 
 
 def main():
@@ -74,6 +115,8 @@ def main():
     p.add_argument('--base',type=Path)
     p.add_argument('--candidate',type=Path)
     p.add_argument('--pairs',type=int,default=12)
+    p.add_argument('--lifecycle',action='store_true')
+    p.add_argument('--seed',type=int,default=300)
     p.add_argument('--check',action='store_true')
     args=p.parse_args()
     script=sha256(COLLECTOR.read_bytes()).hexdigest()
@@ -85,7 +128,10 @@ def main():
             p.error('supply two installations and a new output file')
         if args.pairs%2 or not 6 <= args.pairs <= 100:
             p.error('use an even count from 6 through 100')
-        doc=collect(dict(base=args.base, candidate=args.candidate),args.pairs,script)
+        if args.seed < 0 or (args.seed != 300 and not args.lifecycle):
+            p.error('custom non-negative seed requires --lifecycle')
+        doc=collect(dict(base=args.base, candidate=args.candidate),args.pairs,script,
+                    args.lifecycle,args.seed)
     rows=list(summarize(doc,script))
     buf=io.StringIO(newline='')
     writer=csv.DictWriter(buf,fieldnames=list(rows[0]),lineterminator='\n')

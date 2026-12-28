@@ -120,6 +120,53 @@ namespace avx2 {
 constexpr bool fused = false;
 #define AXON_MM_TARGET [[gnu::target("avx2")]]
 #include "matmul_simd.inc"
+
+// A skinny B row cannot supply a complete packet. Assemble its low and
+// high halves from the first and last half-packets *inside* the row.
+// Overlapping lanes compute the same columns in the same K order, so
+// duplicate stores are identical and there are no inactive 0 * inf lanes.
+template<size_t rows, bool small>
+AXON_MM_TARGET [[gnu::always_inline]] inline void narrow_rows(
+    const Product<float>& x, size_t i) noexcept {
+    using Packet [[gnu::vector_size(small ? 16 : 32)]] = float;
+    constexpr size_t half = small ? 2 : 4;
+    const size_t offset = x.n - half;
+    const auto* left = x.a + i * x.as;
+    Packet sums[rows]{};
+    for (size_t p = 0; p < x.k; ++p) {
+        const auto* b = x.b + p * x.bs;
+        Packet right;
+        if constexpr (small) {
+            const auto lo = _mm_castsi128_ps(_mm_loadu_si64(b));
+            const auto hi = _mm_castsi128_ps(_mm_loadu_si64(b + offset));
+            right = _mm_movelh_ps(lo, hi);
+        } else {
+            const auto lo = _mm_loadu_ps(b);
+            right = _mm256_insertf128_ps(_mm256_castps128_ps256(lo), _mm_loadu_ps(b + offset), 1);
+        }
+        // Match the original scalar path's separate multiply and add.
+        #pragma GCC unroll 6
+        for (size_t r = 0; r < rows; ++r)
+            sums[r] += left[r * x.as + p] * right;
+    }
+    for (size_t r = 0; r < rows; ++r) {
+        auto* c = x.c + (i + r) * x.n;
+        if constexpr (small) {
+            _mm_storeu_si64(c, _mm_castps_si128(sums[r]));
+            _mm_storeu_si64(c + offset, _mm_castps_si128(_mm_movehl_ps(sums[r], sums[r])));
+        } else {
+            _mm_storeu_ps(c, _mm256_castps256_ps128(sums[r]));
+            _mm_storeu_ps(c + offset, _mm256_extractf128_ps(sums[r], 1));
+        }
+    }
+}
+
+template<bool small>
+AXON_MM_TARGET void narrow(const Product<float>& x) noexcept {
+    size_t i = 0;
+    for (; x.m - i >= 6; i += 6) narrow_rows<6, small>(x, i);
+    for (; i < x.m; ++i) narrow_rows<1, small>(x, i);
+}
 #undef AXON_MM_TARGET
 }
 namespace avx2_fma {
@@ -275,6 +322,11 @@ NumericKernel select(uint64_t m, uint64_t n, uint64_t k, uint64_t as, uint64_t b
         axon::math::supported(Kernel::avx2)) {
         if (n == 1 && bs == 1 && k <= 8) {
             if (const auto fixed = short_product<T>(m, k, as); fixed.run) return fixed;
+        }
+        if constexpr (std::is_same_v<T, float>) {
+            if (m >= 6 && n >= 2 && n < 8 && k >= 7 && k <= 64)
+                return {"narrow_avx2", "none", false, n <= 4 ?
+                    multiply_unchecked<T, avx2::narrow<true>> : multiply_unchecked<T, avx2::narrow<false>>};
         }
         const bool gemv = n == 1 && bs == 1 && k >= 2 * packet_bytes / sizeof(T);
         if (!gemv && (m < 4 || n < packet_bytes / sizeof(T))) return base;

@@ -47,7 +47,7 @@ def unique(pairs):
     return obj
 
 
-def check(row, role, script):
+def check(row, role, script, *, direct_base=False):
     require(type(row) is dict and set(row) == FIELDS, "unexpected measurement fields")
     for key in ("schema", "bits", "calls", "setup_ns", "verified", "rss_high_water_kib",
                 "input_copy_model", "output_copy_model", "fresh_outputs", "seed", "scheduler"):
@@ -87,9 +87,9 @@ def check(row, role, script):
     else:
         require(selection.get("device") == "cpu" and selection.get("method") == "expression"
                 and selection.get("reason") == "explicit"
-                and selection.get("direct_cpu", False) is (role == "candidate"),
+                and selection.get("direct_cpu", False) is (role == "candidate" or direct_base),
                 "wrong CPU expression path for " + role)
-    staged = mode == "expr" and role == "base"
+    staged = mode == "expr" and role == "base" and not direct_base
     read = unit * sum(a*b for a, b in zip(shape, shape[1:])) if staged else 0
     written = unit * shape[0] * shape[-1] if staged or (mode == "bound" and fresh) else 0
     require((row["input_copy_model"], row["output_copy_model"]) == (read, written),

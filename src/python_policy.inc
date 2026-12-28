@@ -22,12 +22,18 @@ struct PlanTiming {
     }
 };
 
+PyObject* wrap_budget(PythonBudget);
+
 PyObject* new_budget(PyObject*, PyObject* arg) try {
     const auto limit = PyLong_AsSsize_t(arg);
     if (PyErr_Occurred()) return nullptr;
     if (limit <= 0 || PyBool_Check(arg))
         return PyErr_Format(PyExc_ValueError, "expected a positive byte limit");
-    auto ptr = std::make_unique<PythonBudget>(std::make_shared<memory::MemoryBudget>(limit));
+    return wrap_budget(std::make_shared<memory::MemoryBudget>(limit));
+} catch (const std::bad_alloc&) { return PyErr_NoMemory(); }
+
+PyObject* wrap_budget(PythonBudget budget) try {
+    auto ptr = std::make_unique<PythonBudget>(std::move(budget));
     auto* obj = PyCapsule_New(ptr.get(), python_budget_name, [](PyObject* capsule) {
         delete python_budget(capsule);
     });

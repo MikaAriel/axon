@@ -22,13 +22,13 @@ class HostArena:
     Each size class grows by one fixed slot at preparation, never during execution.
     A view retains the original native lease. Only empty classes may be evicted.
     """
-    def __init__(self, limit, pool):
+    def __init__(self, limit, pool, *, budget=None):
         import axon
         self.pool = pool
         self.prepaid = pool.stats(include_metadata=True)["managed_bytes"] if pool is not None else 0
         if self.prepaid >= limit:
             raise MemoryError("preallocated pool consumes the memory limit")
-        self.budget = axon._memory_budget(limit - self.prepaid)
+        self.budget = axon._memory_budget(limit - self.prepaid) if budget is None else budget
         self.blocks = []
 
     def stats(self):

@@ -15,6 +15,76 @@ def product(a, b):
 
 
 class Boundary(unittest.TestCase):
+    def test_first_cpu_arena_is_local_and_respects_limits(self):
+        x = np.eye(7, dtype='f')
+        first, other = (axon.Runtime(profile='off', cache_size=0) for _ in range(2))
+        with patch.object(axon, "_hardware_profile", side_effect=AssertionError("second probe")), \
+             patch.object(axon, "_cpu_arena", wraps=axon._cpu_arena) as create:
+            plan = first.prepare(product, x, x, expected_calls=8)
+            again = first.prepare(product, x, x, expected_calls=8)
+            another = other.prepare(product, x, x, expected_calls=8)
+            self.assertEqual(create.call_count, 2)
+            self.assertIsNot(first._budget, other._budget)
+            self.assertEqual(first.memory_limit, first.memory_stats()["limit_bytes"])
+            self.assertGreater(first.memory_stats()["reserved_bytes"], x.nbytes * 6)
+            self.assertEqual(again.selection["descriptor_cache"], "disabled")
+        first.clear_cache()
+        for p in (plan, again, another):
+            np.testing.assert_array_equal(p(x, x), x)
+        with patch.object(axon, "_cpu_arena", side_effect=AssertionError("policy bypass")):
+            with self.assertRaises(MemoryError):
+                axon.Runtime(memory_limit=12).prepare(product, x, x, expected_calls=100)
+            with patch.object(axon.Runtime, "_hardware", return_value={
+                    "physical_memory": 4096, "memory_limit": 0}):
+                with self.assertRaises(MemoryError):
+                    axon.Runtime(memory_limit=4096)
+            rt = axon.Runtime(profile="off", memory_limit=1<<20)
+            limited = rt.prepare(product, x, x, expected_calls=100)
+            self.assertLessEqual(rt.memory_stats()["peak_bytes"], 1<<20)
+            np.testing.assert_array_equal(limited(x, x), x)
+
+    def test_concurrent_first_reservation_uses_one_budget(self):
+        rt = axon.Runtime(device="cpu", profile="off")
+        x = np.eye(16, dtype="f")
+        gate = threading.Barrier(4)
+        native = axon._cpu_arena
+
+        def slow_create(*args):
+            threading.Event().wait(0.02)
+            return native(*args)
+
+        def prepare(_):
+            gate.wait(timeout=10)
+            return rt.prepare(product, x, x, expected_calls=8)
+
+        with patch.object(axon, "_cpu_arena", side_effect=slow_create) as create:
+            with ThreadPoolExecutor(4) as executor:
+                plans = list(executor.map(prepare, range(4)))
+            self.assertEqual(create.call_count, 1)
+        self.assertGreaterEqual(rt.memory_stats()["reserved_bytes"], 12*x.nbytes)
+        for plan in plans:
+            np.testing.assert_array_equal(plan(x, x), x)
+
+    def test_constant_snapshot_alias_then_new_output(self):
+        for dtype in ('f','d'):
+            x = np.arange(49, dtype=dtype).reshape(7, 7)
+            w = np.eye(7, dtype=dtype)*2
+            rt = axon.Runtime(device="cpu", profile="off")
+            fixed = rt.prepare_matmul(x, w, expected_calls=8)
+            before = rt._contexts[False]
+            op = rt.prepare(product, x, w, constants=(1,), expected_calls=1000)
+            self.assertIsNot(rt._contexts[False], before)
+            np.testing.assert_array_equal(fixed.execute(), 2*x)
+            w.fill(0)
+            expected = 2*x
+            self.assertIs(op(x, out=x), x)
+            np.testing.assert_array_equal(x, expected)
+            self.assertEqual(op.transfer_stats['last_snapshot_bytes'], x.nbytes)
+            out = np.empty_like(x)
+            x.flags.writeable = False
+            np.testing.assert_array_equal(op(x, out=out), 2*x)
+            self.assertEqual(op.transfer_stats['last_snapshot_bytes'], 0)
+
     def test_rebind_identity_constants_and_dtype(self):
         for dtype in ('f', 'd'):
             rt = axon.Runtime(profile="off")
