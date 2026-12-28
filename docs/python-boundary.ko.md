@@ -46,3 +46,5 @@ print(plan.selection["direct_cpu"], plan.transfer_stats)
 | P0 병합 심사 | `tests/python_{boundary,descriptor,frames}_test.py`, `tests/wheel_smoke.py`, CTest, ASan·UBSan | CPU 설치본과 수명 시험 통과. 가속기 실장비는 별도 검증하며 p99·p99.9·최댓값과 기한 누락을 함께 판정 |
 
 다음 검토는 실제 장시간 부하의 고정 경로 꼬리 지연, 생산자와 소비자 간 메모리 피크, CPU 공급자 표본의 대표성이다. 기한 보장이나 실서비스 성능 판단에는 실제 장치와 실제 입력의 별도 자료가 필요하다.
+
+[구현별 측정 원자료와 한계](../benchmarks/python-boundary-20261228/README.ko.md)에서 반복 호출과 준비 포함 시간을 따로 확인할 수 있다.
