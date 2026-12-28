@@ -238,8 +238,11 @@ class PanelTests(unittest.TestCase):
         storage.flags.writeable = True
         with self.assertRaises(ValueError):
             plan.execute()
-        storage.flags.writeable = False
+        # NumPy 2.6 requires a writable array even for a same-size resize.
+        # Restore read-only storage so only the stale shape invalidates the plan.
         storage.resize((64, 16), refcheck=False)
+        storage.flags.writeable = False
+        self.assertEqual(storage.shape, (64, 16))
         with self.assertRaises(ValueError):
             plan.execute()
         with self.assertRaises(ValueError):
