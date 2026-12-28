@@ -59,5 +59,8 @@ void remember_providers(const RuntimeOptions&, const RuntimePlan&,
     const axon_numeric_options&, const NumericCandidates&, const NumericCalibration&, NumericAlignment = {});
 NumericCalibration calibrate_numeric(const RuntimeOptions&, const RuntimePlan&,
     const axon_numeric_options&, const NumericCandidates&, NumericAlignment = {});
+// Re-evaluate a verified cache hit after accounting for a deferred candidate's
+// actual preparation cost. Do not re-read, modify or measure any samples.
+void rerank_cached_numeric(NumericCalibration&, const NumericCandidates&, const RuntimeOptions&);
 
 }  // namespace axon::detail

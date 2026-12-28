@@ -521,6 +521,11 @@ struct Preparation {
                     // Other trials share the original table and setup cost.
                     auto local = candidates;
                     std::array<std::optional<Operation>, detail::KernelTrials::capacity> operations;
+                    auto reserve_stripe = [&](Operation& trial, std::size_t bytes) {
+                        trial.stripe = std::allocate_shared<detail::NumericStorage>(
+                            memory::BudgetAllocator<detail::NumericStorage>{budget}, bytes, budget);
+                        trial.panel.buffer = trial.stripe->data();
+                    };
                     for (unsigned i = 0; i < trials.count; ++i) {
                         auto& trial = operations[i].emplace(o, budget);
                         trial.table = own->table;
@@ -528,15 +533,27 @@ struct Preparation {
                         trial.panel = panels[i];
                         const auto bytes = trial.panel.bytes(o);
                         const auto start = Clock::now();
-                        if (bytes) {
-                            trial.stripe = std::allocate_shared<detail::NumericStorage>(
-                                memory::BudgetAllocator<detail::NumericStorage>{budget}, bytes, budget);
-                            trial.panel.buffer = trial.stripe->data();
-                        }
+                        if (bytes && !options.cache_only) reserve_stripe(trial, bytes);
                         local[internal_kernel + i] = {&trial, Operation::trial,
-                            std::string("internal/") + trial.bound.name, bytes, setup[1] + (bytes ? elapsed(start) : 0)};
+                            std::string("internal/") + trial.bound.name, bytes,
+                            setup[1] + (bytes && !options.cache_only ? elapsed(start) : 0)};
                     }
                     kernels = detail::calibrate_numeric(options, plan, o, local, alignment);
+                    // A cache-only lookup never executes a candidate. Rank the
+                    // identical candidate set with a lower bound of zero extra
+                    // allocation cost. A scratch candidate losing even at that
+                    // bound cannot win after adding its real cost. Allocate
+                    // only a potential winner, then re-rank the same samples.
+                    while (options.cache_only && kernels.cache == CacheStatus::hit &&
+                           kernels.selected >= internal_kernel) {
+                        auto& selected = *operations[kernels.selected - internal_kernel];
+                        auto& candidate = local[kernels.selected];
+                        if (!candidate.extra_bytes || selected.stripe) break;
+                        const auto start = Clock::now();
+                        reserve_stripe(selected, candidate.extra_bytes);
+                        candidate.prepare_ns = setup[1] + elapsed(start);
+                        detail::rerank_cached_numeric(kernels, local, options);
+                    }
                     if (kernels.peak_bytes)
                         for (const auto& panel : panels) kernels.peak_bytes += panel.bytes(o);
                     if (kernels.selected >= internal_kernel) {
@@ -548,7 +565,12 @@ struct Preparation {
                         own->panel = selected.panel;
                         own->stripe = std::move(selected.stripe);
                     }
-                } catch (const std::bad_alloc&) { kernels.skipped = "allocation_failed"; }
+                } catch (const std::bad_alloc&) {
+                    // A deferred allocation can fail after restoring a record.
+                    // Report the safe original kernel, not an uncommitted winner.
+                    kernels = {};
+                    kernels.skipped = "allocation_failed";
+                }
             } else if (options.tune_kernels && !o.provider && !o.kernel &&
                        options.optimization == Optimization::automatic && !fits) {
                 kernels.skipped = "calibration_budget";
