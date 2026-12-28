@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import sys
 import weakref
+from threading import Lock
 from time import perf_counter_ns
 
 import _axon_panels as panels
@@ -146,6 +147,8 @@ class Runtime:
         self._contexts = {}
         self._panel_cache = OrderedDict()
         self._resident_cache = OrderedDict()
+        self._expression_cache = OrderedDict()
+        self._expression_lock = Lock()
         self._defer_cuda_retry = defer_cuda_retry
         self._resident_deferred = OrderedDict()
         self._last_panel = None
@@ -418,6 +421,8 @@ class Runtime:
         self._contexts.clear()
         self._panel_cache.clear()
         self._resident_cache.clear()
+        with self._expression_lock:
+            self._expression_cache.clear()
         self._gpu_pid = None
         self._gpu_rules = None
         self.gpu_profile_status = "pending" if self._gpu_profile or self._gpu_directory else "disabled"
@@ -473,6 +478,51 @@ class Runtime:
             return skip, dict(estimate, cost_check_ns=measured)
         return _tuning_decision(costs, calls, device, self._budgets[0])
 
+    def _narrow_provider(self, base, a, b, calls, context):
+        """Sample the scalar tail with bounded private rows, never with caller data."""
+        import axon
+        from statistics import median
+        start = perf_counter_ns()
+        m, k = a.shape
+        n = b.shape[1]
+        rows = 4096
+        groups = m // rows  # do not credit the unmeasured remainder
+        # The existing C++ provider comparison also needs calibration scratch.
+        if (rows * (k + n) + k * n) * a.itemsize * 3 > self._budgets[1]:
+            return base, {}
+        try:
+            left, right, target = (self._allocate(shape, a.dtype) for shape in
+                                   ((rows, k), (k, n), (rows, n)))
+            left.fill(1)
+            right.fill(1)
+            def sample(provider):
+                plan = axon.prepare_matmul(left, right, target, provider=provider,
+                                           expected_calls=calls, _context=context)
+                target.fill(0)
+                if not (plan.execute() == k).all():
+                    raise ValueError("provider probe returned an incorrect result")
+                times = []
+                for _ in range(5):
+                    before = perf_counter_ns()
+                    plan.execute()
+                    times.append(perf_counter_ns()-before)
+                return plan.provider, median(times)
+            _, baseline = sample("axon")
+            winner, candidate = sample("auto")
+            if winner == "axon" or candidate * 2 >= baseline:
+                return base, {}
+            alternate = axon.prepare_matmul(a, b, base.out, provider=winner,
+                                            expected_calls=calls, _context=context)
+        except (MemoryError, BlockingIOError, RuntimeError):
+            return base, {}
+        fixed = perf_counter_ns()-start
+        # Same CPU arrays. The probe changes neither the number of copies nor
+        # device transfers. Require 2x headroom on projected net savings.
+        saving = (baseline-candidate)*groups
+        estimate = dict(sample_rows=rows, sample_base_ns=baseline, sample_candidate_ns=candidate,
+                        sample_setup_ns=fixed, break_even_calls=fixed//saving+1)
+        return (alternate if calls * saving >= 2 * fixed else base), estimate
+
     def prepare_matmul(self, a, b, out=None, *, expected_calls=1, provider=None,
                        method="auto", device=None, pack_b=None, tuning_costs=None):
         """Bind once. Optional tuning_costs gates a search using measured ns before loading vendors."""
@@ -515,6 +565,15 @@ class Runtime:
         if out is not None and (type(out) is not np.ndarray or out.dtype != a.dtype):
             raise TypeError("expected a NumPy output array with matching dtype")
         read_only = self._only or bool(self._directory and not self._calibrate and provider != "auto")
+        narrow = (provider is None and target == "cpu" and method == "auto" and
+                  self.policy == "auto" and self._panel_enabled and self._policy is None and
+                  not read_only and not self._directory and not self._calibrate and not self._tune and
+                  self._limit is None and self.pool is None and self.deadline_us is None and
+                  self._budgets == (0, 4 * 1024 * 1024) and pack_b is None and tuning_costs is None and
+                  expected_calls >= 8 and getattr(axon, "_cpu_blas", False) and
+                  a.ndim == b.ndim == 2 and a.dtype == np.float32 and
+                  a.shape[0] >= 32768 and expected_calls * a.shape[0] >= (1 << 21) and
+                  8 <= a.shape[1] <= 64 and 1 < b.shape[1] < 8)
         panel_details = {}
         if constant is not None and provider in (None, "axon") and target == "cpu" and method != "direct":
             require(a.ndim in (2, 3) and min(a.shape) > 0 and a.shape[-1] == b.shape[0] and
@@ -604,6 +663,11 @@ class Runtime:
         context = self._cpu(read_only) if method == "prepared" else None
         plan = axon.prepare_matmul(a, b, out, provider=provider, method=method,
                                    expected_calls=expected_calls, _context=context, _reuse_only=reuse_only)
+        if narrow and plan.kernel == "baseline" and plan.provider == "axon":
+            plan, trial = self._narrow_provider(plan, a, b, expected_calls, context)
+            if trial:
+                estimate.update(trial)
+                reason = "narrow_measured" if plan.provider != "axon" else "narrow_setup_cost"
         if selected:
             verify = perf_counter_ns()
             if (plan.kernel != selected["kernel"] or plan.provider != selected["provider"]

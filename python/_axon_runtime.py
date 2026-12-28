@@ -4,28 +4,50 @@ from copy import copy
 from statistics import median
 from threading import Lock
 from time import perf_counter_ns
+from types import FunctionType
 import os
 import sys
+import weakref
 
 import numpy as np
 from _axon_policy import Runtime as _Policy, require
 from _axon_resident import _CudaSlot
 
 
-def _operands(fn, count):
-    """Read the straight-line @ expression without executing arbitrary Python."""
-    import dis
-    from types import FunctionType
-
+def _operands(rt, fn, count):
+    """Only the immutable operand order belongs to a code object, never its bindings."""
     message = "expected a function containing only left-associated @ operations"
     require(type(fn) is FunctionType, message)
     code = fn.__code__
     require(code.co_argcount == count and not code.co_kwonlyargcount and not code.co_flags & 12,
             "provide one example per positional parameter")
+    if not rt._cache_size:
+        return _decode_operands(code, count, message), "disabled"
+
+    # Weak identity avoids retaining function globals, defaults or code constants.
+    # Checking the referent also handles id reuse and function.__code__ replacement.
+    cache, key = rt._expression_cache, id(code)
+    with rt._expression_lock:
+        entry = cache.get(key)
+        if entry is not None and entry[0]() is code:
+            cache.move_to_end(key)
+            return entry[1], "hit"
+    order = _decode_operands(code, count, message)
+    with rt._expression_lock:
+        cache[key] = weakref.ref(code), order
+        if len(cache) > rt._cache_size:
+            cache.popitem(last=False)
+    return order, "miss"
+
+
+def _decode_operands(code, count, message):
+    """Read the straight-line @ expression without executing arbitrary Python."""
+    import dis
+
     names = code.co_varnames[:count]
     order = []
     pending = 0
-    for op in dis.get_instructions(fn):
+    for op in dis.get_instructions(code):
         if op.opname in ("RESUME", "CACHE", "NOP", "EXTENDED_ARG"):
             continue
         if op.opname in ("LOAD_FAST", "LOAD_FAST_BORROW"):
@@ -39,7 +61,7 @@ def _operands(fn, count):
             pending -= 1
         elif op.opname == "RETURN_VALUE":
             require(pending == 1 and len(order) >= 2 and set(order) == set(range(count)), message)
-            return order
+            return tuple(order)
         else:
             raise ValueError(message)
     raise ValueError(message)
@@ -52,69 +74,76 @@ def _matrix(a, shape, dtype, output=False):
             (not output or a.flags.writeable), "incompatible matrix shape, layout or access")
 
 
-class _Execution:
+def _Execution(rt, arrays, order, changing, device, calls):
+    start = perf_counter_ns()
+    if device == "cuda":
+        return _CudaExecution(rt, arrays, order, changing, device, calls, start)
+    import axon
+
+    # Keep the original plan selection, constant snapshots and pool leases.
+    # Mutable slots also serve as bounded scratch if an output aliases an input.
+    host = copy(rt)
+    host.device = "cpu"
+    shape = arrays[order[0]].shape[0], arrays[order[-1]].shape[1]
+    dest = host._allocate(shape, arrays[0].dtype)
+    data = []
+    for i, a in enumerate(arrays):
+        if i in changing or i == order[0]:
+            buf = host._allocate(a.shape, a.dtype)
+            buf[...] = a
+        else:
+            buf = host.constant(a)
+        data.append(buf)
+    graph = host.prepare_chain([data[i] for i in order], out=dest, expected_calls=calls)
+    selection = dict(device=device, method="expression", binding=host.last_selection,
+                     expected_calls=calls, arguments=changing, reason="explicit",
+                     extra_uploads=0, direct_cpu=True)
+    plan = axon._bind_expression(graph, tuple(data[i] for i in changing), selection)
+    selection["binding_ns"] = perf_counter_ns() - start
+    return plan
+
+
+class _CudaExecution:
     """One reusable output per plan. Supply out= to retain multiple results."""
-    def __init__(self, rt, arrays, order, changing, device, calls):
-        start = perf_counter_ns()
+    def __init__(self, rt, arrays, order, changing, device, calls, start):
         self._lock = Lock()
         self._specs = [(arrays[i].shape, arrays[i].dtype) for i in changing]
         self._shape = (arrays[order[0]].shape[0], arrays[order[-1]].shape[1])
         self._dtype = dtype = arrays[0].dtype
         self._dest = rt._allocate(self._shape, dtype)
         self._uploads = []
-        if device == "cpu":
-            # Share the original budget, pool, contexts and provider policies.
-            host = copy(rt)
-            host.device = "cpu"
-            data = []
-            for i, a in enumerate(arrays):
-                if i in changing:
-                    buf = host._allocate(a.shape, dtype)
-                    buf[...] = a
-                    self._uploads.append((changing.index(i), buf, None))
-                elif i == order[0]:
-                    buf = host._allocate(a.shape, dtype)
-                    buf[...] = a
-                else:
-                    buf = host.constant(a)
-                data.append(buf)
-            self._plan = host.prepare_chain([data[i] for i in order], out=self._dest, expected_calls=calls)
-            binding = host.last_selection
-        else:
-            ctx = rt.cuda
-            # Allocate per formal argument, even if two examples happen to
-            # refer to the same NumPy storage. One upload joins the graph.
-            main = min(changing, key=order.count)
-            self._main = changing.index(main)
-            data = {}
-            for i, a in enumerate(arrays):
-                if i == main:
-                    data[i] = a
-                elif i in changing:
-                    data[i] = ctx.empty(a.shape, dtype)
-                    self._uploads.append((changing.index(i), ctx.pinned(a.shape, dtype), data[i]))
-                else:
-                    data[i] = ctx.upload(a)
-            if order.count(main) > 1:
-                self._plan = _repeated_slot(rt, data, order, main, calls)
+        ctx = rt.cuda
+        # Allocate per formal argument, even if two examples happen to
+        # refer to the same NumPy storage. One upload joins the graph.
+        main = min(changing, key=order.count)
+        self._main = changing.index(main)
+        data = {}
+        for i, a in enumerate(arrays):
+            if i == main:
+                data[i] = a
+            elif i in changing:
+                data[i] = ctx.empty(a.shape, dtype)
+                self._uploads.append((changing.index(i), ctx.pinned(a.shape, dtype), data[i]))
             else:
-                chain = [data[i] for i in order]
-                self._plan, = rt.prepare_cuda_slots(chain, expected_calls=calls, stage_host=True)
-            binding = rt.last_selection
-        self._cuda = device == "cuda"
+                data[i] = ctx.upload(a)
+        if order.count(main) > 1:
+            self._plan = _repeated_slot(rt, data, order, main, calls)
+        else:
+            chain = [data[i] for i in order]
+            self._plan, = rt.prepare_cuda_slots(chain, expected_calls=calls, stage_host=True)
+        binding = rt.last_selection
         self.selection = dict(device=device, method="expression", binding=binding,
                               expected_calls=calls, arguments=changing, reason="explicit",
-                              extra_uploads=len(self._uploads) if self._cuda else 0,
+                              extra_uploads=len(self._uploads),
                               binding_ns=perf_counter_ns() - start)
-        if self._cuda:
-            upload = sum(arrays[i].nbytes for i in changing)
-            self.selection.update(upload_bytes_per_call=upload, download_bytes_per_call=self._dest.nbytes)
-            if binding.get("transfer") not in ("tile_in", "tile_private"):
-                self.selection.update(staging_bytes_per_call=upload + self._dest.nbytes,
-                                      waits_per_call=1 + len(self._uploads))
+        upload = sum(arrays[i].nbytes for i in changing)
+        self.selection.update(upload_bytes_per_call=upload, download_bytes_per_call=self._dest.nbytes)
+        if binding.get("transfer") not in ("tile_in", "tile_private"):
+            self.selection.update(staging_bytes_per_call=upload + self._dest.nbytes,
+                                  waits_per_call=1 + len(self._uploads))
 
     def __call__(self, *args, out=None):
-        if (self._cuda and not self._uploads and len(args) == 1 and
+        if (not self._uploads and len(args) == 1 and
                 type(args[0]) is np.ndarray and args[0].dtype == self._dtype):
             # The native exchange validates both arrays and the slot owns the
             # only mutable storage. Avoid duplicate Python checks and locks.
@@ -129,14 +158,8 @@ class _Execution:
             _matrix(dest, self._shape, self._dtype, True)
             for i, stage, device in self._uploads:
                 stage[...] = args[i]
-                if device is not None:
-                    device.copy_from(stage)
-            if self._cuda:
-                return self._plan.execute(args[self._main], out=dest)
-            value = self._plan.execute()
-            if value is not dest:
-                dest[...] = value
-            return dest
+                device.copy_from(stage)
+            return self._plan.execute(args[self._main], out=dest)
         finally:
             self._lock.release()
 
@@ -340,7 +363,7 @@ class Runtime(_Policy):
         require(target in ("cpu", "cuda", "auto"), "unknown device")
         require(not self.realtime and self.deadline_us is None, "use fixed plans for deadlines")
         require(type(expected_calls) is int and 0 < expected_calls <= sys.maxsize, "invalid expected_calls")
-        order = _operands(fn, len(examples))
+        order, descriptor_cache = _operands(self, fn, len(examples))
         require(type(constants) in (tuple, list) and
                 all(type(i) is int and 0 <= i < len(examples) for i in constants)
                 and len(set(constants)) == len(constants), "invalid constant indices")
@@ -360,6 +383,7 @@ class Runtime(_Policy):
         else:
             plan = _Execution(self, examples, order, changing, target, expected_calls)
         self.last_selection = plan.selection
+        plan.selection["descriptor_cache"] = descriptor_cache
         plan.selection["prepare_ns"] = perf_counter_ns() - start
         return plan
 

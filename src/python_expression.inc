@@ -1,0 +1,183 @@
+// CPU-only expression calls reuse the exact graph chosen by Runtime.prepare_chain.
+// The graph owns the original buffers. Only the per-call Product gets new pointers.
+struct ExpressionState {
+    struct Input {
+        View slot;
+        View current{};
+    };
+    struct Node {
+        Step* step;
+        Input* left;
+        Input* right;
+    };
+    std::vector<Input> inputs;
+    std::vector<Node> nodes;
+    std::vector<View> internal;
+    View result;
+    int type{};
+    std::size_t last_snapshot{};
+    std::size_t calls{};
+};
+using Expression = Handle<ExpressionState>;
+
+PyObject* expression_selection(PyObject* self, void*) {
+    return Py_NewRef(PyTuple_GET_ITEM(reinterpret_cast<Expression*>(self)->owners, 1));
+}
+
+PyObject* expression_result(PyObject* self, void*) {
+    return Py_NewRef(reinterpret_cast<PyObject*>(reinterpret_cast<Expression*>(self)->state->result.array));
+}
+
+PyObject* expression_stats(PyObject* self, void*) {
+    const auto& state = *reinterpret_cast<Expression*>(self)->state;
+    return Py_BuildValue("{s:K,s:K}", "calls", static_cast<unsigned long long>(state.calls),
+                         "last_snapshot_bytes", static_cast<unsigned long long>(state.last_snapshot));
+}
+
+PyGetSetDef expression_properties[] = {
+    {"selection", expression_selection, nullptr, "Runtime preparation decision.", nullptr},
+    {"_dest", expression_result, nullptr, "Default reusable result.", nullptr},
+    {"transfer_stats", expression_stats, nullptr, "Input bytes copied for the last overlapping call.", nullptr},
+    {}
+};
+
+bool argument(View& view, PyObject* value, int type, const View& expected, bool write) {
+    if (!PyArray_CheckExact(value) || PyArray_TYPE(reinterpret_cast<Array*>(value)) != type ||
+        !PyArray_ISNOTSWAPPED(reinterpret_cast<Array*>(value))) {
+        PyErr_SetString(PyExc_TypeError, "expected a plain NumPy array with the prepared dtype");
+        return false;
+    }
+    if (!view.capture(value, type, write)) return false;
+    if (view.rank == 2 && view.shape == expected.shape) return true;
+    PyErr_SetString(PyExc_ValueError, "incompatible matrix shape");
+    return false;
+}
+
+PyObject* expression_call(PyObject* self, PyObject* const* args, std::size_t nargsf, PyObject* names) {
+    auto& state = *reinterpret_cast<Expression*>(self)->state;
+    const auto n = PyVectorcall_NARGS(nargsf);
+    const auto keys = names ? PyTuple_GET_SIZE(names) : 0;
+    if (keys && (keys != 1 || PyUnicode_CompareWithASCIIString(PyTuple_GET_ITEM(names, 0), "out")))
+        return PyErr_Format(PyExc_TypeError, "only out= is supported");
+    if (std::size_t(n) != state.inputs.size())
+        return PyErr_Format(PyExc_ValueError, "supply all nonconstant arguments in parameter order");
+    auto* out = keys && args[n] != Py_None ? args[n] : reinterpret_cast<PyObject*>(state.result.array);
+    // A concurrent invocation must fail before it can change the source table.
+    if (state.nodes.front().step->running)
+        return PyErr_Format(PyExc_RuntimeError, "prepared expression is already in use");
+    for (auto& node : state.nodes)
+        if (!ready(*node.step)) return nullptr;
+    View dest{};
+    if (!argument(dest, out, state.type, state.result, true)) return nullptr;
+    const auto unit = std::size_t(PyArray_ITEMSIZE(dest.array));
+    // The public plan exposes only its result. Reject aliases with private
+    // graph storage even when constructing a binding from Python directly.
+    for (const auto& v : state.internal)
+        if (dest.overlaps(v, unit))
+            return PyErr_Format(PyExc_ValueError, "output overlaps internal storage");
+    struct Clear {
+        ExpressionState& state;
+        ~Clear() { for (auto& input : state.inputs) input.current = {}; }
+    } clear{state};
+    for (std::size_t i = 0; i < state.inputs.size(); ++i) {
+        auto& input = state.inputs[i];
+        if (!argument(input.current, args[i], state.type, input.slot, false)) return nullptr;
+        for (const auto& v : state.internal)
+            if (input.current.overlaps(v, unit))
+                return PyErr_Format(PyExc_ValueError, "input overlaps internal storage");
+    }
+    std::size_t snapshot = 0;
+    // Preserve exact and partial output aliases without allocating in the loop.
+    for (auto& input : state.inputs) {
+        if (input.current.overlaps(dest, unit)) {
+            if (!PyArray_ISWRITEABLE(input.slot.array))
+                return PyErr_Format(PyExc_ValueError, "input slot became read-only");
+            const auto bytes = input.current.count * unit;
+            std::memcpy(input.slot.data, input.current.data, bytes);
+            input.current.data = input.slot.data;
+            snapshot += bytes;
+        }
+    }
+    // Vectorcall keeps positional and keyword arguments alive until return.
+    for (auto& node : state.nodes) node.step->running = true;
+    int status = AXON_OK;
+    Py_BEGIN_ALLOW_THREADS
+    for (const auto& node : state.nodes) {
+        Product op = node.step->product;
+        if (node.left) op.a.data = node.left->current.data;
+        if (node.right) op.b.data = node.right->current.data;
+        if (&node == &state.nodes.back()) op.out.data = dest.data;
+        if ((status = node.step->run_cpu(op)) != AXON_OK) break;
+    }
+    Py_END_ALLOW_THREADS
+    for (auto& node : state.nodes) node.step->running = false;
+    if (status) return failure(status);
+    ++state.calls;
+    state.last_snapshot = snapshot;
+    return Py_NewRef(out);
+}
+
+// Read the mapping once by identity, never by equality of array contents or addresses.
+PyObject* bind_expression(PyObject* module, PyObject* args) try {
+    const auto* types = static_cast<Module*>(PyModule_GetState(module));
+    PyObject *graph, *variables, *selection;
+    if (!PyArg_ParseTuple(args, "O!O!O!:_bind_expression", types->graph, &graph,
+                          &PyTuple_Type, &variables, &PyDict_Type, &selection)) return nullptr;
+    auto state = std::make_unique<ExpressionState>();
+    auto& chain = *reinterpret_cast<Graph*>(graph);
+    if (chain.state->timing.deadline_ns)
+        return PyErr_Format(PyExc_ValueError, "use a fixed graph for deadlines");
+    auto* steps = chain.owners;
+    auto& nodes = state->nodes;
+    for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(steps); ++i) {
+        auto* obj = PyTuple_GET_ITEM(steps, i);
+        if (reinterpret_cast<PyObject*>(Py_TYPE(obj)) != types->plan)
+            return PyErr_Format(PyExc_TypeError, "expected CPU matmul plans");
+        auto* step = reinterpret_cast<Plan*>(obj)->state;
+        auto& p = step->product;
+        if (step->device || step->timing.deadline_ns || p.a.rank != 2 || (p.b.rank != 2 && !step->packed) ||
+            (!nodes.empty() && nodes.back().step->product.out.array != p.a.array))
+            return PyErr_Format(PyExc_ValueError, "expected a CPU matrix chain");
+        if (!ready(*step)) return nullptr;
+        if (nodes.empty()) state->internal.push_back(p.a);
+        state->internal.push_back(p.b);
+        if (step->packed && !step->packed->snapshot) state->internal.push_back(step->packed->workspace);
+        if (i + 1 < PyTuple_GET_SIZE(steps)) state->internal.push_back(p.out);
+        nodes.push_back({step, nullptr, nullptr});
+    }
+    state->result = nodes.back().step->product.out;
+    state->type = nodes.back().step->product.type;
+    auto& inputs = state->inputs;
+    const auto n = PyTuple_GET_SIZE(variables);
+    if (!n) return PyErr_Format(PyExc_ValueError, "no changing input");
+    inputs.reserve(n);
+    for (Py_ssize_t i = 0; i < n; ++i) {
+        auto* array = PyTuple_GET_ITEM(variables, i);
+        for (const auto& prev : inputs)
+            if (array == reinterpret_cast<PyObject*>(prev.slot.array))
+                return PyErr_Format(PyExc_ValueError, "duplicate input binding");
+        auto* input = &inputs.emplace_back();
+        for (auto& node : nodes) {
+            const auto& op = node.step->product;
+            if (array == reinterpret_cast<PyObject*>(op.out.array))
+                return PyErr_Format(PyExc_ValueError, "intermediate used as variable");
+            if (array == reinterpret_cast<PyObject*>(op.a.array)) {
+                input->slot = op.a;
+                node.left = input;
+            }
+            if (array == reinterpret_cast<PyObject*>(op.b.array)) {
+                if (node.step->packed)
+                    return PyErr_Format(PyExc_ValueError, "snapshot cannot be mutable");
+                input->slot = op.b;
+                node.right = input;
+            }
+        }
+        if (!input->slot.array || !PyArray_ISWRITEABLE(input->slot.array))
+            return PyErr_Format(PyExc_ValueError, "missing writable input slot");
+    }
+    py_device::Ref owners(PyTuple_Pack(2, graph, selection));
+    if (!owners) return nullptr;
+    auto* result = Expression::make(types->expression, owners.get(), std::move(state));
+    if (result) reinterpret_cast<Expression*>(result)->call = expression_call;
+    return result;
+} catch (const std::bad_alloc&) { return PyErr_NoMemory(); }

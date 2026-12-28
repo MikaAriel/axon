@@ -6,6 +6,7 @@ import unittest
 import numpy as np
 
 import axon
+import axon_frames
 import _axon_environment
 import _axon_gpu
 import _axon_runtime
@@ -23,7 +24,7 @@ class InstalledWheel(unittest.TestCase):
         package = distribution("axon-runtime")
         payload = {f.locate().resolve() for f in package.files
                    if ".dist-info" not in f.parts[0] and "__pycache__" not in f.parts}
-        modules = (axon, _axon_environment, _axon_gpu, _axon_runtime, _axon_streaming,
+        modules = (axon, axon_frames, _axon_environment, _axon_gpu, _axon_runtime, _axon_streaming,
                    _axon_transfer, _axon_policy, _axon_panels, _axon_planner, _axon_resident,
                    axon_execution)
         expected = {Path(module.__file__).resolve() for module in modules}
@@ -37,6 +38,13 @@ class InstalledWheel(unittest.TestCase):
         x *= 3
         np.testing.assert_array_equal(plan(x), x @ x)
         self.assertEqual(plan.selection["device"], "cpu")
+        self.assertTrue(plan.selection["direct_cpu"])
+        result = np.empty_like(x)
+        self.assertIs(plan(x, out=result), result)
+        self.assertEqual(plan.transfer_stats["last_snapshot_bytes"], 0)
+        with axon_frames.FrameWriter(x.shape, x.dtype).publish(lambda dst: dst.fill(3)) as fd:
+            view = axon_frames.FrameWriter(x.shape, x.dtype).read(fd)
+        np.testing.assert_array_equal(plan(view), view @ view)
 
     def test_reused_cpu_buffers(self):
         for dtype in ("float32", "float64"):

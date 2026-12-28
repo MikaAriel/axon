@@ -1,6 +1,7 @@
 // Python owns the arrays. Only checked, packed native arrays reach an AXON kernel.
 #define PY_SSIZE_T_CLEAN
 #include <Python.h>
+#include <structmember.h>
 #define PY_ARRAY_UNIQUE_SYMBOL AXON_PY_ARRAY_API
 #include <numpy/arrayobject.h>
 #include <axon/runtime.hpp>
@@ -46,6 +47,7 @@ struct Module {
     PyObject* plan;
     PyObject* fft;
     PyObject* graph;
+    PyObject* expression;
     Runtime* runtime;
     bool prepared;
 };
@@ -227,12 +229,16 @@ struct Step {
     bool cache_hit{};
     bool running{};  // accessed with the GIL only
 
-    int run() noexcept {
+    int run_cpu(const Product& op) noexcept {
         if (packed) {
-            packed->kernel.run(packed->op, &packed->layout, product.a.data, product.b.data, product.out.data);
+            packed->kernel.run(packed->op, &packed->layout, op.a.data, op.b.data, op.out.data);
             return AXON_OK;
         }
-        if (!device) return product.execute(plan ? &*plan : nullptr);
+        return op.execute(plan ? &*plan : nullptr);
+    }
+
+    int run() noexcept {
+        if (!device) return run_cpu(product);
         try {
             return device->plan.try_execute(device->a, device->b, device->out);
         } catch (const NumericError& e) { return e.status; }
@@ -242,11 +248,14 @@ struct Step {
 };
 struct Steps : std::vector<AxonPythonStep> { PlanTiming timing; };
 
+struct ExpressionState;
+struct NoCall {};
 template<class State>
 struct Handle {
     PyObject_HEAD
     PyObject* owners;
     State* state;
+    [[no_unique_address]] std::conditional_t<std::is_same_v<State, ExpressionState>, vectorcallfunc, NoCall> call;
 
     static int visit(PyObject* obj, visitproc visit, void* arg) {
         Py_VISIT(Py_TYPE(obj));
@@ -359,6 +368,8 @@ bool ready(const Step& step) {
     else return true;
     return false;
 }
+
+#include "python_expression.inc"
 
 PyObject* execute_plan(PyObject* obj, PyObject*) {
     auto& step = *reinterpret_cast<Plan*>(obj)->state;
@@ -641,22 +652,31 @@ PyMethodDef graph_methods[] = {
 
 template<class HandleType>
 PyObject* new_type(const char* name, PyMethodDef* methods, PyGetSetDef* getters = nullptr) {
+    constexpr bool callable = std::is_same_v<HandleType, Expression>;
+    static PyMemberDef expression_members[] = {
+        {"__vectorcalloffset__", T_PYSSIZET, offsetof(Expression, call), READONLY, nullptr},
+        {}
+    };
     PyType_Slot slots[] = {
         {Py_tp_dealloc, reinterpret_cast<void*>(HandleType::destroy)},
         {Py_tp_traverse, reinterpret_cast<void*>(HandleType::visit)},
         {Py_tp_clear, reinterpret_cast<void*>(HandleType::clear)},
         {Py_tp_methods, methods},
         {getters ? Py_tp_getset : 0, getters},
+        {callable ? Py_tp_call : 0, reinterpret_cast<void*>(PyVectorcall_Call)},
+        {callable ? Py_tp_members : 0, expression_members},
         {}
     };
     PyType_Spec spec{name, sizeof(HandleType), 0, Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_GC |
-        Py_TPFLAGS_IMMUTABLETYPE | Py_TPFLAGS_DISALLOW_INSTANTIATION, slots};
+        Py_TPFLAGS_IMMUTABLETYPE | Py_TPFLAGS_DISALLOW_INSTANTIATION |
+        (callable ? Py_TPFLAGS_HAVE_VECTORCALL : 0), slots};
     return PyType_FromSpec(&spec);
 }
 
 #include "python_hardware.inc"
 
 PyMethodDef methods[] = {
+    {"_bind_expression", bind_expression, METH_VARARGS, "Bind mutable CPU graph inputs."},
     {"_hardware_profile", hardware_profile, METH_NOARGS, "Hardware and resource hints."},
     {"_memory_budget", new_budget, METH_O, "Shared memory budget for a runtime."},
     {"_budget_stats", budget_info, METH_O, "Read managed budget statistics."},
@@ -680,6 +700,7 @@ int traverse(PyObject* module, visitproc visit, void* arg) {
     Py_VISIT(s->plan);
     Py_VISIT(s->fft);
     Py_VISIT(s->graph);
+    Py_VISIT(s->expression);
     return 0;
 }
 int clear(PyObject* module) {
@@ -688,6 +709,7 @@ int clear(PyObject* module) {
     Py_CLEAR(s->plan);
     Py_CLEAR(s->fft);
     Py_CLEAR(s->graph);
+    Py_CLEAR(s->expression);
     delete std::exchange(s->runtime, nullptr);
     return 0;
 }
@@ -717,6 +739,9 @@ static int register_policy(PyObject* module) {
         auto& state = *static_cast<Module*>(PyModule_GetState(module));
         const auto& hardware = get_runtime(state, false).plan().hardware;
         const auto key = axon::device::hardware_key(hardware);
+#ifdef AXON_PY_CPU_BLAS
+        if (PyModule_AddIntConstant(module, "_cpu_blas", 1) < 0) return -1;
+#endif
         if (PyModule_AddIntConstant(module, "_dense_blas", hardware.avx2 && hardware.fma) < 0) return -1;
         if (PyModule_AddStringConstant(module, "hardware_key", key.c_str()) < 0) return -1;
         return PyModule_AddStringConstant(module, "runtime_build_id", axon::device::runtime_build_id().data());
@@ -735,7 +760,10 @@ PyMODINIT_FUNC PyInit_axon() {
     auto* state = static_cast<Module*>(PyModule_GetState(module));
     state->plan = new_type<Plan>("axon.MatmulPlan", plan_methods, properties);
     if (state->plan) state->graph = new_type<Graph>("axon.Graph", graph_methods, graph_properties);
-    if (!state->graph || PyModule_AddObjectRef(module, "MatmulPlan", state->plan) < 0 ||
+    static PyMethodDef no_methods[] = {{}};
+    if (state->graph) state->expression = new_type<Expression>("axon.CpuExpression", no_methods,
+                                                              expression_properties);
+    if (!state->expression || PyModule_AddObjectRef(module, "MatmulPlan", state->plan) < 0 ||
         PyModule_AddObjectRef(module, "Graph", state->graph) < 0 ||
         PyModule_AddStringConstant(module, "math_build_id", axon_math_build_id()) < 0 ||
         axon_python_register_pool(module) < 0 || axon_python_register_fft(module, &state->fft) < 0 ||

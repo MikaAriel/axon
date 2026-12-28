@@ -5,13 +5,16 @@ endif()
 
 find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter Development.Module NumPy)
 Python3_add_library(axon_python MODULE WITH_SOABI src/python.cpp src/python_pool.cpp src/python_fft.cpp)
-set(axon_python_helpers python/_axon_runtime.py python/_axon_streaming.py python/_axon_transfer.py python/_axon_policy.py python/_axon_planner.py python/_axon_panels.py python/_axon_resident.py python/_axon_gpu.py python/_axon_environment.py python/axon_execution.py)
+set(axon_python_helpers python/_axon_runtime.py python/axon_frames.py python/_axon_streaming.py python/_axon_transfer.py python/_axon_policy.py python/_axon_planner.py python/_axon_panels.py python/_axon_resident.py python/_axon_gpu.py python/_axon_environment.py python/axon_execution.py)
 foreach(helper IN LISTS axon_python_helpers)
     get_filename_component(filename "${helper}" NAME)
     file(GENERATE OUTPUT "$<TARGET_FILE_DIR:axon_python>/${filename}"
         INPUT "${CMAKE_CURRENT_SOURCE_DIR}/${helper}")
 endforeach()
 target_link_libraries(axon_python PRIVATE axon_runtime Python3::NumPy)
+if(TARGET axon_openblas OR TARGET axon_onemkl)
+    target_compile_definitions(axon_python PRIVATE AXON_PY_CPU_BLAS=1)
+endif()
 if(AXON_WITH_CUDA)
     target_compile_definitions(axon_python PRIVATE AXON_PY_CUDA_BATCH=1)
 endif()
@@ -34,7 +37,7 @@ if(SKBUILD AND CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
 endif()
 
 if(BUILD_TESTING AND CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR AND NOT CMAKE_CROSSCOMPILING)
-    foreach(suite python python_constant_native python_auto python_resident python_gpu_policy python_gpu_reuse python_gpu_async trace_gpu_plan python_pool python_fft python_fft_competition python_execution python_streaming python_transfer_profile python_sensor python_benchmark python_workloads python_profile python_device python_total python_plans execution_profile)
+    foreach(suite python python_constant_native python_auto python_resident python_gpu_policy python_gpu_reuse python_gpu_async trace_gpu_plan python_pool python_fft python_fft_competition python_execution python_descriptor python_boundary python_frames python_streaming python_transfer_profile python_sensor python_benchmark python_workloads python_profile python_device python_total python_plans execution_profile)
         add_test(NAME ${suite} COMMAND ${CMAKE_COMMAND} -E env
             "PYTHONPATH=$<TARGET_FILE_DIR:axon_python>"
             "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/${suite}_test.py")
