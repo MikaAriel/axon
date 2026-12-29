@@ -20,6 +20,9 @@ caller during calibration.
 Use [fixed-arrival replay](arrivals.md) to check a deadline and period,
 including bursts, rejected offers and a background throughput requirement.
 
+[CPU, SM86 and SM120 results](arrivals-gpu.md) cover 36 fixed schedules,
+separate CUDA activity timing and 48 closed-loop controls.
+
 ## Reproduce on CPU
 
 Use a C++23 compiler, CMake, OpenSSL development files and a Python environment

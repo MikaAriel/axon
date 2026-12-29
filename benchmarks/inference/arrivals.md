@@ -6,6 +6,9 @@ Use this test when production has an independent request clock. The
 [closed-loop microbenchmark](latency.md) and [original Session measurements](session.md)
 remain available for service times under their original conditions.
 
+See the [CPU, SM86 and SM120 matrix](arrivals-gpu.md) for a separate
+physical test with required GPU partitions.
+
 ## Reproduce
 
 Use the [portable CPU build](README.md#reproduce-on-cpu) and select three
