@@ -82,6 +82,10 @@ class SessionProfile(unittest.TestCase):
         x.write_bytes(struct.pack("<f", 0.25)*8192)
         args = ("--input", x, "--samples", "100")
         report = self.invoke(*args)
+        self.assertEqual((report["samples"], report["expected_calls"]), (100, 128))
+        other = self.invoke(*args, "--expected-calls", "4096")
+        self.assertNotEqual(report["key"], other["key"])
+        self.assertEqual((other["samples"], other["expected_calls"]), (100, 4096))
         self.assertEqual(len(report["decisions"]), 2)
         self.assertEqual(len(set(report["window_ids"])), 2)
         approved = report["selected"] == "cpu-fused" and report["decisions"] == ["prepared"]*2
@@ -101,7 +105,7 @@ class SessionProfile(unittest.TestCase):
         saved = json.loads(original)["current"]
         self.assertEqual([saved["train_id"], saved["holdout_id"]], report["window_ids"])
         self.assertEqual(policy.resolve(self.profiles, report["key"], "cpu",
-                                        allowed=("cpu", "prepared"), mode="apply", calls=100,
+                                        allowed=("cpu", "prepared"), mode="apply", calls=128,
                                         pinned_bytes=0, device_bytes=0), "prepared")
         with patch.object(policy.time, "time", return_value=saved["created"] + saved["ttl"]):
             with self.assertRaisesRegex(ValueError, "expired"):

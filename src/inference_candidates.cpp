@@ -403,6 +403,7 @@ Menu enumerate(const Model& m,const Goal& g,const Machine& h,bool cuda_only) {
     Options base;
     base.profile=profile(g);
     base.arena_limit=g.arena_bytes;
+    base.prepare_arena_limit=g.prepare_arena_bytes;
     base.pinned_bytes=g.pinned_bytes;
     base.device_bytes=g.device_bytes;
     base.expected_payload_sha256=m.digest;
@@ -415,9 +416,9 @@ Menu enumerate(const Model& m,const Goal& g,const Machine& h,bool cuda_only) {
             offer("cpu-fused",fused);
         }
     }
-    if (!gpu) {
-        const auto rows=m.shapes.front().rows;
-        if (cuda_only || !g.cpu_tiles || g.background || rows<128 || !cpu_rows_supported(m)) return menu;
+    const auto rows=m.shapes.front().rows;
+    if (!cuda_only && !g.require_split && g.cpu_tiles && !g.background &&
+        rows>=128 && cpu_rows_supported(m)) {
         // Size three live panels against half the detected L2. This is a
         // search hint only. Warm measurements still decide every promotion.
         auto width=m.shapes.front().cols;
@@ -434,8 +435,9 @@ Menu enumerate(const Model& m,const Goal& g,const Machine& h,bool cuda_only) {
             o.cpu_threads=threads;
             offer("cpu-tile"+to_string(tile)+"-t"+to_string(threads),o);
         }
-        return menu;
     }
+    if (!gpu) return menu;
+    const auto host_candidates=menu.candidates.size();
     base.device=0; // the sole verified visible ordinal
     if (m.nodes.front().op==attention) {
         offer("cuda-attention",base);
@@ -526,7 +528,7 @@ Menu enumerate(const Model& m,const Goal& g,const Machine& h,bool cuda_only) {
     if (half) lanes("cuda-green-"+to_string(half),half);
     else menu.rejected.emplace_back("insufficient SMs for two Green Context lanes");
     const unsigned quarter=h.sms/4/granularity*granularity;
-    if (quarter && quarter!=half && menu.candidates.size()+(g.concurrency>1 ? 2 : 1)<=16) {
+    if (quarter && quarter!=half && menu.candidates.size()-host_candidates+(g.concurrency>1 ? 2 : 1)<=16) {
         auto o=base;
         o.lanes=true;
         o.latency_sms=quarter;

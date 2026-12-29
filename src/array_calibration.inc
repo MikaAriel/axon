@@ -23,14 +23,24 @@ bool tunable(const NumericOptions& o) {
     return !o.provider && !o.kernel && !o.axon_only && o.vendor_threads==1 &&
            !o.twiddles && !o.twiddle_count && !o.inplace;
 }
-template<class T> void check_results(const Desc& cpu, const Desc& gpu) {
-    const auto* x=static_cast<const T*>(cpu.data);
-    const auto* y=static_cast<const T*>(gpu.data);
-    constexpr double eps=sizeof(T)==4 ? 2e-4 : 1e-10;
-    for (std::size_t i=0;i<cpu.bytes/sizeof(T);++i)
-        require(std::isfinite(x[i]) && std::isfinite(y[i]) &&
-                std::abs(x[i]-y[i])<=eps*(1+std::abs(x[i])),
-                "CUDA calibration numerical mismatch", AXON_INTERNAL);
+template<class T> std::span<T> calibration_data(const Desc& d) {
+    return {static_cast<T*>(d.data),std::size_t(d.bytes/sizeof(T))};
+}
+template<class T> bool calibration_matches(const Desc& cpu, const Desc& gpu) {
+    return detail::device_results_match<T>(calibration_data<T>(cpu),calibration_data<T>(gpu));
+}
+void seed_input(const Desc& d, unsigned seed, bool irfft) {
+    auto fill=[&](auto values) {
+        std::uint32_t state=seed;
+        for (auto& value : values) {
+            state=1664525u*state+1013904223u;
+            value=(int(state>>27)-16)/32.;
+        }
+        // A real inverse transform requires real DC and Nyquist bins.
+        if (irfft) values[1]=values.back()=0;
+    };
+    if (d.precision==32) fill(calibration_data<float>(d));
+    else fill(calibration_data<double>(d));
 }
 } // namespace
 
@@ -184,11 +194,6 @@ detail::Comparison ArrayContext::compare_devices(NumericOptions o, const Array& 
         d.data=static_cast<std::byte*>(mem.desc_.data)+offset;
         mem.storage_->immutable=ex.immutable();
         d.writable=!ex.immutable();
-        for (std::size_t i=0;i<n/(d.precision/8);++i) {
-            auto v=(static_cast<int>((i*7)%31)-15)/32.;
-            if (d.precision==32) static_cast<float*>(d.data)[i]=float(v);
-            else static_cast<double*>(d.data)[i]=v;
-        }
         return Array(mem.storage_,d);
     };
     auto x=synthetic(a), z=synthetic(b), ref=synthetic(out), test=synthetic(out);
@@ -217,36 +222,67 @@ detail::Comparison ArrayContext::compare_devices(NumericOptions o, const Array& 
     c.gpu.setup_ns=initialization+elapsed(t);
     auto trial=[&](detail::ArrayOperation& path, Array& result) {
         check_time();
-        auto now=Clock::now();
-        const int status=path.run(x,z,result);
-        require(!status,"calibration execution failed",status);
-        return elapsed(now);
+        auto run=[&] {
+            const int status=path.run(x,z,result);
+            require(!status,"calibration execution failed",status);
+        };
+        return o.precision==32 ?
+            detail::measure_device_call(calibration_data<float>(result.desc_),run) :
+            detail::measure_device_call(calibration_data<double>(result.desc_),run);
     };
-    memory::BudgetAllocator<std::uint64_t> alloc{state_->host};
-    std::vector<std::uint64_t,decltype(alloc)> host(rounds,alloc),device(rounds,alloc);
-    for (unsigned i=0;i<=rounds;++i) {
-        std::uint64_t a_ns,b_ns;
-        if (i%2) { a_ns=trial(cpu,ref); b_ns=trial(gpu,test); }
-        else { b_ns=trial(gpu,test); a_ns=trial(cpu,ref); }
-        if (o.precision==32) check_results<float>(ref.desc_,test.desc_);
-        else check_results<double>(ref.desc_,test.desc_);
-        if (i) { host[i-1]=a_ns; device[i-1]=b_ns; }
-        else { c.cpu.first_ns=a_ns; c.gpu.first_ns=b_ns; }
-        check_time();
-    }
-    std::sort(host.begin(),host.end());
-    std::sort(device.begin(),device.end());
-    const auto index=opts.profile==Profile::latency ? rounds-1 : rounds/2;
-    c.cpu.steady_ns=host[index];
-    c.gpu.steady_ns=device[index];
+    using detail::DeviceSample;
+    memory::BudgetAllocator<DeviceSample> alloc{state_->host};
+    std::vector<DeviceSample,decltype(alloc)> host(rounds,alloc),device(rounds,alloc);
+    auto summarize=[&](auto& samples,detail::DeviceTiming& timing) {
+        const auto index=opts.profile==Profile::latency ? rounds-1 : rounds/2;
+        std::ranges::sort(samples,{},&DeviceSample::consumed_ns);
+        timing.steady_ns=samples[index].consumed_ns;
+        std::ranges::sort(samples,{},&DeviceSample::execution_ns);
+        timing.execution_ns=samples[index].execution_ns;
+    };
     c.calls=std::max<std::uint64_t>(1,opts.expected_calls);
-    c.device=detail::select_device(ordinal,c.cpu,c.gpu,c.calls,previous);
-    const auto& selected=c.device<0 ? c.cpu : c.gpu;
-    const auto& alternate=c.device<0 ? c.gpu : c.cpu;
+    c.previous=previous;
+    auto compare=[&](bool validate,detail::DeviceTiming& control,detail::DeviceTiming& challenger) {
+        for (unsigned i=0;i<=rounds;++i) {
+            check_time();
+            const unsigned seed=(validate ? 0x7f00u : 0x100u)+i*173u;
+            if (!i || !x.immutable()) seed_input(x.desc_,seed,o.op==AXON_NUMERIC_IRFFT);
+            if (z && (!i || !z.immutable())) seed_input(z.desc_,seed+47u,false);
+            DeviceSample h,d;
+            if (bool(i%2)!=validate) { h=trial(cpu,ref); d=trial(gpu,test); }
+            else { d=trial(gpu,test); h=trial(cpu,ref); }
+            const bool match=o.precision==32 ? calibration_matches<float>(ref.desc_,test.desc_) :
+                                               calibration_matches<double>(ref.desc_,test.desc_);
+            if (!match) {
+                std::lock_guard lock(state_->tuning);
+                state_->choices.erase(key);
+                throw NumericError(AXON_INTERNAL,"CUDA calibration numerical mismatch");
+            }
+            if (i) { host[i-1]=h; device[i-1]=d; }
+            else { control.first_ns=h.consumed_ns; challenger.first_ns=d.consumed_ns; }
+            check_time();
+        }
+        summarize(host,control);
+        summarize(device,challenger);
+        return detail::select_device(ordinal,control,challenger,c.calls,previous);
+    };
+    c.proposed=compare(false,c.cpu,c.gpu);
+    // Freeze the plans. Use new snapshots (and an actual first upload) for
+    // the second window, without doubling the calibration buffer budget.
+    const auto validation_start=Clock::now();
+    if (x.immutable()) { x={}; x=synthetic(a); }
+    if (z.immutable()) { z={}; z=synthetic(b); }
+    c.validation_cpu.setup_ns=c.cpu.setup_ns;
+    c.validation_gpu.setup_ns=c.gpu.setup_ns;
+    c.validation_device=compare(true,c.validation_cpu,c.validation_gpu);
+    c.validation_ns=elapsed(validation_start);
+    c.device=detail::confirm_device(c.proposed,c.validation_device,previous);
+    const auto& selected=c.device<0 ? c.validation_cpu : c.validation_gpu;
+    const auto& alternate=c.device<0 ? c.validation_gpu : c.validation_cpu;
     c.last_attempt=Clock::now();
     c.feedback=std::allocate_shared<detail::DeviceFeedback>(
         memory::BudgetAllocator<detail::DeviceFeedback>{state_->host},
-        c.last_attempt,selected.steady_ns,alternate.cost(c.calls));
+        c.last_attempt,selected.execution_ns,alternate.execution_ns);
     // Bind the measured plan even if this comparison cannot be cached.
     // Re-preparing with the full budget could select an unmeasured provider.
     if (c.device<0) c.product=cpu.cpu;

@@ -38,6 +38,7 @@ constexpr std::string_view usage=R"(usage: axon_infer MODEL.axir INPUT.f32 OUTPU
   --repeats N           Timed calls including output consumption (default 1)
   --payload-sha256 HEX  Check a trusted AXIR payload digest before execution
   --arena-bytes N       Limit temporary storage
+  --prepare-arena-bytes N  Limit combined reference and serving arenas
 
 CPU
   --fuse-cpu  --cpu-tile-rows N  --cpu-threads N (1..16, >1 needs tiles)
@@ -136,6 +137,7 @@ Config parse(int argc, char** argv) {
         else if (key=="--device-bytes") o.device_bytes=args.number(1,INT_MAX);
         else if (key=="--pinned-bytes") o.pinned_bytes=args.number(1,INT_MAX);
         else if (key=="--arena-bytes") o.arena_limit=args.number(0,INT_MAX);
+        else if (key=="--prepare-arena-bytes") o.prepare_arena_limit=args.number<std::size_t>(1);
         else if (key=="--cuda-probes") config.references=args.value();
         else if (key=="--payload-sha256") o.expected_payload_sha256=args.digest();
         else {

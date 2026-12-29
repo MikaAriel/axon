@@ -63,6 +63,7 @@ void validate(const Goal& g) {
     check_range("concurrency",g.concurrency,1,256);
     check_range("warmup",g.warmup,1,4096);
     check_range("samples",g.samples,2,4096);
+    check_range("expected_calls",g.expected_calls,1,INT64_MAX);
     check_range("ttl_seconds",g.ttl_seconds,1,604800);
     check_range("contention length in bytes",g.contention.size(),1,512);
     if (g.require_key.empty()!=g.require_route.empty() ||
@@ -117,7 +118,7 @@ std::string identity(const Machine& h) {
 }
 
 Binding bind_model(const Model& m,const Goal& g,const Machine& h,const Menu& menu,Input x,
-                   std::string_view reference_sha256) {
+                   std::string_view reference_sha256, bool family) {
     std::ostringstream cfg;
     cfg.imbue(std::locale::classic());
     cfg << h.recommendation << ' ' << h.recommended_depth << ' ' << bool(g.cpu_pool) << bool(g.cuda_pool)
@@ -128,14 +129,16 @@ Binding bind_model(const Model& m,const Goal& g,const Machine& h,const Menu& men
         << ' ' << g.arena_bytes << ' ' << g.slot_bytes << ' ' << hash(g.contention) << ' '
         << hash({reinterpret_cast<const char*>(x.data()),x.size_bytes()}) << ' '
         << getpriority(PRIO_PROCESS,0) << ' ' << sched_getscheduler(0);
+    cfg << " horizon-v1 " << g.prepare_arena_bytes << ' ' << family;
     if (g.auto_device || !g.cpu_tiles || g.cpu_threads!=1)
         cfg << " cpu-v1 " << g.auto_device << g.cpu_tiles << ' ' << g.cpu_threads;
     if (!reference_sha256.empty()) cfg << " cuda-probes-v1 " << reference_sha256;
     if (g.fixed_arrivals())
         cfg << " fixed-v1 " << g.burst << ' ' << g.repeats << ' ' << g.background_period_ns
-            << ' ' << g.min_background_per_second;
+            << ' ' << g.min_background_per_second << " stage-reservation-v1";
     for (const auto* name:{"CUDA_DEVICE_MAX_CONNECTIONS","CUDA_VISIBLE_DEVICES","NVIDIA_TF32_OVERRIDE",
-                           "CUBLAS_WORKSPACE_CONFIG","OMP_NUM_THREADS","LD_PRELOAD"}) {
+                           "CUBLAS_WORKSPACE_CONFIG","OMP_NUM_THREADS","MKL_NUM_THREADS",
+                           "OPENBLAS_NUM_THREADS","LD_PRELOAD"}) {
         const auto* value=std::getenv(name);
         cfg << ' ' << (value ? hash(value) : "-");
     }
@@ -148,7 +151,7 @@ Binding bind_model(const Model& m,const Goal& g,const Machine& h,const Menu& men
             << ' ' << o.host_tokens << ' ' << o.device_bytes << ' ' << o.pinned_bytes << ' ' << o.arena_limit;
         if (o.cpu_tile_rows) cfg << ' ' << o.cpu_tile_rows << ' ' << o.cpu_threads;
     }
-    return {m.digest,m.shapes.front(),g.samples,hash(cfg.view()),hash(h.device+"|"+h.hardware_key),
+    return {m.digest,m.shapes.front(),g.expected_calls,hash(cfg.view()),hash(h.device+"|"+h.hardware_key),
             hash(h.driver),identity(h),hash(h.topology)};
 }
 
@@ -171,6 +174,11 @@ void describe(std::ostream& s,const Window& w) {
       << R"(,"p999_ns":)" << w.p999 << R"(,"max_ns":)" << w.maximum
       << R"(,"misses":)" << w.misses << R"(,"background_completed":)" << w.bulk;
     if (w.horizon) {
+        s << R"(,"max_submit_ns":)" << w.max_submit_ns << R"(,"max_queue_ns":)" << w.max_queue_ns
+          << R"(,"max_service_ns":)" << w.max_service_ns << R"(,"max_collect_ns":)" << w.max_collect_ns
+          << R"(,"max_consume_ns":)" << w.max_consume_ns << R"(,"max_dispatch_ns":)" << w.max_dispatch_ns
+          << R"(,"max_unshared_collect_ns":)" << w.max_unshared_collect_ns
+          << R"(,"reservation_ns":)" << w.reservation_ns;
         s << R"(,"horizon_ns":)" << w.horizon << R"(,"passed":)" << w.passed << R"(,"foreground":)";
         describe(s,w.foreground,w.horizon);
         s << R"(,"background":)";
@@ -185,6 +193,21 @@ bool meets(const Goal& g,const Window& w) {
            (g.mode!=Mode::strict || !g.period_ns || w.maximum<=g.period_ns);
 }
 bool meets(const Goal& g,const Pair& p) { return meets(g,p[0]) && meets(g,p[1]); }
+} // namespace
+
+std::string host_identity(const Model& model) {
+    const auto h=detect_machine(model,Goal{});
+    return hash(h.hardware_key+"|"+h.topology+"|"+identity(h)+"|"+
+                std::to_string(getpriority(PRIO_PROCESS,0))+"|"+std::to_string(sched_getscheduler(0)));
+}
+
+// A saved profile is only a shortlist. Require a sustained regression
+// across both probes to reopen the search, even without a latency target.
+bool drifted(const Saved& saved,const Pair& p) noexcept {
+    return std::ranges::all_of(p,[&](const Window& w) {
+        return w.p50>saved.p50_ns+saved.p50_ns/4 || w.p99>saved.p99_ns+saved.p99_ns/4;
+    });
+}
 
 // Baseline remains in place on inconclusive measurements. Queue, graph
 // and kernel variants have different bindings, not different matrix shapes.
@@ -204,13 +227,14 @@ bool prefer(const Goal& g,const Pair& p,const Pair& base) {
         } else {
             using hetero::ranking::cost;
             if (a.p50>b.p50 || a.p99>b.p99 ||
-                cost(b.p50,b.setup,g.samples)<cost(a.p50,a.setup,g.samples) ||
-                !(cost(a.p99,a.setup,g.samples)<cost(b.p99,b.setup,g.samples))) return false;
+                cost(b.p50,b.setup,g.expected_calls)<cost(a.p50,a.setup,g.expected_calls) ||
+                !(cost(a.p99,a.setup,g.expected_calls)<cost(b.p99,b.setup,g.expected_calls))) return false;
         }
     }
     return true;
 }
 
+namespace {
 std::string reason(const Menu& menu,const std::vector<Trial>& trials) {
     std::string result="no eligible inference route";
     for (const auto& s:menu.rejected) result+=" | "+s;
@@ -220,13 +244,15 @@ std::string reason(const Menu& menu,const std::vector<Trial>& trials) {
 } // namespace
 
 Decision plan(const std::filesystem::path& path,std::optional<Input> supplied,const Goal& requested,
-              std::optional<CudaReferences> external) {
+              std::optional<CudaReferences> external,std::optional<Input> canaries) {
     Goal g=requested;
     if (g.background_period_ns || g.min_background_per_second) g.background=true;
     if (g.fixed_arrivals() && g.background && !g.background_period_ns) g.background_period_ns=g.period_ns;
     validate(g);
     if (external && (!g.cuda_idle || g.auto_device || g.background || supplied))
         throw std::invalid_argument("external probes require explicit idle CUDA, no auto, background or example");
+    if (canaries && (external || supplied))
+        throw std::invalid_argument("use a canary pair without external probes or a calibration example");
     const Arrivals arrivals(g);
     const bool fixed=g.fixed_arrivals();
     const auto bytes=read_file(path);
@@ -243,10 +269,15 @@ Decision plan(const std::filesystem::path& path,std::optional<Input> supplied,co
         throw std::invalid_argument("session input does not match AXIR shape "+
                                     std::to_string(input.rows)+"x"+std::to_string(input.cols)+
                                     " ("+std::to_string(input.size())+" FP32 values)");
-    if (supplied) {
-        const auto address=reinterpret_cast<std::uintptr_t>(supplied->data());
-        if (!address || address%alignof(float) || address>UINTPTR_MAX-supplied->size_bytes())
+    if (supplied || canaries) {
+        const auto values=canaries ? *canaries : *supplied;
+        if (canaries && values.size()!=2*input.size())
+            throw std::invalid_argument("expected two packed canary inputs");
+        const auto address=reinterpret_cast<std::uintptr_t>(values.data());
+        if (!address || address%alignof(float) || address>UINTPTR_MAX-values.size_bytes())
             throw std::invalid_argument("invalid session example buffer");
+        if (!std::ranges::all_of(values,[](float v){ return std::isfinite(v); }))
+            throw std::invalid_argument("nonfinite session example");
     }
     const auto largest=work(model);
     if (g.max_work && largest>g.max_work)
@@ -263,15 +294,19 @@ Decision plan(const std::filesystem::path& path,std::optional<Input> supplied,co
             fill_probe(inputs[r],r);
             expected[r]=references->subspan(r*output.size(),output.size());
         }
+    } else if (canaries) {
+        for (unsigned r=0;r<2;++r)
+            std::ranges::copy(canaries->subspan(r*input.size(),input.size()),inputs[r].begin());
+        if (inputs[0]==inputs[1]) throw std::invalid_argument("expected distinct canary inputs");
     } else {
         for (std::size_t i=0;i<input.size();++i) {
             inputs[0][i]=supplied ? (*supplied)[i] : float(int(i%31)-15)/16.f;
-            if (!std::isfinite(inputs[0][i])) throw std::invalid_argument("nonfinite session example");
             inputs[1][i]=float(int((i*37+11)%101)-50)/64.f;
         }
         if (inputs[0]==inputs[1]) inputs[1].front()+=.25f;
     }
-    const auto binding=bind_model(model,g,machine,menu,inputs[0],reference_sha256);
+    const auto binding=bind_model(model,g,machine,menu,canaries.value_or(inputs[0]),reference_sha256,
+                                  canaries.has_value());
     const auto key=workload_key(binding);
     if (!g.require_key.empty() && g.require_key!=key)
         throw std::invalid_argument("required session key mismatch");
@@ -282,9 +317,12 @@ Decision plan(const std::filesystem::path& path,std::optional<Input> supplied,co
         if (cache=="untrusted") throw std::runtime_error("private profile directory or file required");
     }
     model.weights.clear();
+    std::size_t reference_arena{}, peak_arena{};
     if (!references && !menu.candidates.empty()) {
         try {
-            auto cpu=Engine::from_bytes(bytes,{.arena_limit=g.arena_bytes});
+            auto cpu=Engine::from_bytes(bytes,{.arena_limit=g.prepare_arena_bytes ?
+                                                            g.prepare_arena_bytes : g.arena_bytes});
+            reference_arena=peak_arena=cpu.arena_bytes();
             for (unsigned r=0;r<2;++r) {
                 generated[r].resize(output.size());
                 cpu.run(inputs[r],generated[r]);
@@ -313,8 +351,8 @@ Decision plan(const std::filesystem::path& path,std::optional<Input> supplied,co
     // A checked CUDA session has no background lane. Alternate the two
     // foreground probes by round, identically for every candidate.
     auto replay=[&](Prepared& engine,const Candidate& route,unsigned round) {
-        const unsigned r=references ? round%2 : 0;
-        return replay_arrivals(engine,route,g,arrivals,inputs[r],expected[r],inputs[1],expected[1]);
+        const unsigned r=references || canaries ? round%2 : 0;
+        return replay_arrivals(engine,route,g,arrivals,inputs[r],expected[r],inputs[1-r],expected[1-r]);
     };
     // Without a fixed trace, a hit shortlists the cached route and control.
     // A scheduled run always tests all candidates, even on a cache hit.
@@ -322,6 +360,7 @@ Decision plan(const std::filesystem::path& path,std::optional<Input> supplied,co
         if (!t.rejection.empty() || t.rounds[r].seen) return;
         try {
             Prepared engine(bytes,t.route,g,0,references);
+            peak_arena=std::max(peak_arena,engine.prepare_arena);
             t.rounds[r]=fixed ? replay(engine,t.route,r) :
                                 measure(engine,t.route,g,inputs[r],expected[r],false);
             if (!fixed && g.mode==Mode::strict && !meets(g,t.rounds[r]))
@@ -336,7 +375,8 @@ Decision plan(const std::filesystem::path& path,std::optional<Input> supplied,co
             }
     };
     survey(!fixed && bool(saved));
-    if (!fixed && saved && (!cached->rejection.empty() || !meets(g,cached->rounds))) {
+    const bool drift=!fixed && saved && cached->rejection.empty() && drifted(*saved,cached->rounds);
+    if (!fixed && saved && (drift || !cached->rejection.empty() || !meets(g,cached->rounds))) {
         cache="stale";
         saved.reset();
         survey(false);
@@ -350,7 +390,7 @@ Decision plan(const std::filesystem::path& path,std::optional<Input> supplied,co
         for (auto& t:trials) {
             if (!t.rejection.empty()) continue;
             if (g.mode==Mode::strict) {
-                const auto observed=std::max(t.rounds[0].maximum,t.rounds[1].maximum);
+                const auto observed=std::max(t.rounds[0].reservation_ns,t.rounds[1].reservation_ns);
                 t.reservation=observed ? observed : g.deadline_ns;
             }
             t.checks.reserve(g.repeats);
@@ -361,6 +401,7 @@ Decision plan(const std::filesystem::path& path,std::optional<Input> supplied,co
                 if (!t.rejection.empty()) continue;
                 try {
                     Prepared engine(bytes,t.route,g,t.reservation,references);
+                    peak_arena=std::max(peak_arena,engine.prepare_arena);
                     t.checks.push_back(replay(engine,t.route,r));
                 } catch (const std::exception& e) { t.rejection=e.what(); }
             }
@@ -390,6 +431,7 @@ Decision plan(const std::filesystem::path& path,std::optional<Input> supplied,co
             std::max(winner->rounds[0].maximum,winner->rounds[1].maximum) : 0;
         try {
             d.prepared=std::make_unique<Prepared>(bytes,winner->route,g,d.admission,references);
+            peak_arena=std::max(peak_arena,d.prepared->prepare_arena);
             if (fixed) {
                 check=replay(*d.prepared,winner->route,0);
                 winner->confirmation=check;
@@ -431,6 +473,11 @@ Decision plan(const std::filesystem::path& path,std::optional<Input> supplied,co
       << R"(,"background_period_ns":)" << g.background_period_ns
       << R"(,"min_background_per_second":)" << g.min_background_per_second
       << R"(,"key":)" << quote(key) << R"(,"cache":)" << quote(cache)
+      << R"(,"cache_drift":)" << drift
+      << R"(,"evidence":)" << quote(fixed ? "fixed_arrivals" : saved ? "remeasured_shortlist" : "measured_survey")
+      << R"(,"input_binding":)" << quote(canaries ? "canary_pair" : references ? "cuda_probes" : "example")
+      << R"(,"samples":)" << g.samples << R"(,"expected_calls":)" << g.expected_calls
+      << R"(,"consumer":"host_fp64_sum","total_measured":false)"
       << R"(,"binding":{"app":"inference.session","dtype":"f32","version":1,"graph":)" << quote(binding.graph)
       << R"(,"shape":[)" << input.rows << ',' << input.cols << R"(],"calls":)" << binding.calls
       << R"(,"workload":)" << quote(binding.workload) << R"(,"device":)" << quote(binding.device)
@@ -438,11 +485,17 @@ Decision plan(const std::filesystem::path& path,std::optional<Input> supplied,co
       << R"(,"topology":)" << quote(binding.topology) << "}"
       << R"(,"auto_device":)" << g.auto_device << R"(,"cpu_thread_cap":)" << g.cpu_threads
       << R"(,"machine":{"allowed_cpus":)" << machine.host.cpus.size()
+      << R"(,"worker_limit":)" << machine.host.worker_limit()
+      << R"(,"numa_nodes":)" << machine.host.numa_nodes.size()
+      << R"(,"l2_bytes":)" << machine.host.l2_bytes
+      << R"(,"cpu_quota":)" << (machine.host.cpu_quota ? std::to_string(*machine.host.cpu_quota) : "null")
+      << R"(,"memory_limit":)" << (machine.host.memory_limit ? std::to_string(*machine.host.memory_limit) : "null")
       << R"(,"preempt_rt":)" << machine.preempt_rt << R"(,"cap_sys_nice":)" << machine.sys_nice
       << R"(,"sched_deadline_reported":)" << machine.sched_deadline << R"(,"scheduler_changed":false)"
       << R"(,"recommended_depth":)" << machine.recommended_depth
       << R"(,"recommendation":)" << quote(machine.recommendation)
       << R"(,"cuda":)" << machine.cuda << R"(,"sms":)" << machine.sms
+      << R"(,"cuda_free_bytes":)" << (machine.cuda ? std::to_string(machine.free_bytes) : "null")
       << R"(,"cuda_reason":)" << quote(machine.cuda_reason) << "}"
       << R"(,"mode":)" << quote(g.mode==Mode::strict ? "strict" : g.mode==Mode::latency ? "latency" : "throughput")
       << R"(,"latency_ns":)" << g.latency_ns << R"(,"deadline_ns":)" << g.deadline_ns
@@ -451,6 +504,8 @@ Decision plan(const std::filesystem::path& path,std::optional<Input> supplied,co
       << R"(,"dma_limit":)" << g.max_dma_bytes << R"(,"selected":)" << (winner ? quote(winner->route.name) : "null")
       << R"(,"queued":)" << bool(d.slots) << R"(,"slots":)" << d.slots
       << R"(,"slot_bytes":)" << (winner ? d.prepared->storage : 0) << R"(,"arena_bytes":)" << (winner ? d.prepared->arena : 0)
+      << R"(,"reference_arena_bytes":)" << reference_arena
+      << R"(,"prepare_arena_bytes":)" << peak_arena << R"(,"prepare_arena_limit":)" << g.prepare_arena_bytes
       << R"(,"admission_ns":)" << (winner ? d.admission : 0) << R"(,"observed_max_ns":)" << (winner ? check.maximum : 0)
       << R"(,"target_met":)" << (winner && meets(g,check) && meets(g,winner->rounds))
       << R"(,"criterion":)" << quote(fixed && g.mode==Mode::throughput ?

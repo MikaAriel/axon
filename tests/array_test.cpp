@@ -29,6 +29,12 @@ void selection_policy() {
     CHECK(select_device(2,cpu,{0,80,80},1,-1)==2);
     CHECK(select_device(2,cpu,{0,124,124},1,2)==2);
     CHECK(select_device(2,cpu,{0,125,125},1,2)==-1);
+    CHECK(detail::confirm_device(2,2,-2)==2);
+    CHECK(detail::confirm_device(2,-1,-2)==-1);
+    CHECK(detail::confirm_device(-1,2,-2)==-1);
+    CHECK(detail::confirm_device(2,-1,-1)==-1);
+    CHECK(detail::confirm_device(-1,2,2)==2);
+    CHECK(detail::confirm_device(-1,-1,2)==-1);
     const DeviceFeedback::Clock::time_point now{};
     DeviceFeedback slow(now,100,200);
     for (auto ns : {210,220,190,230,240}) slow.observe(ns);
@@ -38,6 +44,24 @@ void selection_policy() {
     DeviceFeedback current(now,100,100);
     for (int i=0;i<10;++i) current.observe(149);
     CHECK(!current.due(now+29s) && current.due(now+30s));
+}
+
+template<class T> void calibration_samples() {
+    std::array<T,4> control{1,2,3,4}, result=control;
+    const auto sample=detail::measure_device_call<T>(result,[&] {
+        for (T value : result) CHECK(std::isnan(value));
+        result=control;
+    });
+    CHECK(sample.consumed_ns>=sample.execution_ns);
+    CHECK(detail::device_results_match<T>(control,result));
+    std::swap(result[1],result[3]); // same checksum, wrong elements
+    CHECK(!detail::device_results_match<T>(control,result));
+    detail::measure_device_call<T>(result,[&] { std::copy_n(control.begin(),3,result.begin()); });
+    CHECK(!detail::device_results_match<T>(control,result));
+    CHECK(!detail::device_results_match<T>(result,result));
+    result.back()=std::numeric_limits<T>::infinity();
+    CHECK(!detail::device_results_match<T>(result,result));
+    CHECK(!detail::device_results_match<T>(control,std::span(control).first(3)));
 }
 
 void calibration_guards() {
@@ -70,6 +94,9 @@ void calibration_guards() {
     TuningCosts cost{100,40,0};
     auto unknown=ctx.prepare_tuned(o,input,{},output,cost);
     CHECK(unknown.device()==ArrayOptions::cpu);
+    CHECK(unknown.diagnostics().contains(R"("placement_evidence":"cost_estimate")"));
+    CHECK(!unknown.diagnostics().contains("validation_rounds"));
+    CHECK(ctx.prepare(o,input,{},output).diagnostics().contains(R"("placement_evidence":"host_default")"));
     CHECK(unknown.diagnostics().contains(R"("calibration_action":"cost_unknown")"));
     cost.transfer_ns=61;
     auto skipped=ctx.prepare_tuned(o,input,{},output,cost);
@@ -287,6 +314,8 @@ template<class T> void exercise(ArrayContext& ctx) {
 }
 int main() try {
     selection_policy();
+    calibration_samples<float>();
+    calibration_samples<double>();
     calibration_guards();
     auto budget=std::make_shared<memory::MemoryBudget>(1024*1024);
     RuntimeOptions options;

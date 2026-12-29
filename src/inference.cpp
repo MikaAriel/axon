@@ -88,6 +88,7 @@ struct Engine::State {
     std::atomic_bool failed{};
     bool selected{}, external_cuda_probes{};
     unsigned probes{};
+    std::size_t reference_arena{}, peak_arena{};
     benchmark::Samples times{};
 
     State(detail::Model m, Options o, std::optional<Input> reference=std::nullopt)
@@ -111,11 +112,23 @@ struct Engine::State {
 #endif
         const auto& n=model.nodes.front();
         const auto input=model.shapes.front(), output=model.shapes.back();
+        // Limit backend workspace, not weights, probe I/O or process RSS.
+        // The reference is live while comparing both plans. Never let the
+        // larger verification allowance become a serving allowance.
+        const auto cap=o.prepare_arena_limit ? o.prepare_arena_limit : SIZE_MAX;
+        o.arena_limit=std::min(o.arena_limit,cap);
+        auto charge=[&](const detail::Backend& plan) {
+            if (plan.arena_bytes()>cap-peak_arena)
+                throw std::length_error("combined preparation arena exceeded");
+            peak_arena+=plan.arena_bytes();
+            o.arena_limit=std::min(o.arena_limit,cap-peak_arena);
+        };
         if (n.op==detail::attention) {
             const auto& keys=model.weights[n.b-1];
             const auto& values=model.weights[n.c-1];
             AttentionShape shape{.queries=input.rows,.tokens=model.shapes[n.b].rows,.width=input.cols};
             backend=std::make_unique<Attention>(shape,keys,values,o);
+            charge(*backend);
             std::vector<float> x(input.size()), y(output.size());
             for (; probes<2; ++probes) {
                 detail::fill_probe(x,probes);
@@ -127,18 +140,29 @@ struct Engine::State {
         }
         if (o.device<0 && !o.fuse_cpu && !o.cpu_tile_rows) {
             backend=detail::make_cpu(model,o);
-            if (o.background) cpu_bulk=detail::make_cpu(model,o);
+            charge(*backend);
+            if (o.background) {
+                cpu_bulk=detail::make_cpu(model,o);
+                charge(*cpu_bulk);
+            }
             return;
         }
 
         // External references are explicit and payload-bound. Otherwise
         // compare against the independent unfused CPU implementation.
         std::unique_ptr<detail::Backend> base;
-        if (!reference) base=detail::make_cpu(model,Options{.arena_limit=o.arena_limit});
+        if (!reference) {
+            // With tuning the control can become the serving plan.
+            auto limit=o.prepare_arena_limit && !o.tune ? cap : o.arena_limit;
+            base=detail::make_cpu(model,Options{.arena_limit=limit});
+            charge(*base);
+            reference_arena=base->arena_bytes();
+        }
         if (o.device<0) backend=detail::make_cpu(model,o);
 #ifdef AXON_HAS_CUDA_OPS
         else backend=detail::make_cuda(model,o);
 #endif
+        charge(*backend);
         std::vector<float> x(input.size()), ref(output.size()), y(output.size());
         for (; probes<2; ++probes) {
             detail::fill_probe(x,probes);
@@ -191,6 +215,7 @@ Engine Engine::from_bytes(std::span<const std::byte> bytes, Options o) {
 Shape Engine::input() const { return state_->model.shapes.front(); }
 Shape Engine::output() const { return state_->model.shapes.back(); }
 std::size_t Engine::arena_bytes() const { return state_->backend->arena_bytes(); }
+std::size_t Engine::prepare_arena_bytes() const { return state_->peak_arena; }
 
 bool Engine::replay_requested() const noexcept { return state_->options.replay; }
 
@@ -228,7 +253,11 @@ std::string Engine::diagnostics() const {
     out << R"({"payload_sha256":")" << s.model.digest << R"(","device":)" << s.options.device
         << R"(,"cpu_tile_rows":)" << (s.selected ? o.cpu_tile_rows : 0)
         << R"(,"cpu_threads":)" << (o.device>=0 ? 0 : s.selected ? o.cpu_threads : 1)
-        << R"(,"arena_bytes":)" << arena_bytes() << R"(,"parity_probes":)" << s.probes
+        << R"(,"arena_bytes":)" << arena_bytes()
+        << R"(,"reference_arena_bytes":)" << s.reference_arena
+        << R"(,"prepare_arena_bytes":)" << prepare_arena_bytes()
+        << R"(,"prepare_arena_limit":)" << o.prepare_arena_limit
+        << R"(,"parity_probes":)" << s.probes
         << R"(,"external_cuda_probes":)" << std::boolalpha << s.external_cuda_probes
         << R"(,"candidate_selected":)" << s.selected
         << R"(,"pairs":)" << s.times.pairs << R"(,"wins":)" << s.times.wins

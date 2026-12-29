@@ -362,6 +362,8 @@ C++ 应用链接 `axon::inference` 后，可通过 `Engine::load` 加载模型�
 
 使用 [`axon::inference` 的 Session API](include/axon/inference_session.hpp) 时，声明 `using namespace std::chrono_literals;` 后，可用 `auto session = axon::inference::Session::prepare("demo.axir", axon::inference::Goal::for_latency(1ms));` 指定目标延迟。在循环外用 `auto y = session.make_output();` 分配输出缓冲区，再反复调用 `session.run(x, y)`。
 
+`--expected-calls` 指每次准备后的预计调用次数，`--samples` 指每个测量窗口的样本数，两者默认为 128。[独立进程的总耗时比较](benchmarks/inference/total.md)包括准备和消费所有输出的时间。使用 `Session::try_consume` 可测量到应用回调结束，通过 `delivery_late` 检查是否超过截止时间。
+
 **CPU 与 CUDA**　[CPU 版](docs/inference-cpu.ko.md)根据形状比较按行分块方案和线程数。[合成注意力测试](benchmarks/inference/grouped.md)使用单个 AVX2/FMA 线程，直接读取从输入生成的 K，省去转置复制。计时包含对全部输出进行 FP64 求和。对于 6 组 × 5 个词元 × 宽度 64，p50 从 25.04～25.06 µs 降至 13.64～13.66 µs。对于 2 × 64 × 64，虽然节省了 16,384 字节临时空间，p50 却从 199.27～199.34 µs 升至 240.04～241.66 µs。
 
 在 CUDA 版 `Session` 中，将 `CUDA_VISIBLE_DEVICES` 设为一张获准使用的空闲 GPU 的完整 UUID，并指定 `--device auto --cuda-idle`。系统会实测适用的算子融合与 CUDA Graph 重放方案。重放不能与队列工作线程、分块传输或 Green Context 同时使用。即使划分了 SM，L2、HBM 和 PCIe 仍是共享资源。

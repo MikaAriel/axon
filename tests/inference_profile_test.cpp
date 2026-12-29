@@ -61,6 +61,23 @@ std::string sign(std::string body) {
 }
 
 void test() {
+    // Same measurements, different calibration counts. Only the application
+    // horizon should change the setup trade-off.
+    using axon::inference::Goal;
+    const Window control{.p50=80'000,.p99=100'000,.setup=1'000'000};
+    const Window trial{.p50=20'000,.p99=30'000,.setup=20'000'000};
+    for (auto count:{2u,128u,4096u}) {
+        Goal g{.samples=count};
+        check(!prefer(g,{trial,trial},{control,control}));
+        g.expected_calls=1000;
+        check(prefer(g,{trial,trial},{control,control}));
+        g.expected_calls=INT64_MAX;
+        check(prefer(g,{trial,trial},{control,control}));
+    }
+    const Saved reference{"cpu",80'000,100'000,100'000};
+    const Window slow{.p50=100'000,.p99=125'001};
+    check(!drifted(reference,{slow,control}));
+    check(drifted(reference,{slow,slow}));
     Binding b{std::string(64,'a'),{3,5},128,"solo","cpu","native","v1","local"};
     const auto key=workload_key(b);
     check(key=="b0d738e82c82c1ebe8c01ee89192a8b4ab23eb74ae4ae12c74b18c585378bc2a");

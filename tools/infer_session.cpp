@@ -31,6 +31,7 @@ Getting started
   --latency-us N         Target p99 latency
   --warmup N             Warmups per window (1..4096, default 8)
   --samples N            Requests per window (2..4096, default 128)
+  --expected-calls N     Expected calls per preparation for ranking (default 128)
   --cpu-threads N        CPU compute thread limit (1..16, default 1)
 
 Fixed arrivals
@@ -44,10 +45,11 @@ Fixed arrivals
 
 Profiles and advanced options
   --profiles DIR  --ttl-seconds N  --contention LABEL  --trace FILE
+  --canaries FILE        Two distinct packed FP32 calibration inputs, in order
   --require-key SHA256 --require-route NAME
   --async  --affinity  --background  --require-rt-kernel  --no-cpu-tiles
   --max-work N  --max-dma-bytes N  --device-bytes N  --pinned-bytes N
-  --arena-bytes N  --slot-bytes N
+  --arena-bytes N  --prepare-arena-bytes N  --slot-bytes N
   --cuda-idle            Authorize one idle GPU by full CUDA_VISIBLE_DEVICES UUID
   --require-split        Require SM partitioning (needs --cuda-idle)
   --cuda-idle --payload-sha256 HEX --cuda-probes FILE   Two fixed CUDA probes
@@ -60,7 +62,7 @@ Options accept --name value or --name=value.
 
 struct Args {
     Goal goal;
-    Path model, input, output, trace, probes;
+    Path model, input, output, trace, probes, canaries;
     std::string digest;
 };
 
@@ -109,6 +111,7 @@ bool schedule_option(cli::Arguments& args, Goal& g) {
     else if (key=="--min-background-per-second") g.min_background_per_second=args.number<U64>(1);
     else if (key=="--concurrency") g.concurrency=args.number(1,256);
     else if (key=="--samples") g.samples=args.number(2,4096);
+    else if (key=="--expected-calls") g.expected_calls=args.number<U64>(1,INT64_MAX);
     else if (key=="--warmup") g.warmup=args.number(1,4096);
     else return false;
     return true;
@@ -121,6 +124,7 @@ bool resource_option(cli::Arguments& args, Goal& g) {
     else if (key=="--device-bytes") g.device_bytes=args.number<std::size_t>(1);
     else if (key=="--pinned-bytes") g.pinned_bytes=args.number<std::size_t>(1);
     else if (key=="--arena-bytes") g.arena_bytes=args.number<std::size_t>(1);
+    else if (key=="--prepare-arena-bytes") g.prepare_arena_bytes=args.number<std::size_t>(1);
     else if (key=="--slot-bytes") g.slot_bytes=args.number<std::size_t>(1);
     else if (args.flag("--affinity")) g.affinity=true;
     else if (args.flag("--async")) g.async=true;
@@ -197,6 +201,7 @@ Args parse(int argc, char** argv) {
         else if (key=="--require-route") g.require_route=args.value();
         else if (key=="--payload-sha256") a.digest=args.digest();
         else if (key=="--cuda-probes") a.probes=args.value();
+        else if (key=="--canaries") a.canaries=args.value();
         else if (key=="--profiles") g.profiles=args.value();
         else if (key=="--ttl-seconds") g.ttl_seconds=args.number(1,604800);
         else if (key=="--trace") a.trace=args.value();
@@ -204,6 +209,8 @@ Args parse(int argc, char** argv) {
         else if (!schedule_option(args,g) && !resource_option(args,g)) args.unknown();
     }
     validate_goal(g);
+    if (!a.canaries.empty() && !a.probes.empty())
+        throw std::invalid_argument("--canaries cannot replace --cuda-probes");
     validate_cuda(a,args.seen("--device"));
     validate_outputs(a);
     return a;
@@ -267,11 +274,13 @@ int main(int argc, char** argv) try {
     const auto a=parse(argc,argv);
     const bool synthetic=a.input.empty();
     auto x=synthetic ? std::vector<float>{} : read_input(a.input);
+    auto canaries=a.canaries.empty() ? std::vector<float>{} : read_input(a.canaries);
     const auto begin=Clock::now();
     // The optional input is the subsequent user request. Calibration in
     // external-reference mode always uses the deterministic probe pair.
     auto session=!a.probes.empty() ?
         Session::prepare_cuda_checked(a.model,a.goal,a.digest,read_input(a.probes)) :
+        !canaries.empty() ? Session::prepare_family(a.model,canaries,a.goal) :
         synthetic ? Session::prepare(a.model,a.goal) : Session::prepare(a.model,x,a.goal);
     const auto prepare=elapsed(begin);
     if (synthetic) {
@@ -280,14 +289,20 @@ int main(int argc, char** argv) try {
     }
     std::vector<float> y(session.output().size());
     const bool shared=a.goal.async && axon::task::allowed_cpus().size()==1;
-    bool late=false;
-    U64 queue{}, service{};
+    bool late=false, delivery_late=false;
+    double sum{};
+    U64 queue{}, service{}, delivery{};
     const auto start=Clock::now();
     if (a.goal.async) {
         auto ticket=session.try_submit(x);
         if (!ticket) throw std::runtime_error(reason(ticket.error().reason));
         for (;;) {
-            auto done=session.try_take();
+            auto done=session.try_consume([&](std::span<const float> data) noexcept {
+                if (data.size()!=y.size()) return false;
+                std::ranges::copy(data,y.begin());
+                sum=std::accumulate(y.begin(),y.end(),0.);
+                return std::isfinite(sum);
+            });
             if (!done) {
                 if (done.error()!=axon::status::busy) throw std::runtime_error(reason(done.error()));
                 if (shared) std::this_thread::sleep_for(std::chrono::microseconds(1));
@@ -296,18 +311,22 @@ int main(int argc, char** argv) try {
             }
             if (done->ticket!=*ticket || done->uncertain) throw std::runtime_error("uncertain completion");
             if (!done->outcome) throw std::runtime_error(reason(done->outcome.error().reason));
-            auto data=done->outcome->values();
-            if (data.size()!=y.size()) throw std::runtime_error("output extent mismatch");
-            std::ranges::copy(data,y.begin());
             queue=done->queue_ns;
             service=done->service_ns;
             late=done->late;
+            delivery=done->elapsed_ns;
+            delivery_late=done->delivery_late;
             break;
         }
-    } else session.run(x,y);
-    const auto sum=std::accumulate(y.begin(),y.end(),0.);
+    } else {
+        session.run(x,y);
+        sum=std::accumulate(y.begin(),y.end(),0.);
+    }
     const auto ns=elapsed(start);
     if (!std::isfinite(sum)) throw std::runtime_error("non-finite output");
+    const bool miss=late || delivery_late || (a.goal.deadline_ns && ns>=a.goal.deadline_ns);
+    if (miss && a.goal.mode==Mode::strict)
+        throw std::runtime_error("strict consumption late, discarded output");
     save(a.trace,[&](auto& out) { session.write_trace(out); });
     save(a.output,[&](auto& out) { out.write(reinterpret_cast<const char*>(y.data()),y.size()*sizeof(float)); });
     std::cout << std::boolalpha << std::setprecision(17)
@@ -316,11 +335,12 @@ int main(int argc, char** argv) try {
               << R"(,"checksum":)" << sum << R"(,"synthetic":)" << synthetic
               << R"(,"async":)" << a.goal.async << R"(,"queued":)" << session.queued()
               << R"(,"qualified":)" << (a.goal.fixed_arrivals() ? "true" : "null")
-              << R"(,"deadline_miss":)" << (a.goal.deadline_ns && ns>=a.goal.deadline_ns)
+              << R"(,"deadline_miss":)" << miss
               << R"(,"trace_written":)" << !a.trace.empty();
     if (a.goal.async)
         std::cout << R"(,"queue_ns":)" << queue << R"(,"service_ns":)" << service
-                  << R"(,"worker_late":)" << late;
+                  << R"(,"worker_late":)" << late << R"(,"delivery_late":)" << delivery_late
+                  << R"(,"delivery_ns":)" << delivery;
     std::cout << R"(,"explain":)" << session.explain() << "}\n";
 } catch (const axon::inference::NotQualified& e) {
     std::cout << R"({"qualified":false,"explain":)" << e.explain() << "}\n";

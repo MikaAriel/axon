@@ -362,6 +362,8 @@ C++ では `axon::inference` をリンクします。`Engine::load` で準備し
 
 [`axon::inference` の Session API](include/axon/inference_session.hpp) で `using namespace std::chrono_literals;` を宣言すると、`auto session = axon::inference::Session::prepare("demo.axir", axon::inference::Goal::for_latency(1ms));` で目標遅延を指定できます。`auto y = session.make_output();` でループの前に出力を確保し、毎回 `session.run(x, y)` で再利用します。
 
+`--expected-calls` は準備後の予想実行回数、`--samples` は計測区間ごとの標本数です。初期値はそれぞれ 128 です。[別プロセスでの総時間の比較](benchmarks/inference/total.md)には準備と全出力の消費を含めます。`Session::try_consume` でアプリの処理完了まで計測し、`delivery_late` で期限超過を確認できます。
+
 **CPU と CUDA**　[CPU 版](docs/inference-cpu.ko.md)は形状に応じて行分割やスレッド数を比較します。[合成アテンションの実測](benchmarks/inference/grouped.md)では、AVX2/FMA の 1 スレッドで入力から得た K の転置コピーを省きました。出力全体の FP64 合計までの p50 は、6 グループ × 5 トークン × 幅 64 で 25.04～25.06 µs から 13.64～13.66 µs に短縮しました。2 × 64 × 64 では一時領域を 16,384 バイト節約できても、199.27～199.34 µs から 240.04～241.66 µs に延びました。
 
 CUDA 版の `Session` では、利用が許可された空き GPU 1 台の完全な UUID を `CUDA_VISIBLE_DEVICES` に指定し、`--device auto --cuda-idle` を使います。条件に合う演算の融合や CUDA Graph の再生を実測します。再生はキューワーカー、分割転送、Green Context と併用できません。SM を分割しても L2、HBM、PCIe は共有されます。

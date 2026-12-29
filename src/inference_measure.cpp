@@ -62,6 +62,7 @@ Prepared::Prepared(std::span<const std::byte> data,const Candidate& candidate,co
     auto engine=references ? Engine::from_bytes_cuda_checked(data,candidate.options,*references)
                            : Engine::from_bytes(data,candidate.options);
     arena=engine.arena_bytes();
+    prepare_arena=engine.prepare_arena_bytes();
     output=engine.output();
     if (candidate.slots) {
         DeadlineOptions options;

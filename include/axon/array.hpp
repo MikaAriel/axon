@@ -193,8 +193,11 @@ public:
     [[nodiscard]] ArrayPlan prepare(NumericOptions, const Array& a, const Array& b,
                                     const Array& out, bool bulk = false) const;
     // Opt in to CPU/CUDA comparison for this host layout, including constant
-    // snapshots. Only prepare() may refresh stale measurements. Existing plans
-    // never switch devices. Explicit devices, resident data and RT are excluded.
+    // snapshots. Search and validation each use one first call plus 'rounds'
+    // paired calls on synthetic data, timed through an FP64 host output sum.
+    // A new device needs both windows to agree. This is a placement estimate,
+    // not a deadline test. Only preparation may refresh the comparison. Existing
+    // plans never switch devices. Explicit devices, resident data and RT are excluded.
     void tune(NumericOptions, const Array& a, const Array& b, const Array& out,
               bool bulk = false, int ordinal = 0, unsigned rounds = 7) const;
     // Compare on first use of this layout. Reuse the result until the

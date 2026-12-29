@@ -76,6 +76,15 @@ DeadlineCompletion take(Session& s) {
         std::this_thread::yield();
     }
 }
+DeadlineCompletion consume(Session& s,auto&& callback) {
+    const auto until=axon::clock::now()+5s;
+    for (;;) {
+        auto d=s.try_consume(callback);
+        if (d) return std::move(*d);
+        check(d.error()==status::busy && axon::clock::now()<until);
+        std::this_thread::yield();
+    }
+}
 void direct(const Fixture& f) {
     auto goal=Goal::for_latency(1ms);
     check(goal.mode==Mode::latency && goal.latency_ns==1'000'000 && !goal.fixed_arrivals());
@@ -134,6 +143,67 @@ ResultLease queued(const Fixture& f) {
     auto d=take(s);
     check(s.try_submit(input).error().reason==status::busy);
     return std::move(d.outcome.value());
+}
+void consumption(const Fixture& f) {
+    auto s=Session::prepare(f.path,Goal{.deadline_ns=2'000'000'000,.samples=4,.async=true});
+    unsigned calls=0;
+    auto validate=[&](std::span<const float> values) noexcept {
+        ++calls;
+        return std::ranges::equal(values,answer) && s.try_take().error()==status::invalid;
+    };
+    check(s.try_consume(validate).error()==status::busy && !calls);
+    no_allocations([&] {
+        const auto arrival=axon::clock::now()-100ms;
+        const auto ticket=s.try_submit_at(arrival,input);
+        check(ticket.has_value());
+        auto d=consume(s,validate);
+        check(d.ticket==*ticket && d.outcome && !d.uncertain && !d.delivery_late && calls==1);
+        check(d.elapsed_ns>=100'000'000 && d.elapsed_ns>=d.queue_ns+d.service_ns);
+        check(s.try_submit(input).error().reason==status::busy); // live lease
+    });
+    {
+        check(s.try_submit(input).has_value());
+        auto d=consume(s,[](auto) noexcept { return false; });
+        check(!d.outcome && d.outcome.error().reason==status::invalid &&
+              d.outcome.error().sent==delivery::replied && !d.uncertain);
+    }
+    {
+        auto ticket=s.try_submit(input).value();
+        auto cancel=s.cancel(ticket);
+        auto d=consume(s,validate);
+        check(calls==1 && d.ticket==ticket);
+        if (cancel) check(!d.outcome && d.outcome.error().reason==status::cancelled);
+        else check(cancel.error().sent==delivery::uncertain && d.uncertain);
+    }
+    {
+        // The worker can finish on time but the consumer crosses the
+        // caller's tighter deadline. Keep the valid output and mark it late.
+        const auto ctx=context::for_timeout(200ms);
+        check(s.try_submit(ctx,input).has_value());
+        auto d=consume(s,[&](auto values) noexcept {
+            const bool ok=validate(values);
+            std::this_thread::sleep_until(ctx.deadline);
+            return ok;
+        });
+        check(d.outcome && !d.uncertain && d.delivery_late && calls==2);
+    }
+    const auto report=s.explain();
+    check(report.contains(R"("app_consumed":2,"app_invalid":1)"));
+    check(report.contains(R"("delivery_misses":3,"offered":5,"offer_misses":4)"));
+}
+void family(const Fixture& f) {
+    Goal g{.samples=4};
+    std::array<float,8> pair{1,-2,3,-4, 0,0,0,0};
+    auto s=Session::prepare_family(f.path,pair,g);
+    check(s.explain().contains(R"("input_binding":"canary_pair")"));
+    Row y{};
+    s.run(input,y);
+    check(y==answer);
+    rejects<std::invalid_argument>([&]{ (void)Session::prepare_family(f.path,input,g); });
+    std::ranges::copy(input,pair.begin()+4);
+    rejects<std::invalid_argument>([&]{ (void)Session::prepare_family(f.path,pair,g); });
+    pair.back()=std::numeric_limits<float>::infinity();
+    rejects<std::invalid_argument>([&]{ (void)Session::prepare_family(f.path,pair,g); });
 }
 void shared_capacity(const Fixture& f) {
     auto pool=std::make_shared<ResourcePool>(-1,1,0,0);
@@ -210,6 +280,8 @@ int main() {
     shared_capacity(f);
     auto lease=queued(f);
     check(std::ranges::equal(lease.values(),answer));
+    consumption(f);
+    family(f);
     strict(f);
     scheduled(f);
 }

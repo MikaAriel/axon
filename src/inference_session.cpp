@@ -28,17 +28,19 @@ struct Session::State {
     detail::ReleaseGate gate{};
     unsigned burst;
     unsigned pending{};
+    bool consuming{};
     std::vector<Stamp> submitted;
     // No resizing or I/O on the producer. Report overflow, never overwrite.
     std::vector<workload::Event> events;
     std::uint64_t seen{},refused{},misses{},uncertain{};
+    std::uint64_t consumed{},invalid{},max_consume_ns{};
     State(detail::Decision decision,const Goal& g)
         : d(std::move(decision)), deadline(g.deadline_ns),
           period(g.mode==Mode::strict ? g.period_ns : 0), burst(g.burst), submitted(d.slots), events(4096) {}
-    bool producer() const noexcept { return owner==std::this_thread::get_id(); }
+    bool producer() const noexcept { return owner==std::this_thread::get_id() && !consuming; }
     Time due(Time start) const noexcept { return deadline ? start+Ns(deadline) : Time::max(); }
-    bool record(Stamp stamp,bool failed,bool unknown=false,std::uint64_t queue=0) noexcept {
-        auto end=clock::now();
+    bool record(Stamp stamp,bool failed,bool unknown=false,std::uint64_t queue=0,
+                Time end=clock::now()) noexcept {
         uncertain+=unknown;
         const bool late=end>=stamp.deadline;
         misses+=failed || unknown || late;
@@ -76,6 +78,9 @@ Session Session::prepare(const std::filesystem::path& path,Input example,Goal go
 Session Session::prepare(const std::filesystem::path& path,Goal goal) {
     return Session(std::make_unique<State>(detail::plan(path,std::nullopt,goal),goal));
 }
+Session Session::prepare_family(const std::filesystem::path& path,Input canaries,Goal goal) {
+    return Session(std::make_unique<State>(detail::plan(path,std::nullopt,goal,std::nullopt,canaries),goal));
+}
 Session Session::prepare_cuda_checked(const std::filesystem::path& path,Goal goal,
                                       std::string expected_payload_sha256,Input references) {
     const detail::CudaReferences external{expected_payload_sha256,references};
@@ -108,14 +113,33 @@ result<task::SlotTicket> Session::submit(Time start,const context& ctx,Input x) 
     return ticket;
 }
 std::expected<DeadlineCompletion,status> Session::try_take() noexcept {
+    return collect(nullptr,nullptr);
+}
+std::expected<DeadlineCompletion,status> Session::collect(void* user,Consume consume) noexcept {
     auto& s=*state_;
     if (!s.producer()) return std::unexpected(status::invalid);
     if (!queued()) return std::unexpected(status::unavailable);
     auto completion=s.d.prepared->worker->try_take();
     if (completion) {
         --s.pending;
-        s.record(s.submitted[completion->ticket.index],!completion->outcome,
-                 completion->uncertain,completion->queue_ns);
+        const auto stamp=s.submitted[completion->ticket.index];
+        auto end=clock::now();
+        if (consume && completion->outcome && !completion->uncertain) {
+            const auto begin=end;
+            s.consuming=true;
+            const bool ok=consume(user,completion->outcome->values());
+            end=clock::now();
+            s.consuming=false;
+            s.max_consume_ns=std::max(s.max_consume_ns,ns(end-begin));
+            if (ok) ++s.consumed;
+            else {
+                ++s.invalid;
+                completion->outcome=std::unexpected(failure{status::invalid,delivery::replied});
+            }
+        }
+        completion->elapsed_ns=ns(end-stamp.start);
+        completion->delivery_late=s.record(stamp,!completion->outcome,completion->uncertain,
+                                           completion->queue_ns,end);
     }
     return completion;
 }
@@ -166,6 +190,9 @@ std::string Session::explain() const {
     out << s.d.json << R"(,"trace":{"seen":)" << s.seen << R"(,"recorded":)" << recorded
         << R"(,"dropped":)" << s.seen-recorded << R"(,"refused":)" << s.refused
         << R"(,"uncertain":)" << s.uncertain << R"(,"delivery_misses":)" << s.misses
+        << R"(,"offered":)" << s.seen+s.refused << R"(,"offer_misses":)" << s.misses+s.refused
+        << R"(,"app_consumed":)" << s.consumed << R"(,"app_invalid":)" << s.invalid
+        << R"(,"max_consume_ns":)" << s.max_consume_ns
         << R"(},"engine":)" << s.d.prepared->diagnostics() << '}';
     return out.str();
 }

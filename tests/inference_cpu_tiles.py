@@ -51,6 +51,13 @@ def exercise(folder):
     assert plan["kind"] == "cpu_tiles" and plan["tail_rows"] == 3
     assert plan["plan"]["packed_weight_bytes"] == w.nbytes
     assert direct["arena_bytes"] < whole["arena_bytes"]
+    peak = whole["arena_bytes"] + direct["arena_bytes"]
+    assert direct["reference_arena_bytes"] == whole["arena_bytes"]
+    assert direct["prepare_arena_bytes"] == peak
+    limited = [*flags, "--arena-bytes", str(direct["arena_bytes"])]
+    invoke(*limited, reject=True)
+    invoke(*limited, "--prepare-arena-bytes", str(peak - 1), reject=True)
+    assert invoke(*limited, "--prepare-arena-bytes", str(peak))["prepare_arena_bytes"] == peak
     for options in (["--cpu-threads=2"], ["--cpu-threads=0"], ["--cpu-threads=17"],
                     ["--cpu-tile-rows=0"], ["--cpu-tile-rows=260"], [*flags, "--cpu-threads=5"],
                     [*flags, "--arena-bytes=1"], [*flags, "--payload-sha256=" + "0" * 64]):

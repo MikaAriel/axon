@@ -171,8 +171,14 @@ class Execution(unittest.TestCase):
         def bind(runtime, arrays, order, changing, device, calls):
             setup, run = (700, 2_000) if device == "cpu" else (1_300, 200)
             advance(setup)
-            return Mock(_dest=self.x, selection=dict(device=device, binding_ns=setup),
-                        side_effect=lambda *args: advance(run))
+            dest = np.empty_like(self.x)
+
+            def execute(x, w):
+                advance(run)
+                dest[:] = product(x, w)
+                return dest
+
+            return Mock(_dest=dest, selection=dict(device=device, binding_ns=setup), side_effect=execute)
 
         with patch("_axon_runtime.perf_counter_ns", new=lambda: now), \
                 patch("_axon_runtime._Execution", new=bind), \
@@ -183,6 +189,111 @@ class Execution(unittest.TestCase):
                 self.assertEqual(plan.selection["cpu_projected_ns"], 700 + 10 * 2_000)
                 self.assertEqual(plan.selection["cuda_context_ns"], overhead)
                 self.assertEqual(plan.selection["cuda_projected_ns"], overhead + 1_300 + 10 * 200)
+
+                probe = plan.selection["probe"]
+                self.assertEqual(probe["checked_pairs"], 4 if overhead else 8)
+                self.assertEqual(probe["origin"], "local_cpu_cuda_probe")
+                self.assertEqual(probe["scope"], "same_plans_default_output")
+                self.assertEqual(probe["lifecycle"], "unmeasured")
+                self.assertEqual(probe["consumer"], "host_fp64_sum")
+                self.assertEqual(probe["validation"], "not_run" if overhead else "negated_first_argument")
+                json.dumps(plan.selection, allow_nan=False)
+
+    def test_auto_comparison_stays_out_of_the_execution_loop(self):
+        rt = axon.Runtime(device="auto", prepare_budget_us=2_000_000)
+        dest = np.empty_like(self.x)
+        fake = Mock(_dest=dest, selection=dict(device="cuda", binding_ns=10**12),
+                    side_effect=lambda frame: np.matmul(frame, self.w, out=dest))
+        with patch.object(axon.Runtime, "cuda", new_callable=PropertyMock), \
+                patch("_axon_runtime._CudaExecution", return_value=fake):
+            plan = rt.prepare_product(self.x, self.w, expected_calls=10)
+        self.assertEqual(plan.selection["device"], "cpu")
+        self.assertEqual(plan.selection["probe"]["checked_pairs"], 4)
+        expected = self.x @ self.w
+        self.assertIs(plan(self.x, out=self.x), self.x)
+        np.testing.assert_array_equal(self.x, expected)
+        self.assertEqual(fake.call_count, 4)
+
+    def test_auto_checks_cuda_against_native_cpu_before_publication(self):
+        # Equal sums can conceal errors in the final partial comparison block.
+        for dtype in ("f", "d"):
+            x = np.ones((8193, 2), dtype=dtype)
+            w = np.eye(2, dtype=dtype)
+            for failure in ("mismatch", "partial", "alias", "foreign"):
+                rt = axon.Runtime(device="auto", prepare_budget_us=2_000_000)
+                dest = x.view() if failure == "alias" else np.empty_like(x)
+
+                def execute(frame):
+                    dest[:-1] = frame[:-1]
+                    if failure == "mismatch":
+                        dest[-1] = (2, 0)
+                    return frame if failure == "foreign" else dest
+
+                fake = Mock(_dest=dest, selection=dict(device="cuda", binding_ns=1), side_effect=execute)
+                with self.subTest(dtype=dtype, failure=failure), \
+                        patch.object(axon.Runtime, "cuda", new_callable=PropertyMock), \
+                        patch("_axon_runtime._CudaExecution", return_value=fake):
+                    with self.assertRaisesRegex(RuntimeError, "expression probe"):
+                        rt.prepare_product(x, w, expected_calls=10)
+                    self.assertIsNone(rt.last_selection)
+                    np.testing.assert_array_equal(x, 1)
+                    if failure == "alias":
+                        fake.assert_not_called()
+
+    def test_auto_requires_fresh_cuda_win_and_preserves_aliased_inputs(self):
+        x = self.w
+        x.flags.writeable = False
+        for case in ("slower", "wrong", "timeout", "no_slot"):
+            rt = axon.Runtime(device="auto", prepare_budget_us=100)
+            now = 0
+            order_seen = []
+
+            def bind(runtime, arrays, order, changing, device, calls):
+                dest = np.empty_like(x)
+
+                def execute(left, right):
+                    nonlocal now
+                    order_seen.append(device)
+                    fresh = len(order_seen) > 8
+                    np.testing.assert_array_equal(left, -x if fresh else x)
+                    self.assertIs(right, x)
+                    dest[:] = left @ right
+                    now += 2000 if device == "cpu" else 200
+                    if fresh and device == "cuda":
+                        if case == "slower":
+                            now += 3000
+                        if case == "timeout":
+                            now += 100_000
+                        if case == "wrong":
+                            dest.fill(0)
+                    return dest
+
+                return Mock(_dest=dest, selection=dict(device=device, binding_ns=1), side_effect=execute)
+
+            allocation = rt._allocate if case != "no_slot" else Mock(side_effect=BlockingIOError())
+            with self.subTest(case=case), patch("_axon_runtime.perf_counter_ns", new=lambda: now), \
+                    patch("_axon_runtime._Execution", new=bind), patch.object(rt, "_allocate", allocation), \
+                    patch.object(axon.Runtime, "cuda", new_callable=PropertyMock):
+                def prepare():
+                    return rt.prepare(lambda left, right: left @ right, x, x, expected_calls=10)
+                if case == "wrong":
+                    with self.assertRaisesRegex(RuntimeError, "numerical mismatch"):
+                        prepare()
+                    self.assertIsNone(rt.last_selection)
+                    continue
+                plan = prepare()
+                self.assertEqual(plan.selection["device"], "cpu")
+                probe = plan.selection["probe"]
+                if case == "slower":
+                    self.assertEqual(probe["checked_pairs"], 8)
+                    self.assertEqual(order_seen[8:], ["cuda", "cpu", "cpu", "cuda"] * 2)
+                    self.assertEqual(plan.selection["cuda_projected_ns"], 32_001)
+                    self.assertEqual(probe["validation_samples_ns"][1], [3200] * 4)
+                else:
+                    reason = "time_budget" if case == "timeout" else "memory_budget"
+                    self.assertEqual(plan.selection["reason"], reason)
+                    self.assertEqual(probe["validation"], "incomplete")
+            np.testing.assert_array_equal(x, np.eye(3) * 2)
 
     def test_failed_slot_cannot_be_borrowed(self):
         from _axon_runtime import _HostChain

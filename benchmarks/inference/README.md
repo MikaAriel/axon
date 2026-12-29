@@ -18,6 +18,10 @@ For the [Session planner measurements](session.md), use `session.py`.
 This checks the actual installed runner, all three modes and a competing
 caller during calibration.
 
+For [paired fresh-process totals](total.md), run `python3 -m axon_session_total`.
+It times preparation through consumption of result N and checks the proposed
+policy in a separate set of alternating trials.
+
 Use [fixed-arrival replay](arrivals.md) to check a deadline and period,
 including bursts, rejected offers and a background throughput requirement.
 

@@ -272,7 +272,7 @@ PY
 ```sh
 profiles=$(mktemp -d)
 "$sdk/bin/axon_infer_session" demo.axir input.f32 output.f32 \
-  --device cpu --cpu-threads 2 --mode latency --profiles "$profiles"
+  --device cpu --cpu-threads 2 --mode latency --expected-calls 1024 --profiles "$profiles"
 ```
 
 변환 환경에서 모든 출력 원소를 대조할 수 있습니다.
@@ -301,6 +301,7 @@ int main() {
     using namespace std::chrono_literals;
     std::vector<float> x(4 * 16, 1.f);
     auto goal = Goal::for_latency(1ms);
+    goal.expected_calls = 1024;
     auto session = Session::prepare("demo.axir", x, goal);
     std::cout << session.explain() << '\n';
     auto y = session.make_output();
@@ -312,6 +313,19 @@ int main() {
 
 `1ms`는 후보 선택에 쓰는 목표입니다. `make_output()`은 호출자가 소유하는 버퍼를 할당하므로 반복문 밖에서 한 번 호출하세요. `Engine`에서도 같은 방법으로 출력을 준비할 수 있습니다. 입력 형상 자체를 검사하려면 `goal.input = {4, 16}`을 지정합니다.
 
+### CPU와 GPU를 비교할 때
+
+`--expected-calls`에는 준비한 모델을 몇 번 사용할지, `--samples`에는 한 번의 측정에서 처리할 요청 수를 넣습니다. 둘의 기본값은 각각 128입니다. 지연 모드는 준비 비용을 예상 호출 수로 나눠 비교합니다. GPU가 보여도 허용되는 CPU 타일과 스레드 수를 함께 비교합니다. `explain()`의 `evidence`와 `cache_drift`에서 전체 탐색, 저장 후보 재측정과 성능 저하 여부를 확인할 수 있습니다.
+
+준비와 결과 소비까지 포함한 [총시간 비교](benchmarks/inference/total.md)는 별도 프로세스에서 실행합니다. 아래 예시는 합성 입력으로 기본 CPU와 자동 선택을 비교합니다. 종료 코드 2는 채택 조건 미달입니다. 측정만으로 서비스 설정을 변경하지 않습니다.
+
+```sh
+PYTHONPATH="$sdk/share/axon" python3 -B -m axon_session_total demo.axir \
+  --binary "$sdk/bin/axon_infer_total" --calls 1024 --samples 8
+```
+
+공유 CPU의 합성 모델에서 자동 선택의 총시간은 8표본으로 준비했을 때 기본 CPU 대비 128건에서 2.446배, 1,024건에서 0.734배였습니다. 1,024건을 결합 CPU와 비교한 값은 1.043배였습니다. 각각 독립 검증 6쌍의 비율 중앙값입니다. 세 경우 모두 선택 경로가 달라져 자동 승인을 거절했습니다. 같은 모델의 256행·2스레드 고정 경로는 1,024건에서 결합 CPU 대비 0.698배로 통과했고 4,096건에서는 첫 비교의 p99 악화로 탈락했습니다. 물리 GPU 결과는 이 시험에 포함하지 않았습니다.
+
 ### 실행 경로와 메모리 선택
 
 - **CPU**는 `NumericPlan`과 `GraphPlan`을 사용합니다. AVX2/FMA 결합, 전치 생략, L2 크기에 맞춘 행 분할과 스레드 수를 [지원하는 형상에서 비교](docs/inference-cpu.ko.md)합니다. 마지막 사용이 끝난 중간 버퍼는 다음 연산에 재사용합니다.
@@ -320,6 +334,8 @@ int main() {
 - **TensorRT**는 `Session`의 자동 후보와 독립적입니다. 정적 2차원 FP32 입출력 한 쌍, 프로파일 하나, 보조 스트림이 없는 엔진을 사용합니다. `run()`은 장치 배열을 직접 연결하고 `run_pinned()`는 H2D, `enqueueV3`, D2H를 같은 스트림에서 처리합니다. 결과를 읽는 동안 덮어쓰기를 막고 완료가 불확실하면 슬롯을 격리합니다.
 
 ### 주기 요청과 지연 검증
+
+`try_submit_at`의 예정 시각부터 앱의 결과 처리까지 재려면 [`Session::try_consume`](docs/inference-session.ko.md#앱의-소비-시간)에서 복사나 집계를 수행합니다. 반환된 티켓과 성공 여부, `uncertain`, `late`, `delivery_late`를 확인한 뒤 결과를 사용하세요.
 
 위 예제와 같은 셸에서 다음 명령을 실행하면 5 ms마다 두 요청을 동시에 보냅니다. 각 요청의 예정 시각부터 5 ms 안에 결과를 소비하는지 검사합니다. `--concurrency`는 미회수 티켓 수의 상한입니다.
 
@@ -336,7 +352,7 @@ C++에서는 `Goal::strict_periodic({.period=5ms, .deadline=5ms, .concurrency=2,
 <details>
 <summary>모델별 자원 예산, SM 분할과 보장 범위</summary>
 
-- [`ResourcePool`과 `DeadlineService`](docs/inference-latency.ko.md)는 참여하는 모델의 인스턴스 수, 장치·pinned 메모리와 슬롯 사용을 제한합니다. CPU 중간 버퍼는 `--arena-bytes`로, IR 연산당 논리 연산량과 전송 크기는 `--max-work`와 `--max-dma-bytes`로 제한합니다. 드라이버와 라이브러리 내부 할당은 별도로 계측합니다.
+- [`ResourcePool`과 `DeadlineService`](docs/inference-latency.ko.md)는 참여하는 모델의 인스턴스 수, 장치·pinned 메모리와 슬롯 사용을 제한합니다. 실행 시 중간 버퍼는 `--arena-bytes`로, 검증 기준과 실행 후보가 동시에 쓰는 arena 합은 `--prepare-arena-bytes`로 제한합니다. IR 연산과 전송에는 `--max-work`와 `--max-dma-bytes`를 사용합니다. 가중치와 드라이버 내부 할당 등은 arena 한도에서 제외됩니다.
 - 단일 고정 가중치 행렬곱은 전경·배경의 실제 SM 수와 스트림 소속을 확인하고 스트림별 cuBLAS 작업 공간을 확보합니다. 배경 DMA는 `chunk_bytes`와 `chunks_per_wait`로 선행 제출량을 제한합니다. 전용 큐, Green Context 또는 분할 전송을 쓰는 경로에서는 [그래프 재생을 허용하지 않습니다](docs/inference-latency.ko.md#실행-경로-선택).
 - Green Context로 SM을 나눠도 L2, HBM, PCIe와 복사 엔진을 공유합니다. 스트림 우선순위는 DMA에 적용되지 않으며 실행 중인 작업을 선점하지 않습니다. `--affinity`는 CPU 고정을, `--require-rt-kernel`은 PREEMPT_RT 확인을 요청합니다. `SCHED_DEADLINE`을 자동으로 적용하지 않습니다. [Triton 언어의 AOT 시험과 NVIDIA Triton Inference Server](docs/inference-latency.ko.md#두-가지-triton의-적용-범위)는 별개이며 자동 실행 경로에 포함하지 않았습니다.
 

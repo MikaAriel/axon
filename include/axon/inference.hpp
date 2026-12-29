@@ -56,6 +56,9 @@ struct Options {
     bool require_linear_bias{}; // require at least one actual fused CUDA bias
     std::size_t cpu_tile_rows{}; // 0 = whole graph, otherwise independent row blocks
     unsigned cpu_threads{1};    // includes the caller, requires blocks for >1
+    // Nonzero caps concurrent backend arenas, including the unfused reference.
+    // Zero preserves the per-backend arena_limit during verification.
+    std::size_t prepare_arena_limit{};
 };
 
 // One synchronous caller per lane. The packed FP32 input and output must
@@ -81,6 +84,7 @@ public:
         return std::vector<float>(output().size());
     }
     [[nodiscard]] std::size_t arena_bytes() const;
+    [[nodiscard]] std::size_t prepare_arena_bytes() const;
     [[nodiscard]] std::string diagnostics() const;
     [[nodiscard]] bool replay_requested() const noexcept;
     void run(std::span<const float> input, std::span<float> output);

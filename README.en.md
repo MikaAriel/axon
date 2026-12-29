@@ -365,6 +365,8 @@ PY
 
 In C++, include [`<axon/inference_session.hpp>`](include/axon/inference_session.hpp). With `std::chrono_literals`, pass `axon::inference::Goal::for_latency(1ms)` to `Session::prepare` for a 1 ms target. Allocate `auto output = session.make_output();` once and reuse it with `session.run(input, output)`.
 
+Use `Goal::expected_calls` or `--expected-calls` for calls per preparation and `--samples` for calibration window size. Both default to 128. [Fresh-process comparisons](benchmarks/inference/total.md) include preparation and consumption of all outputs. For scheduled requests, `Session::try_consume` times the application callback and reports `delivery_late` separately from worker completion. These checks provide empirical evidence under the tested load.
+
 On one AVX2/FMA CPU thread, reading K directly avoided a transpose in [synthetic grouped attention](benchmarks/inference/grouped.md). The benefit depended on the shape. Each range covers the p50s of two rounds, including the sum of all output values.
 
 | Groups × tokens × width | Default p50 | Direct read p50 | Scratch saved |

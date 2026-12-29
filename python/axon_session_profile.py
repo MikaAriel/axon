@@ -62,14 +62,17 @@ def _window(w, count):
             "incomplete or inconsistent CPU window")
 
 
-def _inspect(row, count, graph, shape, synthetic):
+def _inspect(row, count, graph, shape, synthetic, expected_calls=128):
     info = row["explain"]
     binding = info["binding"]
     key = policy.workload_key(**binding)
     require(info["schema"] == "axon.inference.session.v1" and key == info["key"]
             and binding["app"] == "inference.session" and binding["version"] == 1
             and binding["graph"] == graph and binding["dtype"] == "f32"
-            and binding["shape"] == shape and binding["calls"] == count,
+            and binding["shape"] == shape and binding["calls"] == expected_calls
+            and info["samples"] == count and info["expected_calls"] == expected_calls
+            and info["input_binding"] == "example" and info["consumer"] == "host_fp64_sum"
+            and info["evidence"] == "measured_survey" and info["total_measured"] is False,
             "session workload mismatch")
     require(row["synthetic"] is synthetic and row["async"] is False and row["queued"] is False
             and row["deadline_miss"] is False and type(row["checksum"]) in (int, float)
@@ -117,17 +120,18 @@ def _inspect(row, count, graph, shape, synthetic):
     return key, selected, candidates
 
 
-def profile(model, *, binary, profiles, input_path=None, samples=128, contention="solo",
+def profile(model, *, binary, profiles, input_path=None, samples=128, expected_calls=128, contention="solo",
             ttl_seconds=3600, apply=None, output=None):
     """Measure and optionally publish one exact adaptive profile. Never accept saved timings."""
     require(integer(samples, 100) and samples <= policy.MAX_EVENTS, "expected 100..4096 samples")
+    require(integer(expected_calls, 1), "invalid expected calls")
     require(integer(ttl_seconds, 1) and ttl_seconds <= policy.MAX_TTL, "invalid profile TTL")
     require(type(contention) is str and contention.strip() and len(contention.encode()) <= 512,
             "invalid contention label")
     root = Path(profiles).absolute()
     # Check the same storage contract even when no alternative is available.
     os.close(policy._open_root(root))
-    limits = dict(calls=samples, pinned_bytes=0, device_bytes=0)
+    limits = dict(calls=expected_calls, pinned_bytes=0, device_bytes=0)
     if output is not None:
         require(apply is not None and input_path is not None, "--output requires --apply and --input")
         output = Path(output).absolute()
@@ -144,7 +148,8 @@ def profile(model, *, binary, profiles, input_path=None, samples=128, contention
         result = Path(tmp) / "result.f32"
         if input_path is not None:
             cmd.extend([Path(input_path).resolve(strict=True), result])
-        cmd.extend(["--no-cpu-tiles", "--mode", "latency", "--samples", str(samples), "--contention", contention])
+        cmd.extend(["--no-cpu-tiles", "--mode", "latency", "--samples", str(samples),
+                    "--expected-calls", str(expected_calls), "--contention", contention])
         if apply is not None:
             cmd.extend(["--require-key", apply, "--require-route", "cpu-fused"])
         run = subprocess.run(cmd, env=ENV, cwd=tmp, capture_output=True, umask=0o077)
@@ -154,7 +159,7 @@ def profile(model, *, binary, profiles, input_path=None, samples=128, contention
                     raise ValueError(message)
             raise ValueError("native CPU session failed")
         row = json.loads(run.stdout, object_pairs_hook=_unique)
-        key, selected, candidates = _inspect(row, samples, graph, shape, input_path is None)
+        key, selected, candidates = _inspect(row, samples, graph, shape, input_path is None, expected_calls)
         require(apply is None or apply == key, "required session key mismatch")
         if input_path is not None:
             require(result.stat().st_size == output_bytes, "output length mismatch")
@@ -205,7 +210,8 @@ def _decide(root, key, selected, candidates, limits, ttl_seconds, applying):
                            mode="apply", **limits)
     require(route == (winner or "cpu"), "adaptive receipt failed to resolve")
     status = "applied" if applying else "approved" if winner else "control"
-    return dict(key=key, selected=selected, samples=limits["calls"], decisions=decisions, window_ids=ids,
+    return dict(key=key, selected=selected, samples=candidates[0]["rounds"][0]["n"],
+                expected_calls=limits["calls"], decisions=decisions, window_ids=ids,
                 status=status, reason=reason, published=status == "approved",
                 resolved=route, activated=applying)
 
@@ -219,6 +225,7 @@ if __name__ == "__main__":
     cli.add_argument("--apply", metavar="KEY", help="require an approved key and fresh CPU fusion win")
     cli.add_argument("--output", type=Path, help="new packed FP32 file with --apply and --input")
     cli.add_argument("--samples", type=int, default=128)
+    cli.add_argument("--expected-calls", type=int, default=128)
     cli.add_argument("--contention", default="solo")
     cli.add_argument("--ttl-seconds", type=int, default=3600)
     try:

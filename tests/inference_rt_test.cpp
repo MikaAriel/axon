@@ -125,6 +125,8 @@ void admission() {
     for (Ticket t : {first,second}) {
         auto done=take(service);
         check(done.ticket==t && done.outcome && !done.uncertain && !done.late);
+        check(!done.delivery_late && done.elapsed_ns>=done.queue_ns+done.service_ns &&
+              done.publish_begin<=axon::clock::now());
         check(std::ranges::equal(done.outcome->values(),std::array{1.f,2.f,0.f,4.f}));
         check(service.cancel(t).error().reason==status::invalid);
     }
@@ -199,6 +201,7 @@ void crossing() {
         if (a.outcome && !a.late) { window=std::chrono::nanoseconds(a.service_ns/3); continue; }
         if (!a.outcome || !second || !stopped) { window*=2; continue; }
         check(a.late);
+        check(a.delivery_late && b->delivery_late);
         check(a.ticket==*first && a.uncertain && !race && race.error().sent==delivery::uncertain);
         check(a.outcome->values().size()==x.size() && a.outcome->values().front()>0.f);
         check(b->ticket==*second && !b->late && !b->uncertain && !b->outcome);

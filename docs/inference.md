@@ -296,6 +296,10 @@ invalid shapes, slices, operands, weights and unsupported exports.
   maximum. No ordinary graph rewrites apply to this mode.
 * The default CPU mixed-graph arena and CUDA device budget are each 1 GiB.
   The default pin budget is 256 MiB. Adjust `Options` before loading.
+  Use `--prepare-arena-bytes` (`Options::prepare_arena_limit` or
+  `Goal::prepare_arena_bytes`) for a combined cap on concurrently live
+  reference and candidate arenas. The serving lane must still fit
+  `--arena-bytes`. With no combined cap, both use that limit separately.
   `arena_bytes()` covers CPU intermediate and transpose scratch or the
   reserved compact GraphPlan payload. GraphPlan charges metadata to its
   budget too. For CUDA chains it covers the intermediates checked after
@@ -395,10 +399,17 @@ remain available. Allocate `auto y = session.make_output();` before the
 loop and reuse it with `session.run(x, y);`. The caller owns the buffer.
 Linking `axon::inference` also exposes the session API through `<axon/axon.hpp>`.
 
+Set `goal.expected_calls` to the number of calls per prepared engine.
+`goal.samples` controls measurement window size. Both default to 128.
+Latency ranking amortizes setup over the former. Target checks use actual
+latencies. An eligible CPU tile can compete even when an idle GPU is present.
+For a direct measurement including search overhead and all consumed results,
+use [axon_session_total](../benchmarks/inference/total.md).
+
 ```sh
 profiles=$(mktemp -d)
 sdk/bin/axon_infer_session demo.axir input.f32 measured.f32 \
-  --mode latency --latency-us 1000 --profiles "$profiles"
+  --mode latency --latency-us 1000 --expected-calls 1024 --profiles "$profiles"
 sdk/bin/axon_infer_session demo.axir --shape 4x16 --mode strict \
   --deadline-us 100000 --concurrency 2 --async --trace result.jsonl
 ```
@@ -411,6 +422,13 @@ or the single-producer `try_submit(x)` and `try_take()` pair on queued
 sessions. Keep successful results leased until consumption. Profiling,
 printing diagnostics and destruction belong outside the deadline.
 
+`prepare_family(model, canaries, goal)` accepts two distinct, finite FP32
+inputs packed consecutively (`--canaries FILE`). This explicitly binds the
+profile to both ordered examples independently of the subsequent request.
+The default key still binds the exact example. If both recheck windows
+exceed the saved p50 or p99 by over 25%, the planner expands the shortlist
+and reports `cache_drift`. Scheduled validation always checks all candidates.
+
 Specifying both a deadline and a period enables [fixed-arrival
 qualification](../benchmarks/inference/arrivals.md). The planner replays
 every scheduled request, checks the background delivery floor, validates
@@ -418,6 +436,12 @@ each candidate on freshly prepared engines and confirms the serving
 instance. Catch `inference::NotQualified` and inspect `explain()` when no
 route passes. For a delayed producer, use `try_submit_at(arrival, x)` to
 keep the original absolute deadline.
+`try_consume(callback)` measures until a synchronous `noexcept` callback
+returns a validity flag. It skips failed and uncertain outputs. Confirm the
+ticket, success, certainty, worker `late` and `delivery_late` before taking
+action. Strict scheduled reservation sums measured stage maxima after
+removing only demonstrated overlap with older requests. Producer lag
+already reduces the time remaining at admission.
 
 CPU is the default. CUDA enumeration requires explicit permission, a
 single full UUID and an idle-device check. A required SM split fails

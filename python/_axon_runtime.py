@@ -205,10 +205,46 @@ class _CudaExecution:
             self._lock.release()
 
 
+def _probe_pairs(plans, outputs, args, stop, probe, *, reverse=False):
+    """Time host-visible results. Check each pair outside its sample, inside the budget."""
+    timings = [[], []]
+    reference, candidate = (out.reshape(-1) for out in outputs)
+    # Match the native ArrayContext calibration tolerance. Chunk the comparison
+    # to avoid allocating full-size temporary arrays for large outputs.
+    eps = 2e-4 if reference.dtype == np.float32 else 1e-10
+    for j in range(4):
+        first = (j + reverse) % 2
+        for k in (first, 1 - first):
+            outputs[k].fill(np.nan)  # a skipped or partial write must fail
+            before = perf_counter_ns()
+            if before >= stop:
+                return None
+            result = plans[k](*args)
+            if result is not outputs[k]:
+                raise RuntimeError("expression probe returned unexpected storage")
+            checksum = result.sum(dtype=np.float64)
+            timings[k].append(perf_counter_ns() - before)
+            if not np.isfinite(checksum):
+                raise RuntimeError("non-finite expression probe result or sum")
+        for offset in range(0, reference.size, 16384):
+            block = slice(offset, offset + 16384)
+            if not np.allclose(candidate[block], reference[block], rtol=eps, atol=eps):
+                raise RuntimeError("CUDA expression probe numerical mismatch")
+        probe["checked_pairs"] += 1
+        if perf_counter_ns() >= stop:
+            return None
+    return timings
+
+
 def _choose(rt, arrays, order, changing, calls, start):
     cpu = _Execution(rt, arrays, order, changing, "cpu", calls)
     micros, limit = rt._budgets
     stop = start + (micros or 50000) * 1000
+    # This is a local dispatch estimate, never an independent lifecycle qualification.
+    probe = dict(origin="local_cpu_cuda_probe", scope="same_plans_default_output",
+                 lifecycle="unmeasured", consumer="host_fp64_sum", budget_us=micros or 50000,
+                 checked_pairs=0, validation="not_run")
+    cpu.selection["probe"] = probe
     size = sum(a.nbytes for a in arrays)
     size += sum(arrays[order[0]].shape[0] * arrays[i].shape[1] * arrays[i].itemsize for i in order[1:])
     def fallback(reason):
@@ -248,27 +284,50 @@ def _choose(rt, arrays, order, changing, calls, start):
         if not workspace_exhausted(exc):
             raise
         return fallback("memory_budget")
+    # The slot binding is provisional until both plans have passed the checks.
+    rt.last_selection = None
+    plans = cpu, gpu
+    outputs = cpu._dest, gpu._dest
+    shape = arrays[order[0]].shape[0], arrays[order[-1]].shape[1]
+    for k, dest in enumerate(outputs):
+        _matrix(dest, shape, arrays[0].dtype, True)
+        if any(np.shares_memory(dest, a) for a in arrays + outputs[:k]):
+            raise RuntimeError("expression probe requires disjoint output storage")
     args = tuple(arrays[i] for i in changing)
-    timings = [[], []]
-    for j in range(4):
-        for k in (j % 2, 1 - j % 2):
-            plan = (cpu, gpu)[k]
-            before = perf_counter_ns()
-            if before >= stop:
-                return fallback("time_budget")
-            plan(*args)
-            timings[k].append(perf_counter_ns() - before)
-    if perf_counter_ns() >= stop:
+    timings = _probe_pairs(plans, outputs, args, stop, probe)
+    if timings is None:
         return fallback("time_budget")
-    projected = [p.selection["binding_ns"] + t[0] + median(t[1:]) * (calls - 1)
-                 for p, t in zip((cpu, gpu), timings)]
-    # The initial context lookup precedes GPU binding. Include it once
-    # in the cold projection, and only charge lookup time on later binds.
-    projected[1] += context_ns
+
+    def project(samples):
+        # Charge context creation or lookup exactly once per projected route.
+        return [p.selection["binding_ns"] + (context_ns if i else 0)
+                + t[0] + median(t[1:]) * (calls - 1)
+                for i, (p, t) in enumerate(zip(plans, samples))]
+
+    projected = project(timings)
+    if projected[1] <= .95 * projected[0]:
+        # Confirm a proposed GPU win in reverse order with a fresh, private
+        # first argument. Never modify shared or read-only caller storage.
+        probe["validation"] = "incomplete"
+        try:
+            changed = rt._allocate(args[0].shape, args[0].dtype, optional=True)
+        except (MemoryError, BlockingIOError):
+            return fallback("memory_budget")
+        if any(np.shares_memory(changed, a) for a in arrays + outputs):
+            raise RuntimeError("expression probe requires private validation input")
+        np.negative(args[0], out=changed)
+        fresh = _probe_pairs(plans, outputs, (changed, *args[1:]), stop, probe, reverse=True)
+        if fresh is None:
+            return fallback("time_budget")
+        # Require the slower CUDA estimate to beat the faster CPU estimate.
+        checked = project(fresh)
+        projected = [min(projected[0], checked[0]), max(projected[1], checked[1])]
+        probe.update(validation="negated_first_argument", validation_samples_ns=fresh,
+                     projection="min_cpu_max_cuda")
     winner = gpu if projected[1] <= .95 * projected[0] else cpu
     winner.selection.update(reason="measured", cpu_projected_ns=projected[0],
                             cuda_projected_ns=projected[1], cuda_context_ns=context_ns,
-                            samples_ns=timings)
+                            samples_ns=timings, probe=probe)
     return winner
 
 
