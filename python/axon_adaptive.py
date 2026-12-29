@@ -519,6 +519,7 @@ def rollback_total(root, key, state, *, mode="off"):
 def analyze(events, *, seen, dropped, transient=(), copy_ns=None):
     """Analyze a complete, serialized workload::write_json stream at a safe point.
 
+    A homogeneous Session stream reports ordered deliveries including queue time.
     transient explicitly grants scratch eligibility to (id, generation) pairs.
     copy_ns maps exact (CUDA ordinal, dirty bytes) to measured transfer times.
     No allocations are rebound and no device work is submitted.
@@ -527,6 +528,28 @@ def analyze(events, *, seen, dropped, transient=(), copy_ns=None):
         return _analyze(events, seen, dropped, transient, copy_ns)
     except (KeyError, AttributeError, TypeError) as exc:
         raise ValueError("malformed workload event") from exc
+
+
+def _inference_stream(events):
+    previous_start = previous_end = misses = 0
+    signature, elapsed = [], []
+    for i, e in enumerate(events, 1):
+        start, end, queue, deadline = (e[k] for k in ("begin_ns", "end_ns", "queue_ns", "deadline_ns"))
+        rows, cols, device = (e[k] for k in ("rows", "columns", "device"))
+        require(all(integer(e[k], 1) for k in ("kind", "sequence", "correlation", "op", "bits", "bytes"))
+                and e["kind"] == 5 and e["sequence"] == e["correlation"] == i and e["op"] == 1
+                and e["failed"] is False and all(integer(t) for t in (start, end, queue, deadline))
+                and previous_start <= start-queue and start <= end and previous_end <= end,
+                "failed or reordered inference delivery")
+        require(integer(rows, 1) and integer(cols, 1) and rows*cols <= 2**28
+                and e["bits"] == 32 and e["bytes"] == rows*cols*4
+                and type(device) is int and -1 <= device <= 2**31-1, "invalid inference layout")
+        previous_start, previous_end = start-queue, end
+        signature.append([5, rows, cols, 32, device, deadline])
+        elapsed.append(end-previous_start)
+        misses += bool(deadline and elapsed[-1] >= deadline)
+    return dict(graph=digest(signature), buffers=[], dependencies=[], reuse_distances=[],
+                dirty=[], alias_hints=[], prefetch_hints=[], delivery_ns=elapsed, misses=misses)
 
 
 def _analyze(events, seen, dropped, transient, copy_ns):
@@ -541,6 +564,11 @@ def _analyze(events, seen, dropped, transient, copy_ns):
     require(type(costs) is dict and len(costs) <= MAX_EVENTS and all(
         type(k) is tuple and len(k) == 2 and integer(k[0]) and integer(k[1], 1) and integer(v, 1)
         for k, v in costs.items()), "invalid transfer costs")
+    if events[0]["kind"] == 5:
+        # Session traces are ordered at collection. Queued requests can overlap.
+        # Opaque inference events grant no access to intermediate buffers.
+        require(not scratch and not costs, "no inference scratch or prefetch hints")
+        return _inference_stream(events)
     buffers, slots, generations = [], {}, {}
     edges, reuse, dirty, prefetch, signature = [], [], [], [], []
     writers, readers, patches = {}, {}, {}

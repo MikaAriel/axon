@@ -131,8 +131,12 @@ __device__ void rows(int op, const T *a, const T *b, const T *c, T *out,
     for (int j=tid; j<n; j+=threads) {
         T x = a[j];
         if (op==AXON_OP_ADD) y[j] = x+b[at+j];
+        else if (op==AXON_OP_MUL) y[j] = x*b[at+j];
         else if (op==AXON_OP_ADD_BIAS) y[j] = x+b[j];
         else if (op==AXON_OP_RELU) y[j] = x < 0 ? T(0) : x;
+        else if (op==AXON_OP_TANH) y[j] = tanh(x);
+        else if (op==AXON_OP_SIGMOID) y[j] = T(1)/(T(1)+exp(-x));
+        else if (op==AXON_OP_SOFTPLUS) y[j] = x>T(20) ? x : log1p(exp(x));
         else if (op==AXON_OP_SILU) y[j] = x/(1+exp(-x));
         else y[j] = T(0.5)*x*(1+erf(x*T(0.7071067811865475244)));
     }
@@ -141,6 +145,167 @@ __device__ void rows(int op, const T *a, const T *b, const T *c, T *out,
     int m, int n, int width, T eps, T scale, int round_add) {rows(op,a,b,c,y,m,n,width,eps,scale,round_add);}
 ROWS(float,rows32)
 ROWS(double,rows64)
+
+// At most 32 inputs per row. The original block reduction's other seven
+// warps contain only identities. Keep its first warp's exact combine order.
+template<int op, class T>
+__device__ __forceinline__ T warp_reduce(T v) {
+    for (int step=16; step; step/=2)
+        v=combine(v,__shfl_down_sync(0xffffffffu,v,step),op);
+    return __shfl_sync(0xffffffffu,v,0);
+}
+
+template<int op>
+__device__ __forceinline__ void warp_row(const float* a, const float* b, const float* c,
+                                        float* y, unsigned m, unsigned n, float eps, float scale) {
+    const unsigned row=blockIdx.x*4+threadIdx.x/32;
+    if (row>=m) return; // A whole warp leaves together, never a partial mask.
+    const unsigned lane=threadIdx.x%32, at=row*n;
+    const bool live=lane<n;
+    const float x=live ? a[at+lane] : 0.f;
+    if constexpr (op==AXON_OP_SUM) {
+        const float sum=warp_reduce<AXON_OP_SUM>(0.f+x);
+        if (!lane) y[row]=sum;
+    } else if constexpr (op==AXON_OP_SOFTMAX) {
+        const float high=warp_reduce<AXON_OP_MAX>(live ? x*scale : -__int_as_float(0x7f800000));
+        const float e=live ? exp(x*scale-high) : 0.f;
+        const float denom=warp_reduce<AXON_OP_SUM>(e);
+        if (live) y[at+lane]=e/denom;
+    } else if constexpr (op==AXON_OP_LAYER_NORM) {
+        const double anchor=double(a[at])+0.;
+        const double delta=live ? (double(x)+0.)-anchor : 0.;
+        const double mean_delta=warp_reduce<AXON_OP_SUM>(0.+delta)/n;
+        const double centered=delta-mean_delta;
+        const double square=warp_reduce<AXON_OP_SUM>(live ? centered*centered : 0.);
+        const double inv=1./sqrt(square/n+eps);
+        if (live) {
+            double value=centered*inv;
+            if (b) value*=b[lane];
+            if (c) value+=c[lane];
+            y[at+lane]=float(value);
+        }
+    }
+}
+#define WARP_ROW(F, OP) extern "C" __global__ void F(const float* a, const float* b, const float* c, \
+    float* y, unsigned m, unsigned n, float eps, float scale) { warp_row<OP>(a,b,c,y,m,n,eps,scale); }
+WARP_ROW(warp_sum,AXON_OP_SUM)
+WARP_ROW(warp_softmax,AXON_OP_SOFTMAX)
+WARP_ROW(warp_layer_norm,AXON_OP_LAYER_NORM)
+#undef WARP_ROW
+
+// Shift by the first element before computing moments, so identical rows
+// have exactly zero variance even at large offsets. Scale the spread and
+// epsilon together to keep the FP32 sum of squares in a safe range.
+extern "C" __global__ void warp_layer_norm_fp32(const float* a, const float* b, const float* c,
+                                               float* y, unsigned m, unsigned n, float eps, float scale) {
+    const unsigned row=blockIdx.x*4+threadIdx.x/32;
+    if (row>=m) return;
+    const unsigned lane=threadIdx.x%32, at=row*n;
+    const bool live=lane<n;
+    const float delta=live ? a[at+lane]-a[at] : 0.f;
+    const float radius=warp_reduce<AXON_OP_MAX>(fabsf(delta));
+    if (isfinite(radius)) {
+        // max(radius, sqrt(eps)) is positive and normal. Subtract its
+        // biased exponent from twice the FP32 bias for a reciprocal power
+        // of two. Clamp to the smallest normal factor for the top binade.
+        const float bound=fmaxf(radius,sqrtf(eps));
+        const unsigned exponent=__float_as_uint(bound)>>23;
+        const float factor=__uint_as_float((254u-min(exponent,253u))<<23);
+        const float scaled=delta*factor;
+        const float mean=warp_reduce<AXON_OP_SUM>(scaled)/n;
+        const float centered=live ? scaled-mean : 0.f;
+        const float variance=warp_reduce<AXON_OP_SUM>(centered*centered)/n;
+        const float denom=variance+(eps*factor)*factor;
+        const float normalized=centered/sqrtf(denom);
+        const float product=live && b ? normalized*b[lane] : normalized;
+        const float result=live && c ? product+c[lane] : product;
+        const bool valid=denom>0.f && isfinite(denom) && isfinite(normalized) &&
+                         isfinite(product) && isfinite(result);
+        if (__all_sync(0xffffffffu,valid)) {
+            if (live) y[at+lane]=result;
+            return;
+        }
+    }
+    // An overflowing difference or affine term invalidates the whole
+    // row. No lane has written to y before this uniform recomputation.
+    warp_row<AXON_OP_LAYER_NORM>(a,b,c,y,m,n,eps,scale);
+}
+
+// Flatten adjacent rows into one coalesced range. Compile a distinct entry
+// per op so no normalization, reduction or dynamic dispatch executes here.
+template<int op>
+__device__ __forceinline__ void pointwise(const float* a, const float* b, float* y,
+                                         unsigned count, unsigned cols) {
+    const unsigned i=blockIdx.x*blockDim.x+threadIdx.x;
+    if (i>=count) return;
+    const float x=a[i];
+    if constexpr (op==AXON_OP_ADD_BIAS) y[i]=x+b[i%cols];
+    else if constexpr (op==AXON_OP_ADD) y[i]=x+b[i];
+    else if constexpr (op==AXON_OP_MUL) y[i]=x*b[i];
+    else if constexpr (op==AXON_OP_SILU) y[i]=x/(1+exp(-x));
+    else if constexpr (op==AXON_OP_SIGMOID) y[i]=1.f/(1.f+exp(-x));
+    else if constexpr (op==AXON_OP_SOFTPLUS) y[i]=x>20.f ? x : log1p(exp(x));
+    else if constexpr (op==AXON_OP_RELU) y[i]=x<0.f ? 0.f : x; // preserve -0 and NaN
+    else if constexpr (op==AXON_OP_TANH) y[i]=tanh(x);
+}
+#define COMPACT(F, OP) extern "C" __global__ void F(const float* a, const float* b, float* y, \
+    unsigned count, unsigned cols) { pointwise<OP>(a,b,y,count,cols); }
+COMPACT(compact_add_bias,AXON_OP_ADD_BIAS)
+COMPACT(compact_add,AXON_OP_ADD)
+COMPACT(compact_mul,AXON_OP_MUL)
+COMPACT(compact_silu,AXON_OP_SILU)
+COMPACT(compact_sigmoid,AXON_OP_SIGMOID)
+COMPACT(compact_softplus,AXON_OP_SOFTPLUS)
+COMPACT(compact_relu,AXON_OP_RELU)
+COMPACT(compact_tanh,AXON_OP_TANH)
+#undef COMPACT
+
+// One thread per packed result element. The host validates dimensions,
+// products and offsets before launch. Sources can share storage, y cannot.
+extern "C" __global__ void packed32(unsigned op, const float *a, const float *b, const float *c,
+                                    float *y, int count, int rows, int cols, int width, int groups,
+                                    int offset, int b_rows, int b_cols) {
+    const int i=blockIdx.x*blockDim.x+threadIdx.x;
+    if (i>=count) return;
+    const int row=i/width, col=i%width;
+    switch (op) {
+    case AXON_OP_RESHAPE:
+        y[i]=a[i];
+        break;
+    case AXON_OP_SLICE_COLS:
+        y[i]=a[row*cols+offset+col];
+        break;
+    case AXON_OP_REPEAT_ROWS:
+        y[i]=a[i%(rows*cols)];
+        break;
+    case AXON_OP_BATCH_TRANSPOSE:
+        // Output (group, feature, sample) from (group, sample, feature).
+        y[i]=a[((row/cols)*width+col)*cols+row%cols];
+        break;
+    case AXON_OP_SWAP_GROUPS:
+        y[i]=a[((row%groups)*(rows/groups)+row/groups)*cols+col];
+        break;
+    case AXON_OP_BROADCAST_MUL:
+    case AXON_OP_BROADCAST_ADD: {
+        const float v=b[(row/groups%b_rows)*b_cols+(b_cols==1 ? 0 : col)];
+        y[i]=op==AXON_OP_BROADCAST_MUL ? a[i]*v : a[i]+v;
+        break;
+    }
+    case AXON_OP_WHERE_COLS:
+        y[i]=c[col]!=0 ? a[i] : b[i];
+        break;
+    case AXON_OP_SLICE_ROWS:
+        y[i]=a[offset*cols+i];
+        break;
+    case AXON_OP_GROUP_SUM: {
+        double sum=0;
+        for (int j=0; j<groups; ++j)
+            sum+=a[(row*groups+j)*cols+col];
+        y[i]=float(sum);
+        break;
+    }
+    }
+}
 
 // Coalesce both reads and writes. Padding the column stride by one
 // avoids a full-warp bank conflict when the tile is read transposed.

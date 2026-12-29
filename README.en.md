@@ -25,6 +25,7 @@
   <a href="#python-and-numpy">Python</a> ·
   <a href="#modules">Modules</a> ·
   <a href="#memory-layout-and-execution-order">Memory and execution order</a> ·
+  <a href="#model-inference-and-memory-reuse">Inference</a> ·
   <a href="#cuda-data-transfers">CUDA</a> ·
   <a href="#heterogeneous-and-distributed-execution">Heterogeneous and distributed execution</a> ·
   <a href="#build">Build</a> ·
@@ -45,6 +46,9 @@
 |---|---|---|
 | Evaluate the same expression on new NumPy arrays | [`rt.prepare(lambda x, w: x @ w, …)`](#python-and-numpy) | Operation order, workspace and selected constants |
 | Update values in fixed arrays | [`rt.prepare_matmul`](#fixed-buffers-and-fft), `rt.prepare_chain` | Input and output bindings, intermediate buffers |
+| Run a static FP32 model in C++ | [`inference::Engine` and AXIR export](docs/inference.md) · [Packed graphs and CUDA checks](docs/inference.md#packed-tensor-graphs) · [Benchmarks](benchmarks/inference/) | Resident weights and buffers shared across disjoint lifetimes |
+| Bound model resources and request queues | [Deadline service](docs/inference.md#resource-contracts-and-request-deadlines) · [Mixed-load measurements](benchmarks/inference/latency.md) | Checked SM partitions, bounded bulk copies and leased results |
+| Select an inference plan for a latency goal | [Session API](docs/inference.md#prepare-a-session) · [CPU measurements](benchmarks/inference/session.md) | Probe capabilities, compare two windows, revalidate profiles and limit admission |
 | Process frames at regular intervals in C++ | [`Runtime::prepare_gemv`](#cpp-sdk), [`SlotWorker`](docs/rt-slots.ko.md) | Numerical plans, fixed slots and memory pools |
 | Keep weights on the GPU while changing inputs | [`rt.prepare_cuda_slots`](#cuda-data-transfers) | GPU arrays, transfer buffers and execution streams |
 | Send requests between processes or servers | [`Peer`, `Server`](#transport) | Request slots and channels |
@@ -191,6 +195,7 @@ The first two values are `[14.0, 32.0]` on the first pass and `[10.0, 28.0]` on 
 | [Memory](include/axon/memory.hpp) | `Pool`, `Arena`, `Frame` | Preallocate blocks by size class, reuse objects and frames, and batch returns across threads |
 | [Numerical computing](include/axon/numeric.hpp) | `NumericPlan`, `NumericBatchPlan` | Matrix–vector and matrix–matrix products with AXON SIMD kernels, OpenBLAS or oneMKL. Forward and inverse real and complex FFTs with AXON or oneMKL |
 | [Arrays and graphs](docs/arrays.ko.md) | `ArrayContext`, `ArrayPlan` | Manage CPU and CUDA arrays, allocate pinned host and GPU memory, and reuse intermediate buffers across operations |
+| [Inference](#model-inference-and-memory-reuse) | `inference::Engine`, `inference::Session` | Prepare static FP32 graphs, select measured CPU or CUDA plans and apply resource limits |
 | [Real-time tasks](docs/rt-slots.ko.md) | `PeriodicTimer`, `SlotWorker` | Schedule periodic work, submit jobs and collect results through fixed slots, pin threads to CPUs, and lock memory |
 | [Local communication](docs/local-pipeline.ko.md) | `LocalPeer`, `SlotHub` | In-process workers and message queues, shared memory slots between processes |
 | [Networking](include/axon/net.hpp) | `Peer`, `Server` | Unix domain sockets, shared memory, gRPC with mutual TLS, mDNS service discovery and optional RDMA |
@@ -320,6 +325,48 @@ Each vector from `c0` to `c2` holds one column from all eight rows. Without FMA,
 
 </details>
 
+### Model inference and memory reuse
+
+[AXON Inference](docs/inference.md) is an opt-in C++23 SDK for static FP32 graphs. Convert a supported `torch.export` program or [build AXIR directly](docs/inference.md#build-the-same-graph-directly). The native engine runs without Python or PyTorch. It keeps weights resident and lets intermediate tensors reuse the same memory when their lifetimes do not overlap.
+
+**Try the CPU build.** From the repository root, use CMake 3.20+, a C++23 compiler and OpenSSL development headers. The synthetic fixture and output check use Python with NumPy.
+
+```sh
+cmake -S . -B build-infer -DCMAKE_BUILD_TYPE=Release -DAXON_WITH_INFERENCE=ON \
+  -DAXON_WITH_BULK=OFF -DAXON_WITH_TBB=OFF -DAXON_WITH_OPENBLAS=OFF -DAXON_WITH_ONEMKL=OFF
+cmake --build build-infer --parallel 2 --target axon_infer axon_infer_session
+
+work=$(mktemp -d)
+PYTHONPATH=python python3 -B benchmarks/inference/packed.py "$work/data"
+build-infer/axon_infer_session "$work/data/demo.axir" "$work/data/input.f32" "$work/output.f32" \
+  --device cpu --profiles "$work" --samples 8 --warmup 2
+python3 -B benchmarks/inference/packed.py "$work/data" --check "$work/output.f32"
+```
+
+**Choose a plan.** [`Session::prepare`](docs/inference.md#prepare-a-session) compares candidates over two measurement windows and validates the selected engine. The CLI prints the settings, measurements and reasons for exclusions as JSON. `--profiles` takes a private directory with mode `0700`. It saves decisions under the adaptive workload key and rejects expired or mismatched profiles. The example above uses short runs for a smoke test.
+
+On one AVX2/FMA CPU thread, reading K directly avoided a transpose in [synthetic grouped attention](benchmarks/inference/grouped.md). The benefit depended on the shape. Each range covers the p50s of two rounds, including the sum of all output values.
+
+| Groups × tokens × width | Default p50 | Direct read p50 | Scratch saved |
+|---|---|---|---|
+| 6 × 5 × 64 | 25.04–25.06 µs | 13.64–13.66 µs | 1,280 B |
+| 2 × 64 × 64 | 199.27–199.34 µs | 240.04–241.66 µs | 16,384 B |
+
+**CUDA and deadlines.** Add `-DAXON_WITH_CUDA=ON -DAXON_WITH_CUDA_OPS=ON` for [CUDA inference](docs/inference.md#cuda-and-tests). Sessions default to CPU. GPU selection requires explicit permission, a full UUID and an idle-device check. For a standalone `X @ W`, the [resource contract](docs/inference.md#resource-contracts-and-request-deadlines) supports verified Green Context SM partitions and bounded background transfers. Preparation fails if a required split is unavailable. These lanes exclude graph replay and share memory bandwidth and copy engines.
+
+Set both `--period-us` and `--deadline-us` for [fixed-arrival qualification](benchmarks/inference/arrivals.md). Each deadline runs from scheduled arrival to result consumption. Refused requests count as misses. In the [CPU and GPU tests](benchmarks/inference/arrivals-gpu.md), the two-slot queue rejected 42 of 128 arrivals in bursts of three. All 12 such cases failed qualification. Strict admission uses measured latency under the tested load and provides no hard real-time guarantee.
+
+**Separate TensorRT runner.** [`TensorRTSlot`](docs/inference-tensorrt.ko.md) binds AXON device arrays to a trusted TensorRT 10 engine with one fixed 2D FP32 input and output. It runs independently of AXIR plan selection.
+
+In the [synthetic FP32 MLP benchmark](benchmarks/inference/tensorrt-synthetic.csv), `run_pinned` queued both transfers and inference on one stream. Both paths moved the same bytes and summed the full output. The ranges cover two independent processes per GPU.
+
+| GPU | Synchronize after each step, p50 | Synchronize once at the end, p50 |
+|---|---|---|
+| RTX A4000 (SM86) | 31.03–36.85 µs | 20.23–22.00 µs |
+| RTX PRO 4000 Blackwell (SM120) | 31.06–31.44 µs | 15.07–15.13 µs |
+
+These closed-loop measurements used TensorRT 10.13.3. SM70 and SM75 hardware remain unverified for this runner.
+
 ### CUDA data transfers
 
 In a CUDA build, set `device="auto"` to let AXON choose between CPU and GPU. For host inputs, [`ArrayContext::tune()`](docs/arrays.ko.md) includes transfer and synchronization costs in the comparison. Use `copy_never` to reject plans that require AXON to copy data.
@@ -422,7 +469,9 @@ add_subdirectory(axon)
 | `AXON_WITH_ARMV6_TILES` | `OFF` | Tiled kernels for packed square GEMM on ARMv6 (16³, 32³, 64³) |
 | `AXON_WITH_AVX512` | `ON` | Include AVX-512F GEMM kernels and tuning candidates on x86-64 |
 | `AXON_WITH_CUDA` | `OFF` | Enable the [CUDA driver, cuBLAS and cuFFT](docs/cuda-engine.ko.md) |
-| `AXON_WITH_CUDA_OPS` | `OFF` | Compile [18 row and batched matrix operations](include/axon/abi/operators.h) with NVRTC in CUDA builds |
+| `AXON_WITH_CUDA_OPS` | `OFF` | Compile [row, batched matrix and packed tensor operations](include/axon/abi/operators.h) with NVRTC in CUDA builds |
+| `AXON_WITH_INFERENCE` | `OFF` | Build the [AXIR SDK and runners](#model-inference-and-memory-reuse) with OpenSSL Crypto |
+| `AXON_WITH_TENSORRT` | `OFF` | Add the [TensorRT 10 slot and runner](docs/inference-tensorrt.ko.md) to a CUDA inference build with CUDA_OPS |
 | `AXON_WITH_PCIE` | `OFF` | Experimental CUDA transfer slots on 64-bit Linux. Enable `AXON_WITH_GDRCOPY` and `AXON_WITH_CUDA_BATCH_COPY` separately |
 | `AXON_WITH_HETEROGENEOUS` | `OFF` | Row partitioning and resident memory in `axon::heterogeneous`. GPU split attention requires CUDA and CUDA_OPS |
 | `AXON_WITH_ADAPTIVE` | `OFF` | C++ [workload events](docs/adaptive-events.ko.md). Enable [CUPTI](docs/adaptive-activity.ko.md) separately with `AXON_ADAPTIVE_WITH_CUPTI` |

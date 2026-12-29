@@ -1,0 +1,1189 @@
+{
+  "model_sha256": "a9b863b3c38f99e337fc551510fcced1f1ed349f31bcdba85c0b4c9fa373e6d3",
+  "binary_sha256": "ac3d7f7007d72bfbba40c5601cccef7dda893c7700bd0911ab0281a490f1cea0",
+  "settings": {
+    "workload": "gemm",
+    "device": "cpu",
+    "shape": [
+      8,
+      64
+    ],
+    "dtype": "float32",
+    "seed": 1976,
+    "samples": 128,
+    "warmup": 8,
+    "repeats": 2,
+    "concurrency": 2,
+    "period_us": 2000,
+    "deadline_us": 1000,
+    "mode": "strict",
+    "background_period_us": 1000,
+    "min_background_per_second": 500,
+    "atol": 2e-05,
+    "rtol": 0.0001
+  },
+  "runs": [
+    {
+      "load": "solo",
+      "burst": 1,
+      "horizon_ns": 256000000,
+      "offered_per_second": 500.0,
+      "foreground_offsets_sha256": "2746a6e1aaa7eb414d945eb8798d346356fdec6b29c05b14eb2bf6fe4a447ea6",
+      "background_offsets_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "background_offered": 0,
+      "background_offered_per_second": 0.0,
+      "exit": 2,
+      "qualified": false,
+      "candidates": {
+        "cpu-q2": {
+          "rounds": [
+            {
+              "submitted": 128,
+              "delivered": 128,
+              "on_time": 128,
+              "within_window": 128,
+              "delivered_per_second": 500.0,
+              "producer_late": 128,
+              "max_producer_lag_ns": 185706,
+              "passed": true,
+              "misses": 0,
+              "p50_ns": 178628,
+              "p95_ns": 241373,
+              "p99_ns": 285128,
+              "max_ns": 312102
+            },
+            {
+              "submitted": 121,
+              "delivered": 121,
+              "on_time": 121,
+              "within_window": 121,
+              "delivered_per_second": 472.66,
+              "skipped": 7,
+              "producer_late": 128,
+              "max_producer_lag_ns": 3647306,
+              "passed": false,
+              "misses": 7,
+              "p50_ns": 130794,
+              "p95_ns": 301808,
+              "p99_ns": 564811,
+              "max_ns": 676354
+            }
+          ],
+          "checks": [
+            {
+              "submitted": 112,
+              "delivered": 111,
+              "on_time": 111,
+              "within_window": 111,
+              "delivered_per_second": 433.59,
+              "denied": 7,
+              "skipped": 9,
+              "expired": 1,
+              "producer_late": 128,
+              "max_producer_lag_ns": 2956261,
+              "passed": false,
+              "misses": 17,
+              "p50_ns": 137463,
+              "p95_ns": 251012,
+              "p99_ns": 322216,
+              "max_ns": 347929
+            },
+            {
+              "submitted": 128,
+              "delivered": 128,
+              "on_time": 128,
+              "within_window": 128,
+              "delivered_per_second": 500.0,
+              "producer_late": 128,
+              "max_producer_lag_ns": 171780,
+              "passed": true,
+              "misses": 0,
+              "p50_ns": 145053,
+              "p95_ns": 190131,
+              "p99_ns": 228533,
+              "max_ns": 236169
+            }
+          ]
+        },
+        "cpu-q1": {
+          "rounds": [
+            {
+              "submitted": 128,
+              "delivered": 128,
+              "on_time": 128,
+              "within_window": 128,
+              "delivered_per_second": 500.0,
+              "producer_late": 128,
+              "max_producer_lag_ns": 564054,
+              "passed": true,
+              "misses": 0,
+              "p50_ns": 196372,
+              "p95_ns": 299752,
+              "p99_ns": 593952,
+              "max_ns": 605376
+            },
+            {
+              "submitted": 124,
+              "delivered": 120,
+              "on_time": 119,
+              "within_window": 120,
+              "delivered_per_second": 468.75,
+              "late": 1,
+              "skipped": 4,
+              "expired": 4,
+              "producer_late": 128,
+              "max_producer_lag_ns": 2648445,
+              "passed": false,
+              "misses": 9,
+              "p50_ns": 140325,
+              "p95_ns": 527218,
+              "p99_ns": 941794,
+              "max_ns": 1647961
+            }
+          ],
+          "checks": [
+            {
+              "submitted": 0,
+              "delivered": 0,
+              "on_time": 0,
+              "within_window": 0,
+              "delivered_per_second": 0.0,
+              "denied": 127,
+              "skipped": 1,
+              "producer_late": 128,
+              "max_producer_lag_ns": 2626795,
+              "passed": false,
+              "misses": 128,
+              "p50_ns": 0,
+              "p95_ns": 0,
+              "p99_ns": 0,
+              "max_ns": 0
+            },
+            {
+              "submitted": 0,
+              "delivered": 0,
+              "on_time": 0,
+              "within_window": 0,
+              "delivered_per_second": 0.0,
+              "denied": 127,
+              "skipped": 1,
+              "producer_late": 128,
+              "max_producer_lag_ns": 1215025,
+              "passed": false,
+              "misses": 128,
+              "p50_ns": 0,
+              "p95_ns": 0,
+              "p99_ns": 0,
+              "max_ns": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "load": "mixed",
+      "burst": 1,
+      "horizon_ns": 256000000,
+      "offered_per_second": 500.0,
+      "foreground_offsets_sha256": "2746a6e1aaa7eb414d945eb8798d346356fdec6b29c05b14eb2bf6fe4a447ea6",
+      "background_offsets_sha256": "2f4074346f4aa60e7af32ac58b30f15dc956134f7eff636ec7f035663400b418",
+      "background_offered": 256,
+      "background_offered_per_second": 1000.0,
+      "exit": 2,
+      "qualified": false,
+      "candidates": {
+        "cpu-q2": {
+          "rounds": [
+            {
+              "submitted": 127,
+              "delivered": 126,
+              "on_time": 126,
+              "within_window": 126,
+              "delivered_per_second": 492.19,
+              "skipped": 1,
+              "expired": 1,
+              "producer_late": 128,
+              "max_producer_lag_ns": 1530228,
+              "passed": false,
+              "misses": 2,
+              "p50_ns": 120841,
+              "p95_ns": 186630,
+              "p99_ns": 295221,
+              "max_ns": 480259,
+              "background": {
+                "submitted": 254,
+                "delivered": 254,
+                "on_time": 254,
+                "within_window": 254,
+                "delivered_per_second": 992.19,
+                "skipped": 2,
+                "producer_late": 256,
+                "max_producer_lag_ns": 1499856
+              }
+            },
+            {
+              "submitted": 128,
+              "delivered": 128,
+              "on_time": 128,
+              "within_window": 128,
+              "delivered_per_second": 500.0,
+              "producer_late": 128,
+              "max_producer_lag_ns": 338920,
+              "passed": true,
+              "misses": 0,
+              "p50_ns": 155937,
+              "p95_ns": 221527,
+              "p99_ns": 383346,
+              "max_ns": 398114,
+              "background": {
+                "submitted": 256,
+                "delivered": 256,
+                "on_time": 256,
+                "within_window": 256,
+                "delivered_per_second": 1000.0,
+                "producer_late": 256,
+                "max_producer_lag_ns": 381048
+              }
+            }
+          ],
+          "checks": [
+            {
+              "submitted": 128,
+              "delivered": 128,
+              "on_time": 128,
+              "within_window": 128,
+              "delivered_per_second": 500.0,
+              "producer_late": 128,
+              "max_producer_lag_ns": 190833,
+              "passed": true,
+              "misses": 0,
+              "p50_ns": 116085,
+              "p95_ns": 186400,
+              "p99_ns": 240042,
+              "max_ns": 250329,
+              "background": {
+                "submitted": 256,
+                "delivered": 256,
+                "on_time": 256,
+                "within_window": 256,
+                "delivered_per_second": 1000.0,
+                "producer_late": 256,
+                "max_producer_lag_ns": 222596
+              }
+            },
+            {
+              "submitted": 92,
+              "delivered": 90,
+              "on_time": 90,
+              "within_window": 90,
+              "delivered_per_second": 351.56,
+              "denied": 6,
+              "skipped": 30,
+              "expired": 2,
+              "producer_late": 128,
+              "max_producer_lag_ns": 16819591,
+              "passed": false,
+              "misses": 38,
+              "p50_ns": 112780,
+              "p95_ns": 162330,
+              "p99_ns": 932222,
+              "max_ns": 932222,
+              "background": {
+                "submitted": 189,
+                "delivered": 189,
+                "on_time": 188,
+                "within_window": 189,
+                "delivered_per_second": 738.28,
+                "late": 1,
+                "skipped": 67,
+                "producer_late": 256,
+                "max_producer_lag_ns": 29814563
+              }
+            }
+          ]
+        },
+        "cpu-q1": {
+          "rounds": [
+            {
+              "submitted": 128,
+              "delivered": 128,
+              "on_time": 128,
+              "within_window": 128,
+              "delivered_per_second": 500.0,
+              "producer_late": 128,
+              "max_producer_lag_ns": 431403,
+              "passed": true,
+              "misses": 0,
+              "p50_ns": 127712,
+              "p95_ns": 165726,
+              "p99_ns": 209155,
+              "max_ns": 469778,
+              "background": {
+                "submitted": 256,
+                "delivered": 256,
+                "on_time": 256,
+                "within_window": 256,
+                "delivered_per_second": 1000.0,
+                "producer_late": 256,
+                "max_producer_lag_ns": 144682
+              }
+            },
+            {
+              "submitted": 126,
+              "delivered": 126,
+              "on_time": 126,
+              "within_window": 126,
+              "delivered_per_second": 492.19,
+              "skipped": 2,
+              "producer_late": 128,
+              "max_producer_lag_ns": 1818717,
+              "passed": false,
+              "misses": 2,
+              "p50_ns": 129357,
+              "p95_ns": 173403,
+              "p99_ns": 271028,
+              "max_ns": 287761,
+              "background": {
+                "submitted": 253,
+                "delivered": 253,
+                "on_time": 253,
+                "within_window": 253,
+                "delivered_per_second": 988.28,
+                "skipped": 3,
+                "producer_late": 256,
+                "max_producer_lag_ns": 2927685
+              }
+            }
+          ],
+          "checks": [
+            {
+              "submitted": 125,
+              "delivered": 125,
+              "on_time": 125,
+              "within_window": 125,
+              "delivered_per_second": 488.28,
+              "skipped": 3,
+              "producer_late": 128,
+              "max_producer_lag_ns": 3335200,
+              "passed": false,
+              "misses": 3,
+              "p50_ns": 98958,
+              "p95_ns": 172855,
+              "p99_ns": 260651,
+              "max_ns": 439813,
+              "background": {
+                "submitted": 252,
+                "delivered": 252,
+                "on_time": 252,
+                "within_window": 252,
+                "delivered_per_second": 984.38,
+                "skipped": 4,
+                "producer_late": 256,
+                "max_producer_lag_ns": 3266777
+              }
+            },
+            {
+              "submitted": 124,
+              "delivered": 123,
+              "on_time": 123,
+              "within_window": 123,
+              "delivered_per_second": 480.47,
+              "denied": 1,
+              "skipped": 3,
+              "expired": 1,
+              "producer_late": 128,
+              "max_producer_lag_ns": 2734834,
+              "passed": false,
+              "misses": 5,
+              "p50_ns": 115713,
+              "p95_ns": 173250,
+              "p99_ns": 369264,
+              "max_ns": 376764,
+              "background": {
+                "submitted": 251,
+                "delivered": 251,
+                "on_time": 251,
+                "within_window": 251,
+                "delivered_per_second": 980.47,
+                "skipped": 5,
+                "producer_late": 256,
+                "max_producer_lag_ns": 2750156
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "load": "solo",
+      "burst": 2,
+      "horizon_ns": 128000000,
+      "offered_per_second": 1000.0,
+      "foreground_offsets_sha256": "ad6fc13ee2e573fc5e975b112d381a773b601f59648af849d9b84b3d9990c98f",
+      "background_offsets_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "background_offered": 0,
+      "background_offered_per_second": 0.0,
+      "exit": 2,
+      "qualified": false,
+      "candidates": {
+        "cpu-q2": {
+          "rounds": [
+            {
+              "submitted": 128,
+              "delivered": 128,
+              "on_time": 128,
+              "within_window": 128,
+              "delivered_per_second": 1000.0,
+              "producer_late": 128,
+              "max_producer_lag_ns": 305468,
+              "passed": true,
+              "misses": 0,
+              "p50_ns": 151106,
+              "p95_ns": 278512,
+              "p99_ns": 327479,
+              "max_ns": 339137
+            },
+            {
+              "submitted": 128,
+              "delivered": 128,
+              "on_time": 128,
+              "within_window": 128,
+              "delivered_per_second": 1000.0,
+              "producer_late": 128,
+              "max_producer_lag_ns": 847144,
+              "passed": true,
+              "misses": 0,
+              "p50_ns": 188543,
+              "p95_ns": 281006,
+              "p99_ns": 889415,
+              "max_ns": 894056
+            }
+          ],
+          "checks": [
+            {
+              "submitted": 22,
+              "delivered": 22,
+              "on_time": 22,
+              "within_window": 22,
+              "delivered_per_second": 171.88,
+              "denied": 106,
+              "producer_late": 128,
+              "max_producer_lag_ns": 219131,
+              "passed": false,
+              "misses": 106,
+              "p50_ns": 177318,
+              "p95_ns": 213182,
+              "p99_ns": 234626,
+              "max_ns": 234626
+            },
+            {
+              "submitted": 63,
+              "delivered": 63,
+              "on_time": 62,
+              "within_window": 63,
+              "delivered_per_second": 492.19,
+              "late": 1,
+              "denied": 65,
+              "worker_late": 1,
+              "producer_late": 128,
+              "max_producer_lag_ns": 116743,
+              "passed": false,
+              "misses": 66,
+              "p50_ns": 155767,
+              "p95_ns": 191114,
+              "p99_ns": 1500057,
+              "max_ns": 1500057
+            }
+          ]
+        },
+        "cpu-q1": {
+          "rounds": [
+            {
+              "submitted": 64,
+              "delivered": 64,
+              "on_time": 64,
+              "within_window": 64,
+              "delivered_per_second": 500.0,
+              "busy": 64,
+              "producer_late": 128,
+              "max_producer_lag_ns": 291597,
+              "passed": false,
+              "misses": 64,
+              "p50_ns": 136263,
+              "p95_ns": 260741,
+              "p99_ns": 297725,
+              "max_ns": 297725
+            },
+            {
+              "submitted": 64,
+              "delivered": 64,
+              "on_time": 64,
+              "within_window": 64,
+              "delivered_per_second": 500.0,
+              "busy": 64,
+              "producer_late": 128,
+              "max_producer_lag_ns": 304482,
+              "passed": false,
+              "misses": 64,
+              "p50_ns": 168483,
+              "p95_ns": 283341,
+              "p99_ns": 376003,
+              "max_ns": 376003
+            }
+          ],
+          "checks": [
+            {
+              "submitted": 64,
+              "delivered": 64,
+              "on_time": 64,
+              "within_window": 64,
+              "delivered_per_second": 500.0,
+              "busy": 64,
+              "producer_late": 128,
+              "max_producer_lag_ns": 303086,
+              "passed": false,
+              "misses": 64,
+              "p50_ns": 181572,
+              "p95_ns": 290700,
+              "p99_ns": 608906,
+              "max_ns": 608906
+            },
+            {
+              "submitted": 64,
+              "delivered": 64,
+              "on_time": 64,
+              "within_window": 64,
+              "delivered_per_second": 500.0,
+              "busy": 64,
+              "producer_late": 128,
+              "max_producer_lag_ns": 128054,
+              "passed": false,
+              "misses": 64,
+              "p50_ns": 146682,
+              "p95_ns": 201484,
+              "p99_ns": 232848,
+              "max_ns": 232848
+            }
+          ]
+        }
+      }
+    },
+    {
+      "load": "mixed",
+      "burst": 2,
+      "horizon_ns": 128000000,
+      "offered_per_second": 1000.0,
+      "foreground_offsets_sha256": "ad6fc13ee2e573fc5e975b112d381a773b601f59648af849d9b84b3d9990c98f",
+      "background_offsets_sha256": "3f2a4b1328ba8a1efb97b5309583d354df23320205f35e49af651c9fc30945b4",
+      "background_offered": 128,
+      "background_offered_per_second": 1000.0,
+      "exit": 2,
+      "qualified": false,
+      "candidates": {
+        "cpu-q2": {
+          "rounds": [
+            {
+              "submitted": 128,
+              "delivered": 128,
+              "on_time": 128,
+              "within_window": 128,
+              "delivered_per_second": 1000.0,
+              "producer_late": 128,
+              "max_producer_lag_ns": 221654,
+              "passed": true,
+              "misses": 0,
+              "p50_ns": 167460,
+              "p95_ns": 192467,
+              "p99_ns": 274571,
+              "max_ns": 280190,
+              "background": {
+                "submitted": 128,
+                "delivered": 128,
+                "on_time": 128,
+                "within_window": 128,
+                "delivered_per_second": 1000.0,
+                "producer_late": 128,
+                "max_producer_lag_ns": 175361
+              }
+            },
+            {
+              "submitted": 124,
+              "delivered": 122,
+              "on_time": 122,
+              "within_window": 122,
+              "delivered_per_second": 953.12,
+              "skipped": 4,
+              "expired": 2,
+              "producer_late": 128,
+              "max_producer_lag_ns": 24974838,
+              "passed": false,
+              "misses": 6,
+              "p50_ns": 157056,
+              "p95_ns": 222055,
+              "p99_ns": 299083,
+              "max_ns": 306850,
+              "background": {
+                "submitted": 126,
+                "delivered": 126,
+                "on_time": 126,
+                "within_window": 126,
+                "delivered_per_second": 984.38,
+                "skipped": 2,
+                "producer_late": 128,
+                "max_producer_lag_ns": 2979597
+              }
+            }
+          ],
+          "checks": [
+            {
+              "submitted": 127,
+              "delivered": 127,
+              "on_time": 127,
+              "within_window": 127,
+              "delivered_per_second": 992.19,
+              "denied": 1,
+              "producer_late": 128,
+              "max_producer_lag_ns": 516063,
+              "passed": false,
+              "misses": 1,
+              "p50_ns": 107918,
+              "p95_ns": 213358,
+              "p99_ns": 236884,
+              "max_ns": 518205,
+              "background": {
+                "submitted": 128,
+                "delivered": 128,
+                "on_time": 128,
+                "within_window": 128,
+                "delivered_per_second": 1000.0,
+                "producer_late": 128,
+                "max_producer_lag_ns": 498984
+              }
+            },
+            {
+              "submitted": 119,
+              "delivered": 115,
+              "on_time": 115,
+              "within_window": 115,
+              "delivered_per_second": 898.44,
+              "busy": 2,
+              "denied": 3,
+              "skipped": 4,
+              "expired": 4,
+              "producer_late": 128,
+              "max_producer_lag_ns": 2727744,
+              "passed": false,
+              "misses": 13,
+              "p50_ns": 109252,
+              "p95_ns": 205286,
+              "p99_ns": 235845,
+              "max_ns": 452688,
+              "background": {
+                "submitted": 122,
+                "delivered": 122,
+                "on_time": 122,
+                "within_window": 122,
+                "delivered_per_second": 953.12,
+                "skipped": 6,
+                "producer_late": 128,
+                "max_producer_lag_ns": 2748165
+              }
+            }
+          ]
+        },
+        "cpu-q1": {
+          "rounds": [
+            {
+              "submitted": 64,
+              "delivered": 64,
+              "on_time": 64,
+              "within_window": 64,
+              "delivered_per_second": 500.0,
+              "busy": 64,
+              "producer_late": 128,
+              "max_producer_lag_ns": 252878,
+              "passed": false,
+              "misses": 64,
+              "p50_ns": 162192,
+              "p95_ns": 223061,
+              "p99_ns": 337944,
+              "max_ns": 337944,
+              "background": {
+                "submitted": 128,
+                "delivered": 128,
+                "on_time": 128,
+                "within_window": 128,
+                "delivered_per_second": 1000.0,
+                "producer_late": 128,
+                "max_producer_lag_ns": 147270
+              }
+            },
+            {
+              "submitted": 64,
+              "delivered": 64,
+              "on_time": 64,
+              "within_window": 64,
+              "delivered_per_second": 500.0,
+              "busy": 64,
+              "producer_late": 128,
+              "max_producer_lag_ns": 226906,
+              "passed": false,
+              "misses": 64,
+              "p50_ns": 150514,
+              "p95_ns": 189857,
+              "p99_ns": 301156,
+              "max_ns": 301156,
+              "background": {
+                "submitted": 128,
+                "delivered": 128,
+                "on_time": 128,
+                "within_window": 128,
+                "delivered_per_second": 1000.0,
+                "producer_late": 128,
+                "max_producer_lag_ns": 184891
+              }
+            }
+          ],
+          "checks": [
+            {
+              "submitted": 63,
+              "delivered": 63,
+              "on_time": 63,
+              "within_window": 63,
+              "delivered_per_second": 492.19,
+              "busy": 63,
+              "skipped": 2,
+              "producer_late": 128,
+              "max_producer_lag_ns": 1167445,
+              "passed": false,
+              "misses": 65,
+              "p50_ns": 111183,
+              "p95_ns": 166136,
+              "p99_ns": 215391,
+              "max_ns": 215391,
+              "background": {
+                "submitted": 127,
+                "delivered": 127,
+                "on_time": 127,
+                "within_window": 127,
+                "delivered_per_second": 992.19,
+                "skipped": 1,
+                "producer_late": 128,
+                "max_producer_lag_ns": 1073873
+              }
+            },
+            {
+              "submitted": 63,
+              "delivered": 63,
+              "on_time": 63,
+              "within_window": 63,
+              "delivered_per_second": 492.19,
+              "busy": 63,
+              "skipped": 2,
+              "producer_late": 128,
+              "max_producer_lag_ns": 2492649,
+              "passed": false,
+              "misses": 65,
+              "p50_ns": 101847,
+              "p95_ns": 237378,
+              "p99_ns": 669099,
+              "max_ns": 669099,
+              "background": {
+                "submitted": 125,
+                "delivered": 125,
+                "on_time": 125,
+                "within_window": 125,
+                "delivered_per_second": 976.56,
+                "skipped": 3,
+                "producer_late": 128,
+                "max_producer_lag_ns": 3194268
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "load": "solo",
+      "burst": 3,
+      "horizon_ns": 86000000,
+      "offered_per_second": 1488.3720930232557,
+      "foreground_offsets_sha256": "b220d0e71a0a9fad1304cfb4d99c111dd286bdc4f032393321e631fb5ee4fcb7",
+      "background_offsets_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "background_offered": 0,
+      "background_offered_per_second": 0.0,
+      "exit": 2,
+      "qualified": false,
+      "candidates": {
+        "cpu-q2": {
+          "rounds": [
+            {
+              "submitted": 86,
+              "delivered": 86,
+              "on_time": 86,
+              "within_window": 86,
+              "delivered_per_second": 1000.0,
+              "busy": 42,
+              "producer_late": 128,
+              "max_producer_lag_ns": 318969,
+              "passed": false,
+              "misses": 42,
+              "p50_ns": 192685,
+              "p95_ns": 303456,
+              "p99_ns": 380280,
+              "max_ns": 380280
+            },
+            {
+              "submitted": 86,
+              "delivered": 86,
+              "on_time": 86,
+              "within_window": 86,
+              "delivered_per_second": 1000.0,
+              "busy": 42,
+              "producer_late": 128,
+              "max_producer_lag_ns": 183636,
+              "passed": false,
+              "misses": 42,
+              "p50_ns": 171940,
+              "p95_ns": 212954,
+              "p99_ns": 227239,
+              "max_ns": 227239
+            }
+          ],
+          "checks": [
+            {
+              "submitted": 86,
+              "delivered": 86,
+              "on_time": 86,
+              "within_window": 86,
+              "delivered_per_second": 1000.0,
+              "busy": 42,
+              "producer_late": 128,
+              "max_producer_lag_ns": 146384,
+              "passed": false,
+              "misses": 42,
+              "p50_ns": 144877,
+              "p95_ns": 189970,
+              "p99_ns": 222690,
+              "max_ns": 222690
+            },
+            {
+              "submitted": 86,
+              "delivered": 86,
+              "on_time": 86,
+              "within_window": 86,
+              "delivered_per_second": 1000.0,
+              "busy": 42,
+              "producer_late": 128,
+              "max_producer_lag_ns": 182404,
+              "passed": false,
+              "misses": 42,
+              "p50_ns": 190623,
+              "p95_ns": 245233,
+              "p99_ns": 326437,
+              "max_ns": 326437
+            }
+          ]
+        },
+        "cpu-q1": {
+          "rounds": [
+            {
+              "submitted": 43,
+              "delivered": 43,
+              "on_time": 43,
+              "within_window": 43,
+              "delivered_per_second": 500.0,
+              "busy": 85,
+              "producer_late": 128,
+              "max_producer_lag_ns": 153937,
+              "passed": false,
+              "misses": 85,
+              "p50_ns": 184964,
+              "p95_ns": 236347,
+              "p99_ns": 242235,
+              "max_ns": 242235
+            },
+            {
+              "submitted": 43,
+              "delivered": 43,
+              "on_time": 43,
+              "within_window": 43,
+              "delivered_per_second": 500.0,
+              "busy": 85,
+              "producer_late": 128,
+              "max_producer_lag_ns": 277076,
+              "passed": false,
+              "misses": 85,
+              "p50_ns": 185418,
+              "p95_ns": 267956,
+              "p99_ns": 429722,
+              "max_ns": 429722
+            }
+          ],
+          "checks": [
+            {
+              "submitted": 43,
+              "delivered": 43,
+              "on_time": 43,
+              "within_window": 43,
+              "delivered_per_second": 500.0,
+              "busy": 85,
+              "producer_late": 128,
+              "max_producer_lag_ns": 277411,
+              "passed": false,
+              "misses": 85,
+              "p50_ns": 162865,
+              "p95_ns": 234668,
+              "p99_ns": 318721,
+              "max_ns": 318721
+            },
+            {
+              "submitted": 43,
+              "delivered": 43,
+              "on_time": 43,
+              "within_window": 43,
+              "delivered_per_second": 500.0,
+              "busy": 85,
+              "producer_late": 128,
+              "max_producer_lag_ns": 145363,
+              "passed": false,
+              "misses": 85,
+              "p50_ns": 173241,
+              "p95_ns": 225198,
+              "p99_ns": 309622,
+              "max_ns": 309622
+            }
+          ]
+        }
+      }
+    },
+    {
+      "load": "mixed",
+      "burst": 3,
+      "horizon_ns": 86000000,
+      "offered_per_second": 1488.3720930232557,
+      "foreground_offsets_sha256": "b220d0e71a0a9fad1304cfb4d99c111dd286bdc4f032393321e631fb5ee4fcb7",
+      "background_offsets_sha256": "cf34acf45c4c1777709e485698548a440c9c353340d065b92582c03248694778",
+      "background_offered": 86,
+      "background_offered_per_second": 1000.0,
+      "exit": 2,
+      "qualified": false,
+      "candidates": {
+        "cpu-q2": {
+          "rounds": [
+            {
+              "submitted": 86,
+              "delivered": 86,
+              "on_time": 86,
+              "within_window": 86,
+              "delivered_per_second": 1000.0,
+              "busy": 42,
+              "producer_late": 128,
+              "max_producer_lag_ns": 253832,
+              "passed": false,
+              "misses": 42,
+              "p50_ns": 144986,
+              "p95_ns": 210153,
+              "p99_ns": 313578,
+              "max_ns": 313578,
+              "background": {
+                "submitted": 86,
+                "delivered": 86,
+                "on_time": 86,
+                "within_window": 86,
+                "delivered_per_second": 1000.0,
+                "producer_late": 86,
+                "max_producer_lag_ns": 163421
+              }
+            },
+            {
+              "submitted": 86,
+              "delivered": 86,
+              "on_time": 86,
+              "within_window": 86,
+              "delivered_per_second": 1000.0,
+              "busy": 42,
+              "producer_late": 128,
+              "max_producer_lag_ns": 217013,
+              "passed": false,
+              "misses": 42,
+              "p50_ns": 157460,
+              "p95_ns": 223050,
+              "p99_ns": 312025,
+              "max_ns": 312025,
+              "background": {
+                "submitted": 86,
+                "delivered": 86,
+                "on_time": 86,
+                "within_window": 86,
+                "delivered_per_second": 1000.0,
+                "producer_late": 86,
+                "max_producer_lag_ns": 138931
+              }
+            }
+          ],
+          "checks": [
+            {
+              "submitted": 86,
+              "delivered": 86,
+              "on_time": 86,
+              "within_window": 86,
+              "delivered_per_second": 1000.0,
+              "busy": 42,
+              "producer_late": 128,
+              "max_producer_lag_ns": 169617,
+              "passed": false,
+              "misses": 42,
+              "p50_ns": 159937,
+              "p95_ns": 211754,
+              "p99_ns": 228300,
+              "max_ns": 228300,
+              "background": {
+                "submitted": 86,
+                "delivered": 86,
+                "on_time": 86,
+                "within_window": 86,
+                "delivered_per_second": 1000.0,
+                "producer_late": 86,
+                "max_producer_lag_ns": 165543
+              }
+            },
+            {
+              "submitted": 86,
+              "delivered": 86,
+              "on_time": 86,
+              "within_window": 86,
+              "delivered_per_second": 1000.0,
+              "busy": 42,
+              "producer_late": 128,
+              "max_producer_lag_ns": 326726,
+              "passed": false,
+              "misses": 42,
+              "p50_ns": 105031,
+              "p95_ns": 203817,
+              "p99_ns": 333817,
+              "max_ns": 333817,
+              "background": {
+                "submitted": 86,
+                "delivered": 86,
+                "on_time": 86,
+                "within_window": 86,
+                "delivered_per_second": 1000.0,
+                "producer_late": 86,
+                "max_producer_lag_ns": 360972
+              }
+            }
+          ]
+        },
+        "cpu-q1": {
+          "rounds": [
+            {
+              "submitted": 43,
+              "delivered": 43,
+              "on_time": 43,
+              "within_window": 43,
+              "delivered_per_second": 500.0,
+              "busy": 85,
+              "producer_late": 128,
+              "max_producer_lag_ns": 285025,
+              "passed": false,
+              "misses": 85,
+              "p50_ns": 160226,
+              "p95_ns": 230483,
+              "p99_ns": 383055,
+              "max_ns": 383055,
+              "background": {
+                "submitted": 86,
+                "delivered": 86,
+                "on_time": 86,
+                "within_window": 86,
+                "delivered_per_second": 1000.0,
+                "producer_late": 86,
+                "max_producer_lag_ns": 135084
+              }
+            },
+            {
+              "submitted": 42,
+              "delivered": 41,
+              "on_time": 41,
+              "within_window": 41,
+              "delivered_per_second": 476.74,
+              "busy": 86,
+              "expired": 1,
+              "producer_late": 128,
+              "max_producer_lag_ns": 201396,
+              "passed": false,
+              "misses": 87,
+              "p50_ns": 143932,
+              "p95_ns": 215432,
+              "p99_ns": 266635,
+              "max_ns": 266635,
+              "background": {
+                "submitted": 86,
+                "delivered": 86,
+                "on_time": 86,
+                "within_window": 86,
+                "delivered_per_second": 1000.0,
+                "producer_late": 86,
+                "max_producer_lag_ns": 204337
+              }
+            }
+          ],
+          "checks": [
+            {
+              "submitted": 43,
+              "delivered": 42,
+              "on_time": 42,
+              "within_window": 42,
+              "delivered_per_second": 488.37,
+              "busy": 85,
+              "expired": 1,
+              "producer_late": 128,
+              "max_producer_lag_ns": 309705,
+              "passed": false,
+              "misses": 86,
+              "p50_ns": 121921,
+              "p95_ns": 312220,
+              "p99_ns": 587998,
+              "max_ns": 587998,
+              "background": {
+                "submitted": 86,
+                "delivered": 86,
+                "on_time": 86,
+                "within_window": 86,
+                "delivered_per_second": 1000.0,
+                "producer_late": 86,
+                "max_producer_lag_ns": 943986
+              }
+            },
+            {
+              "submitted": 43,
+              "delivered": 43,
+              "on_time": 43,
+              "within_window": 43,
+              "delivered_per_second": 500.0,
+              "busy": 85,
+              "producer_late": 128,
+              "max_producer_lag_ns": 188148,
+              "passed": false,
+              "misses": 85,
+              "p50_ns": 101610,
+              "p95_ns": 180502,
+              "p99_ns": 193303,
+              "max_ns": 193303,
+              "background": {
+                "submitted": 86,
+                "delivered": 86,
+                "on_time": 86,
+                "within_window": 86,
+                "delivered_per_second": 1000.0,
+                "producer_late": 86,
+                "max_producer_lag_ns": 174512
+              }
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

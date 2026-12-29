@@ -17,7 +17,7 @@ struct Context {
     // Queue time before entry and relative deadline including this queue.
     std::uint64_t queue_ns{}, deadline_ns{}, correlation{};
 };
-enum class Kind : std::uint8_t { Product=1, Patch, Acquire, Release };
+enum class Kind : std::uint8_t { Product=1, Patch, Acquire, Release, Inference };
 
 // Host timestamps are steady-clock nanoseconds. gpu_interval_ns is a CUDA
 // event duration, available only when the caller requested a device trace.

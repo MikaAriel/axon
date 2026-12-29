@@ -14,7 +14,23 @@ enum axon_cuda_op {
     AXON_OP_LAYER_NORM, AXON_OP_RMS_NORM, AXON_OP_ADD_LAYER_NORM,
     AXON_OP_RELU, AXON_OP_GELU, AXON_OP_SILU, AXON_OP_ADD,
     AXON_OP_TRANSPOSE, AXON_OP_BATCH_MATMUL, AXON_OP_BATCH_MATMUL_T,
-    AXON_OP_ADD_BIAS /* [M,N] plus a [1,N] column bias, rounded in the input precision. */
+    AXON_OP_ADD_BIAS, /* [M,N] plus a [1,N] column bias, rounded in the input precision. */
+    AXON_OP_TANH = 20, AXON_OP_SIGMOID, AXON_OP_MUL, /* elementwise, equal shapes */
+    AXON_OP_SOFTPLUS, /* beta=1, threshold=20 */
+    /* Packed real FP32 operations, at most 2^28 elements per matrix.
+     * Unused batches, epsilon and scale must be 1, 1e-5 and 1 respectively.
+     * Slices take a zero-based integer offset in scale and a count in batches. */
+    AXON_OP_RESHAPE = 24, /* batches = new column count */
+    AXON_OP_SLICE_COLS,
+    AXON_OP_REPEAT_ROWS, /* stack batches copies of the whole matrix */
+    AXON_OP_BATCH_TRANSPOSE, /* batches=A, [A*B,C] -> [A*C,B] */
+    AXON_OP_SWAP_GROUPS, /* batches=A, [A*B,C] -> [B*A,C] */
+    /* b[(i/batches) % b.rows, j % b.cols], b.cols is 1 or a.cols.
+     * a.rows must contain an integral number of complete repetitions. */
+    AXON_OP_BROADCAST_MUL, AXON_OP_BROADCAST_ADD,
+    AXON_OP_WHERE_COLS, /* c[0,j]!=0 selects a[i,j], otherwise b[i,j] */
+    AXON_OP_SLICE_ROWS,
+    AXON_OP_GROUP_SUM /* sum each group of batches consecutive rows */
 };
 int32_t axon_array_operator_v1(axon_arrays_v1*, uint32_t op, const axon_array_v1 *a,
     const axon_array_v1 *b, const axon_array_v1 *c, axon_array_v1 *out,

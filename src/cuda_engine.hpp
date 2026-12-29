@@ -20,6 +20,7 @@ enum class Transfer { h2d, d2h, d2d };
 
 struct CudaKernel {
     virtual ~CudaKernel() = default;
+    virtual bool uses_blas_lt() const noexcept { return false; }
     virtual std::string optimization() const { return "{}"; }
     virtual std::size_t workspace_bytes() const = 0;
     virtual void execute(const void* a, const void* b, void* out, void* workspace,
@@ -41,7 +42,9 @@ struct CudaReplay {
 inline constexpr std::size_t operator_workspace_bytes = 4*1024*1024;
 struct CudaEngine {
     virtual void apply(unsigned, const void*, const void*, const void*, void*, unsigned,
-                       int,int,int,int,double,double,void*,unsigned) { throw NumericError(AXON_NUMERIC_UNAVAILABLE, "operators disabled"); }
+                       int,int,int,int,double,double,void*,unsigned,int,int,int) {
+        throw NumericError(AXON_NUMERIC_UNAVAILABLE, "operators disabled");
+    }
     virtual ~CudaEngine() = default;
     // Device allocations must be zero-filled before returning, including on reuse.
     virtual std::shared_ptr<void> allocate(std::size_t bytes, bool pinned) = 0;

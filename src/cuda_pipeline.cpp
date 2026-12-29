@@ -534,6 +534,12 @@ void CudaGemmPipeline::reserve_async(size_t count, size_t pinned_budget, Transfe
     queue_->prepare_ns = elapsed(start);
 }
 
+CudaGemmPipeline::TransferMode CudaGemmPipeline::transfer_mode() {
+    std::lock_guard lock(owner_);
+    if (!queue_ || !queue_->capacity) throw std::logic_error("pipeline not reserved");
+    return queue_->mode;
+}
+
 std::uint64_t CudaGemmPipeline::submit(std::span<const float> input) {
     std::unique_lock lock(owner_, std::try_to_lock);
     if (!lock || (queue_ && queue_->pending)) throw std::logic_error("pipeline busy");

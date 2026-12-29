@@ -25,6 +25,7 @@
   <a href="#python-与-numpy-集成">Python</a> ·
   <a href="#模块结构">模块结构</a> ·
   <a href="#内存结构与指令执行顺序">内存与执行顺序</a> ·
+  <a href="#模型推理与内存复用">模型推理</a> ·
   <a href="#cuda-数据传输">CUDA</a> ·
   <a href="#协同计算与分布式执行">协同计算与分布式执行</a> ·
   <a href="#构建">构建</a> ·
@@ -45,6 +46,9 @@
 |---|---|---|
 | 每次用新的 NumPy 数组计算同一表达式 | [`rt.prepare(lambda x, w: x @ w, …)`](#python-与-numpy-集成) | 运算顺序、工作区、指定的常量 |
 | 在固定数组中仅更新输入值 | [`rt.prepare_matmul`](#固定缓冲区与-fft)、`rt.prepare_chain` | 输入输出绑定、中间缓冲区 |
+| 用 C++ 执行静态 FP32 模型 | [推理 SDK 用法](#模型推理与内存复用) · [转换为 AXIR](docs/inference.md) | 常驻权重、最后一次读取后可复用的工作区 |
+| 按延迟目标选择执行路径 | [`Session` 的准备与验证](docs/inference-session.ko.md) · [资源与截止时间管理](docs/inference-latency.ko.md) | 设备性能档案、固定槽位 |
+| 运行 TensorRT 引擎 | [`TensorRTSlot` 与传输对比](docs/inference-tensorrt.ko.md) | 固定的 GPU 地址和页锁定输入输出缓冲区 |
 | 在 C++ 中按周期处理帧 | [`Runtime::prepare_gemv`](#cpp-sdk)、[`SlotWorker`](docs/rt-slots.ko.md) | 数值计算计划、固定槽位、内存池 |
 | 让权重常驻 GPU，每次更换输入 | [`rt.prepare_cuda_slots`](#cuda-数据传输) | GPU 数组、传输缓冲区、执行流 |
 | 在进程或服务器之间传递请求 | [`Peer`、`Server`](#传输路径) | 请求槽位和通信通道 |
@@ -191,6 +195,7 @@ for weights in ((1, 2, 3), (3, 2, 1)):
 | [内存](include/axon/memory.hpp) | `Pool`, `Arena`, `Frame` | 按大小预分配内存块，复用对象和帧，跨线程批量归还内存块 |
 | [数值计算](include/axon/numeric.hpp) | `NumericPlan`, `NumericBatchPlan` | 矩阵向量乘法和矩阵乘法（内置 SIMD 内核、OpenBLAS、oneMKL），实数和复数 FFT 及逆变换（内置内核、oneMKL） |
 | [数组与计算图](docs/arrays.ko.md) | `ArrayContext`, `ArrayPlan` | 管理 CPU 和 CUDA 数组，分配页锁定主机内存和 GPU 显存，在不同算子之间复用中间缓冲区 |
+| [模型推理](docs/inference.md) | [`Engine`](include/axon/inference.hpp), [`Session`](include/axon/inference_session.hpp) | 校验 AXIR，实测并选择 CPU 或 CUDA 执行路径，控制请求准入 |
 | [实时任务](docs/rt-slots.ko.md) | `PeriodicTimer`, `SlotWorker` | 周期性执行任务，通过固定槽位提交任务并收取结果，绑定 CPU，锁定内存 |
 | [本地通信](docs/local-pipeline.ko.md) | `LocalPeer`, `SlotHub` | 进程内工作线程与消息队列，进程间共享内存槽位 |
 | [网络](include/axon/net.hpp) | `Peer`, `Server` | Unix 域套接字、共享内存、gRPC 与双向 TLS 认证、mDNS 服务发现、可选的 RDMA 传输 |
@@ -320,6 +325,31 @@ out[8]    ←  storeu(s2)
 
 </details>
 
+### 模型推理与内存复用
+
+将可信的 `torch.export` 模型[转换为 AXIR](docs/inference.md#run-a-synthetic-model) 后，运行时无需 Python 或 PyTorch。推理模块支持固定形状的 FP32 模型，不支持训练和动态形状，遇到不支持的算子会拒绝加载。
+
+安装 OpenSSL 开发头文件后，在仓库根目录构建 CPU 版 SDK。下面的命令使用上方链接中的合成模型 `demo.axir` 和输入 `input.f32`。请指定尚不存在的输出文件。
+
+```sh
+cmake -S . -B build-infer -DCMAKE_BUILD_TYPE=Release -DAXON_WITH_BULK=OFF -DAXON_WITH_INFERENCE=ON
+cmake --build build-infer --parallel 2
+cmake --install build-infer --prefix "$PWD/sdk" --component sdk
+sdk/bin/axon_infer_session demo.axir input.f32 result.f32 --device cpu --cpu-threads 2 --mode latency
+sdk/bin/axon_infer_session demo.axir input.f32 strict.f32 --device cpu --mode strict \
+  --deadline-us 10000 --period-us 2000 --concurrency 2 --burst 2 --async
+```
+
+C++ 应用链接 `axon::inference` 后，可通过 `Engine::load` 加载模型并反复调用 `run`。如需自动选择路径，使用 `Session::prepare`。`latency` 优先考虑延迟，`throughput` 优先考虑吞吐量，`strict` 根据截止前的剩余时间限制请求准入。`Session::explain()` 以 JSON 返回选中和排除各条路径的原因。
+
+**CPU 与 CUDA**　[CPU 版](docs/inference-cpu.ko.md)根据形状比较按行分块方案和线程数。[合成注意力测试](benchmarks/inference/grouped.md)使用单个 AVX2/FMA 线程，直接读取从输入生成的 K，省去转置复制。计时包含对全部输出进行 FP64 求和。对于 6 组 × 5 个词元 × 宽度 64，p50 从 25.04～25.06 µs 降至 13.64～13.66 µs。对于 2 × 64 × 64，虽然节省了 16,384 字节临时空间，p50 却从 199.27～199.34 µs 升至 240.04～241.66 µs。
+
+在 CUDA 版 `Session` 中，将 `CUDA_VISIBLE_DEVICES` 设为一张获准使用的空闲 GPU 的完整 UUID，并指定 `--device auto --cuda-idle`。系统会实测适用的算子融合与 CUDA Graph 重放方案。重放不能与队列工作线程、分块传输或 Green Context 同时使用。即使划分了 SM，L2、HBM 和 PCIe 仍是共享资源。
+
+**TensorRT**　[可选的执行器](docs/inference-tensorrt.ko.md)使用独立获取的 SHA-256 校验可信引擎，要求输入和输出各为一个静态二维 FP32 数组。`run_pinned` 在同一条流上提交输入传输、推理和输出传输，最后同步一次。[合成 FP32 MLP 测试](benchmarks/inference/tensorrt-synthetic.csv)保持传输量相同，与逐阶段同步进行比较。计入全部输出求和后，RTX A4000 的 p50 从 31.03～36.85 µs 降至 20.23～22.00 µs，RTX PRO 4000 Blackwell 从 31.06～31.44 µs 降至 15.07～15.13 µs。TensorRT 已在 SM86 和 SM120 上实测，尚未在 SM70 和 SM75 上实测。
+
+**周期请求验证**　以上闭环测试无法验证周期请求是否按时完成。为 AXIR 的 `Session` 同时指定截止时间和周期后，系统会[按预定到达时刻回放请求](benchmarks/inference/arrivals.md)，从计划到达时刻计时至结果消费完毕。分母包括所有计划请求，队列已满和拒绝接收的请求也计入。调优后会按同一时间表独立复测。若没有合格路径，CLI 返回 `qualified=false` 和退出码 2。[CPU 与 GPU 合成矩阵乘法测试](benchmarks/inference/arrivals-gpu.md)中，向两个槽位同时提交三个请求时，每 128 个计划请求中有 42 个因槽位已满而无法接收。通过验证只说明满足实测条件，无法证明最坏执行时间，也不保证硬实时。
+
 ### CUDA 数据传输
 
 在启用 CUDA 的构建中，指定 `device="auto"` 可自动选择 CPU 或 GPU。[`ArrayContext::tune()`](docs/arrays.ko.md) 在比较时计入主机输入的传输和同步开销。`copy_never` 会拒绝需要 AXON 复制数据的计划。
@@ -422,7 +452,9 @@ add_subdirectory(axon)
 | `AXON_WITH_ARMV6_TILES` | `OFF` | ARMv6 上连续方阵乘法的分块内核 (16³, 32³, 64³) |
 | `AXON_WITH_AVX512` | `ON` | 在 x86-64 上启用 AVX-512F 矩阵乘法内核及调优候选项 |
 | `AXON_WITH_CUDA` | `OFF` | [CUDA 驱动、cuBLAS、cuFFT](docs/cuda-engine.ko.md) |
-| `AXON_WITH_CUDA_OPS` | `OFF` | 在 CUDA 构建中通过 NVRTC 编译 [18 种行运算和批量矩阵乘法](include/axon/abi/operators.h) |
+| `AXON_WITH_CUDA_OPS` | `OFF` | 在 CUDA 构建中通过 NVRTC 编译[行运算、批量矩阵乘法及张量变换](include/axon/abi/operators.h) |
+| `AXON_WITH_INFERENCE` | `OFF` | [静态 FP32 推理 SDK 与 CLI](docs/inference.md)。CUDA 版还需启用 `AXON_WITH_CUDA` 和 `AXON_WITH_CUDA_OPS` |
+| `AXON_WITH_TENSORRT` | `OFF` | [TensorRT 10.4 及以上的 10.x 版本](docs/inference-tensorrt.ko.md)。需要 CUDA 版推理 SDK，SM70 仅允许 10.4 |
 | `AXON_WITH_PCIE` | `OFF` | 适用于 64 位 Linux 的实验性 CUDA 传输槽位。`AXON_WITH_GDRCOPY` 和 `AXON_WITH_CUDA_BATCH_COPY` 需另行启用 |
 | `AXON_WITH_HETEROGENEOUS` | `OFF` | `axon::heterogeneous` 行拆分与常驻内存。GPU 分块注意力计算需要 CUDA 和 CUDA_OPS |
 | `AXON_WITH_ADAPTIVE` | `OFF` | C++ [工作负载事件](docs/adaptive-events.ko.md)。[CUPTI](docs/adaptive-activity.ko.md) 需通过 `AXON_ADAPTIVE_WITH_CUPTI` 另行启用 |

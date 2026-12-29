@@ -1,4 +1,5 @@
 #include "cuda_engine.hpp"
+#include "packed_shape.hpp"
 #include <axon/abi/operators.h>
 #include "numeric_validation.hpp"
 
@@ -95,6 +96,12 @@ struct alignas(64) Lane {
             require(sms == resource->sm.smCount, "CUDA changed requested SM partition");
             check(cuGreenCtxStreamCreate(&stream, green, CU_STREAM_NON_BLOCKING, priority),
                   "cuGreenCtxStreamCreate");
+            CUgreenCtx attached{};
+            check(cuStreamGetGreenCtx(stream, &attached), "cuStreamGetGreenCtx");
+            require(attached == green, "CUDA stream is not attached to the requested green context");
+            int actual_priority{};
+            check(cuStreamGetPriority(stream, &actual_priority), "cuStreamGetPriority");
+            require(actual_priority == priority, "CUDA changed requested stream priority");
         } else {
             check(cuStreamCreateWithPriority(&stream, CU_STREAM_NON_BLOCKING, priority),
                   "cuStreamCreateWithPriority");
@@ -202,11 +209,13 @@ struct Engine final : CudaEngine, std::enable_shared_from_this<Engine> {
             unsigned groups = 1;
             check(cuDevSmResourceSplitByCount(&first, &groups, &full, &rest, 0, c.latency_sms),
                   "cuDevSmResourceSplitByCount");
-            require(groups == 1 && first.sm.smCount >= c.latency_sms && rest.sm.smCount &&
+            require(groups == 1 && full.sm.smCount == sms && first.sm.smCount >= c.latency_sms && rest.sm.smCount &&
                     first.sm.smCount + rest.sm.smCount == full.sm.smCount,
                     "CUDA cannot split SMs into two non-empty groups");
             lanes[0].create(device, &first);
             lanes[1].create(device, &rest);
+            require(lanes[0].green && lanes[1].green && lanes[0].green != lanes[1].green,
+                    "CUDA returned non-distinct green contexts");
         } else {
             for (auto& lane : lanes) {
                 lane.sms = sms;
@@ -620,6 +629,7 @@ struct Kernel final : CudaKernel {
         require(scratch <= PTRDIFF_MAX - preserve, "CUDA workspace overflow");
     }
     size_t workspace_bytes() const override { return scratch + preserve; }
+    bool uses_blas_lt() const noexcept override { return lt.ready(); }
     std::string optimization() const override {
         return !fft && op.n > 1 ? lt.diagnostics() : "{}";
     }

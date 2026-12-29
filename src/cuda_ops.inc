@@ -2,9 +2,14 @@
 // The caller holds ArrayState::lane[0] through synchronous completion.
 CUfunction transpose_functions[2]{}, partial_functions[2]{}, finish_functions[2]{};
 CUfunction stats_functions[2]{}, weighted_functions[2]{};
+CUfunction packed_function{};
+CUfunction compact_functions[AXON_OP_SOFTPLUS+1]{};
+CUfunction warp_functions[AXON_OP_LAYER_NORM+1]{};
+CUfunction warp_fp32_norm{};
 void apply(unsigned op, const void* a, const void* b, const void* c, void* y,
            unsigned precision, int rows, int cols, int width, int batches,
-           double eps, double scale, void* scratch, unsigned flags) override {
+           double eps, double scale, void* scratch, unsigned flags,
+           int b_rows, int b_cols, int out_rows) override {
     submit(false,[&](Lane& lane) {
         if (op==AXON_OP_BATCH_MATMUL || op==AXON_OP_BATCH_MATMUL_T) {
             if (!batch_handle) {
@@ -38,6 +43,66 @@ void apply(unsigned op, const void* a, const void* b, const void* c, void* y,
 #include "axon_cuda_ops.inc"
             ;
             check(cuModuleLoadData(&ops_module,ptx),"load AXON operators");
+        }
+        if (const auto* name=warp_kernel(flags,precision,op,cols)) {
+            constexpr auto limit=std::numeric_limits<float>::max();
+            require(rows>0 && cols>0 && batches==1 && out_rows==rows &&
+                    width==(op==AXON_OP_SUM ? 1 : cols) && unsigned(rows)<=UINT_MAX/unsigned(cols) &&
+                    eps>0 && eps<=limit && float(eps)>0 && scale>=-limit && scale<=limit,
+                    "invalid warp row parameters");
+            const auto in_bytes=size_t(rows)*cols*sizeof(float);
+            const auto out_bytes=size_t(rows)*width*sizeof(float);
+            const auto affine_bytes=size_t(cols)*sizeof(float);
+            auto affine_ok=[&](const void* v) {
+                return !v || (op==AXON_OP_LAYER_NORM && contains(v,affine_bytes) &&
+                              !overlap(v,affine_bytes,y,out_bytes));
+            };
+            require(contains(a,in_bytes) && contains(y,out_bytes) &&
+                    !((address(a)|address(b)|address(c)|address(y))%alignof(float)) &&
+                    !overlap(a,in_bytes,y,out_bytes) && affine_ok(b) && affine_ok(c),
+                    "invalid warp row binding");
+            // Distinct entries can be prepared on the same context in either order.
+            auto& fn=(op==AXON_OP_LAYER_NORM && (flags & fp32_moments_mask))
+                     ? warp_fp32_norm : warp_functions[op];
+            if (!fn) check(cuModuleGetFunction(&fn,ops_module,name),"load warp row operator");
+            float tolerance=float(eps), multiplier=float(scale);
+            void* params[]{&a,&b,&c,&y,&rows,&cols,&tolerance,&multiplier};
+            check(cuLaunchKernel(fn,1+(rows-1)/4,1,1,128,1,1,0,lane.stream,params,nullptr),
+                  "launch warp row operator");
+            return;
+        }
+        if (const auto* name=compact_kernel(flags,precision,op)) {
+            require(rows>0 && cols>0 && width==cols && out_rows==rows &&
+                    unsigned(rows)<=UINT_MAX/unsigned(cols),"invalid compact pointwise count");
+            unsigned count=unsigned(rows)*unsigned(cols);
+            const auto bytes=size_t(count)*sizeof(float);
+            const bool bias=op==AXON_OP_ADD_BIAS;
+            const bool binary=bias || op==AXON_OP_ADD || op==AXON_OP_MUL;
+            const auto rhs_bytes=bias ? size_t(cols)*sizeof(float) : bytes;
+            require(contains(a,bytes) && contains(y,bytes) && !c &&
+                    !((address(a)|address(b)|address(y))%alignof(float)) &&
+                    !overlap(a,bytes,y,bytes) &&
+                    (binary ? b_rows==(bias ? 1 : rows) && b_cols==cols &&
+                              contains(b,rhs_bytes) && !overlap(b,rhs_bytes,y,bytes) : !b),
+                    "invalid compact pointwise binding");
+            auto& fn=compact_functions[op];
+            if (!fn) check(cuModuleGetFunction(&fn,ops_module,name),"load compact pointwise operator");
+            constexpr unsigned block=128;
+            void* params[]{&a,&b,&y,&count,&cols};
+            check(cuLaunchKernel(fn,1+(count-1)/block,1,1,block,1,1,0,lane.stream,params,nullptr),
+                  "launch compact pointwise operator");
+            return;
+        }
+        if (packed_op(op)) {
+            // packed_shape validated every matrix and the integer offset
+            // before narrowing. No operation addresses more than 2^28 items.
+            if (!packed_function)
+                check(cuModuleGetFunction(&packed_function,ops_module,"packed32"),"load packed FP32 operator");
+            int count=out_rows*width, offset=int(scale);
+            void* params[]{&op,&a,&b,&c,&y,&count,&rows,&cols,&width,&batches,&offset,&b_rows,&b_cols};
+            check(cuLaunchKernel(packed_function,(count+255)/256,1,1,256,1,1,0,lane.stream,params,nullptr),
+                  "launch packed FP32 operator");
+            return;
         }
         auto load = [&](CUfunction (&functions)[2], const char* fp32, const char* fp64) {
             auto& fn = functions[precision==64];

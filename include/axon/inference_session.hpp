@@ -1,0 +1,86 @@
+#pragma once
+#include "inference_rt.hpp"
+#include <iosfwd>
+#include <stdexcept>
+#include <utility>
+
+namespace axon::inference {
+enum class Mode { throughput, latency, strict };
+
+struct Goal {
+    Shape input{};                     // optional exact shape, zero uses the AXIR declaration
+    Mode mode{Mode::latency};
+    std::uint64_t latency_ns{}, deadline_ns{}, period_ns{};
+    unsigned concurrency{1};           // maximum outstanding tickets, one producer
+    unsigned warmup{8}, samples{128};  // per measurement round
+    bool async{}, affinity{}, cuda_idle{}, require_split{}, require_rt_kernel{}, background{};
+    std::string contention{"solo"};    // change when the external workload changes
+    std::filesystem::path profiles{};   // explicit private cache directory
+    std::uint64_t max_work{}, max_dma_bytes{}; // optional per-op and per-copy limits
+    std::size_t device_bytes{1u<<30}, pinned_bytes{256u<<20}, arena_bytes{1u<<30};
+    std::size_t slot_bytes{256u<<20};
+    unsigned ttl_seconds{3600};
+    // Optional cross-session admission domains for prepared engines.
+    std::shared_ptr<ResourcePool> cpu_pool{}, cuda_pool{};
+    // Assertions from an external policy. Never force a losing route.
+    std::string require_key{}, require_route{};
+    // A deadline and period enable fixed arrivals. samples counts individual
+    // requests, including a partial last burst. The default background floor
+    // requires all scheduled background results inside the observation window.
+    unsigned burst{1}, repeats{2};
+    std::uint64_t background_period_ns{}, min_background_per_second{};
+    unsigned cpu_threads{1}; // total compute thread cap, independent of ticket concurrency
+    bool cpu_tiles{true};    // include row-local plans in CPU-only search
+    bool auto_device{};      // allow CPU at preparation if idle CUDA is unavailable
+    [[nodiscard]] bool fixed_arrivals() const noexcept { return deadline_ns && period_ns; }
+};
+
+class NotQualified : public std::runtime_error {
+    std::string report_;
+public:
+    NotQualified(std::string reason,std::string report)
+        : std::runtime_error(std::move(reason)),report_(std::move(report)) {}
+    [[nodiscard]] const std::string& explain() const noexcept { return report_; }
+};
+
+class Session {
+public:
+    // All detection, measurements and I/O happen before returning.
+    static Session prepare(const std::filesystem::path& model, std::span<const float> example,
+                           Goal goal = {});
+    static Session prepare(const std::filesystem::path& model, Goal goal = {});
+    // CUDA only. Requires cuda_idle and two trusted outputs bound to the
+    // AXIR payload. For sample 0, then 1, use the elementwise input
+    // (int((i*37+sample*13)%101)-50)/64.f. The outputs are borrowed for
+    // preparation only. No CPU reference, CPU route or background lane.
+    static Session prepare_cuda_checked(const std::filesystem::path& model, Goal goal,
+                                        std::string expected_payload_sha256,
+                                        std::span<const float> references);
+    ~Session();
+    Session(Session&&) noexcept;
+    Session& operator=(Session&&) noexcept;
+    [[nodiscard]] Shape input() const noexcept;
+    [[nodiscard]] Shape output() const noexcept;
+    [[nodiscard]] bool queued() const noexcept;
+    // Synchronous API. Do not interleave with uncollected asynchronous tickets.
+    // Waits even for late work. In strict mode discard y on any exception.
+    void run(std::span<const float>, std::span<float>);
+    [[nodiscard]] result<task::SlotTicket> try_submit(std::span<const float>) noexcept;
+    [[nodiscard]] result<task::SlotTicket> try_submit(const context&,std::span<const float>) noexcept;
+    // Preserve the original release when a producer wakes up late.
+    [[nodiscard]] result<task::SlotTicket> try_submit_at(clock::time_point arrival,
+                                                        std::span<const float>) noexcept;
+    [[nodiscard]] std::expected<DeadlineCompletion,status> try_take() noexcept;
+    [[nodiscard]] result<void> cancel(task::SlotTicket) noexcept;
+    void background(std::span<const float>, std::span<float>);
+    // Idle only, outside a deadline. No heavy tracing or file I/O in run/submit.
+    [[nodiscard]] std::string explain() const;
+    void write_trace(std::ostream&) const;
+private:
+    [[nodiscard]] result<task::SlotTicket> submit(clock::time_point, const context&,
+                                                 std::span<const float>) noexcept;
+    struct State;
+    explicit Session(std::unique_ptr<State>);
+    std::unique_ptr<State> state_;
+};
+} // namespace axon::inference

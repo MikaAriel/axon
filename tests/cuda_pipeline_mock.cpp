@@ -3,43 +3,13 @@
 #include <axon/cuda_pipeline.hpp>
 #include <axon/memory/budget.hpp>
 #include "cuda_engine.hpp"
-#include <cuda.h>
+#include "cuda_driver_stubs.hpp"
 #include <algorithm>
 #include <cstring>
 #include <iostream>
 #include <source_location>
 #include <stdexcept>
 #include <vector>
-
-extern "C" {
-CUresult cuCtxPopCurrent(CUcontext*) { return CUDA_SUCCESS; }
-CUresult cuCtxPushCurrent(CUcontext) { return CUDA_SUCCESS; }
-CUresult cuDeviceGet(CUdevice* d, int) { *d = 1; return CUDA_SUCCESS; }
-CUresult cuDevicePrimaryCtxRelease(CUdevice) { return CUDA_SUCCESS; }
-CUresult cuDevicePrimaryCtxRetain(CUcontext* c, CUdevice) {
-    *c = reinterpret_cast<CUcontext>(1);
-    return CUDA_SUCCESS;
-}
-CUresult cuEventCreate(CUevent* e, unsigned) {
-    *e = reinterpret_cast<CUevent>(1);
-    return CUDA_SUCCESS;
-}
-CUresult cuEventDestroy(CUevent) { return CUDA_SUCCESS; }
-CUresult cuEventRecord(CUevent, CUstream) { return CUDA_SUCCESS; }
-CUresult cuEventSynchronize(CUevent) { return CUDA_SUCCESS; }
-CUresult cuGetErrorName(CUresult, const char**) { return CUDA_SUCCESS; }
-CUresult cuMemcpyDtoHAsync(void* dst, CUdeviceptr src, size_t n, CUstream) {
-    std::memcpy(dst, reinterpret_cast<void*>(src), n);
-    return CUDA_SUCCESS;
-}
-CUresult cuStreamCreate(CUstream* s, unsigned) {
-    *s = reinterpret_cast<CUstream>(3);
-    return CUDA_SUCCESS;
-}
-CUresult cuStreamDestroy(CUstream) { return CUDA_SUCCESS; }
-CUresult cuStreamSynchronize(CUstream) { return CUDA_SUCCESS; }
-CUresult cuStreamWaitEvent(CUstream, CUevent, unsigned) { return CUDA_SUCCESS; }
-}
 
 namespace {
 void check(bool ok, std::source_location where = std::source_location::current()) {
@@ -105,7 +75,13 @@ int main() try {
         std::vector<float> b(15, 1), a(9, 2), c(15, -1), patch(12, 3);
         uploaded = 0;
         Pipeline p(0, 1, 3, 5, b, mode == Mode::duplex ? 2 : 1, 1 << 24, 10000, host);
+        rejected<std::logic_error>([&] { (void)p.transfer_mode(); });
+        if (mode == Mode::duplex) {
+            p.reserve_async(3, 124, mode); // enough for startup, too small for the pinned batch
+            check(p.transfer_mode() == Mode::staged);
+        }
         p.reserve_async(3, 10000, mode);
+        check(p.transfer_mode() == mode);
         auto used = host->stats().reserved_bytes;
         auto t = p.submit(a);
         rejected<std::logic_error>([&] { (void)p.update_weights(1, 0, b); });

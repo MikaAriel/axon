@@ -1,0 +1,194 @@
+#include <axon/inference_session.hpp>
+#include <axon/array.h>
+#include <openssl/sha.h>
+
+#include <algorithm>
+#include <array>
+#include <cstring>
+#include <fstream>
+#include <source_location>
+#include <sstream>
+#include <thread>
+#include <unistd.h>
+
+#if !defined(__SANITIZE_THREAD__) && !defined(__SANITIZE_ADDRESS__)
+#include "periodic_allocations.hpp"
+#endif
+
+namespace {
+using namespace axon;
+using namespace axon::inference;
+using namespace std::chrono_literals;
+using Row=std::array<float,4>;
+constexpr Row input{1,-2,3,-4}, answer{1,0,3,0};
+
+void check(bool ok,std::source_location where=std::source_location::current()) {
+    if (!ok) throw std::runtime_error("session test failed at "+std::to_string(where.line()));
+}
+template<class E> void rejects(auto f) {
+    try { f(); }
+    catch (const E&) { return; }
+    throw std::runtime_error("missing rejection");
+}
+
+struct Fixture {
+    std::filesystem::path root,path;
+    Fixture() {
+        auto name=(std::filesystem::temp_directory_path()/"axon-session-XXXXXX").string();
+        check(mkdtemp(name.data())!=nullptr);
+        root=name;
+        path=root/"relu.axir";
+        std::array<unsigned char,64+24+48> data{};
+        std::memcpy(data.data(),"AXONIR1",8);
+        std::size_t off=8;
+        auto put=[&](auto value) {
+            check(off+sizeof value<=data.size());
+            std::memcpy(data.data()+off,&value,sizeof value);
+            off+=sizeof value;
+        };
+        put(1u); put(32u); put(0u); put(1u); put(std::uint64_t(0));
+        off=64;
+        for (int i=0;i<2;++i) { put(1u); put(4u); put(4u); }
+        put(unsigned(AXON_OP_RELU)); put(1u); put(std::uint64_t(0));
+        put(UINT64_MAX); put(UINT64_MAX); put(1e-5); put(1.);
+        check(off==data.size() && SHA256(data.data()+64,off-64,data.data()+32));
+        std::ofstream file(path,std::ios::binary);
+        check(file.write(reinterpret_cast<const char*>(data.data()),off).good());
+    }
+    ~Fixture() { std::filesystem::remove_all(root); }
+};
+
+void no_allocations(auto f) {
+#if !defined(__SANITIZE_THREAD__) && !defined(__SANITIZE_ADDRESS__)
+    const auto before=cpp_allocations.load();
+#endif
+    f();
+#if !defined(__SANITIZE_THREAD__) && !defined(__SANITIZE_ADDRESS__)
+    check(before==cpp_allocations.load());
+#endif
+}
+DeadlineCompletion take(Session& s) {
+    const auto until=axon::clock::now()+5s;
+    for (;;) {
+        auto d=s.try_take();
+        if (d) return std::move(*d);
+        check(d.error()==status::busy && axon::clock::now()<until);
+        std::this_thread::yield();
+    }
+}
+void direct(const Fixture& f) {
+    auto s=Session::prepare(f.path,input,{.input={1,4},.samples=4});
+    check(!s.queued() && s.input()==Shape{1,4} && s.output()==s.input());
+    check(s.try_submit(input).error().reason==status::unavailable);
+    Row y{};
+    rejects<std::invalid_argument>([&] { s.run(y,y); });
+    rejects<std::invalid_argument>([&] { s.run(input,std::span(y).first(3)); });
+    no_allocations([&] {
+        for (int i=0;i<4100;++i) {
+            s.run(input,y);
+            check(y==answer);
+        }
+    });
+    check(s.explain().contains(R"("recorded":4096,"dropped":4)"));
+    std::ostringstream trace;
+    s.write_trace(trace);
+    check(std::ranges::count(trace.view(),'\n')==4096);
+}
+ResultLease queued(const Fixture& f) {
+    auto s=Session::prepare(f.path,Goal{.samples=4,.async=true});
+    check(s.queued() && s.try_take().error()==status::busy);
+    std::thread other([&]{check(s.try_submit(input).error().reason==status::invalid);});
+    other.join();
+    Row y{};
+    no_allocations([&] {
+        for (int i=0;i<128;++i) {
+            s.run(input,y);
+            check(y==answer);
+            const auto id=s.try_submit(input);
+            auto d=take(s);
+            check(d.ticket==*id && d.outcome && std::ranges::equal(d.outcome->values(),answer));
+        }
+    });
+    check(s.try_submit(input).has_value());
+    rejects<std::logic_error>([&]{ s.run(input,y); });
+    rejects<std::logic_error>([&]{ (void)s.explain(); });
+    auto d=take(s);
+    check(s.try_submit(input).error().reason==status::busy);
+    return std::move(d.outcome.value());
+}
+void shared_capacity(const Fixture& f) {
+    auto pool=std::make_shared<ResourcePool>(-1,1,0,0);
+    Goal goal{.samples=4,.cpu_pool=pool};
+    {
+        auto a=Session::prepare(f.path,goal);
+        check(pool->usage().instance_credits==1);
+        rejects<std::runtime_error>([&]{ Session::prepare(f.path,goal); });
+        Row y{};
+        a.run(input,y);
+        check(y==answer);
+    }
+    check(pool->usage().instance_credits==0);
+    check(!Session::prepare(f.path,goal).queued());
+}
+void scheduled(const Fixture& f) {
+    Goal g{.mode=Mode::strict,.deadline_ns=1'000'000'000,.period_ns=40'000'000,
+           .concurrency=2,.samples=2,.burst=2};
+    auto s=Session::prepare(f.path,g);
+    check(s.explain().contains(R"("qualified":true)"));
+    auto epoch=axon::clock::now();
+    check(s.try_submit_at(epoch+10s,input).error().reason==status::invalid);
+    check(s.try_submit_at(epoch-2s,input).error().reason==status::expired);
+    no_allocations([&] {
+        auto first=s.try_submit_at(epoch,input);
+        auto second=s.try_submit_at(epoch,input);
+        check(first && second);
+        check(s.try_submit_at(epoch,input).error().reason==status::denied);
+        check(take(s).ticket==*first);
+        check(take(s).ticket==*second);
+        check(s.try_submit_at(epoch,input).error().reason==status::denied);
+    });
+    std::this_thread::sleep_until(epoch+40ms);
+    check(s.try_submit_at(epoch+40ms,input).has_value());
+    check(take(s).outcome.has_value());
+
+    g.burst=3;
+    g.samples=3;
+    try {
+        (void)Session::prepare(f.path,g);
+        check(false);
+    } catch (const NotQualified& e) {
+        check(e.explain().contains(R"("qualified":false)"));
+        check(e.explain().contains(R"("selected":null)"));
+        check(e.explain().contains(R"("offered":3)"));
+    }
+    g.slot_bytes=1;
+    rejects<NotQualified>([&]{Session::prepare(f.path,g);});
+    g.background_period_ns=1;
+    rejects<std::invalid_argument>([&]{Session::prepare(f.path,g);});
+}
+void strict(const Fixture& f) {
+    Goal g{.mode=Mode::strict,.deadline_ns=1,.samples=2};
+    rejects<std::runtime_error>([&] { Session::prepare(f.path,g); });
+    g.deadline_ns=1'000'000'000;
+    g.period_ns=100'000'000;
+    auto s=Session::prepare(f.path,g);
+    check(s.queued());
+    check(s.try_submit(context::for_timeout(0ns),input).error().reason==status::expired);
+    auto id=s.try_submit(input);
+    check(id.has_value());
+    check(s.try_submit(input).error().reason==status::denied);
+    auto d=take(s);
+    check(!d.late && !d.uncertain && d.outcome && std::ranges::equal(d.outcome->values(),answer));
+    check(s.explain().contains(R"("refused":2)"));
+}
+} // namespace
+
+int main() {
+    Fixture f;
+    direct(f);
+    shared_capacity(f);
+    auto lease=queued(f);
+    check(std::ranges::equal(lease.values(),answer));
+    strict(f);
+    scheduled(f);
+}

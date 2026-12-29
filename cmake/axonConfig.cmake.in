@@ -3,6 +3,9 @@
 include(CMakeFindDependencyMacro)
 find_dependency(Threads)
 @db_dependencies@
+if(@AXON_WITH_INFERENCE@)
+    find_dependency(OpenSSL COMPONENTS Crypto)
+endif()
 
 # Static SDK archives record target names. Resolve the consuming machine's
 # libraries here so installations can move between compatible systems.
@@ -25,6 +28,10 @@ if(@AXON_WITH_BULK@)
         _axon_system_library(rdmacm NAMES rdmacm)
         _axon_system_library(ibverbs NAMES ibverbs)
     endif()
+endif()
+if(@AXON_WITH_TENSORRT@)
+    _axon_system_library(nvinfer NAMES nvinfer libnvinfer.so.10
+        HINTS "${AXON_TENSORRT_ROOT}" PATH_SUFFIXES lib64 lib tensorrt_libs)
 endif()
 if(@AXON_WITH_CUDA@)
     _axon_system_library(cuda_driver NAMES cuda libcuda.so.1)
