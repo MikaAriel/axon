@@ -340,7 +340,7 @@ axon_infer_session model.axir input.f32 result.f32 --device cpu --cpu-threads 2
 | 6 × 5 × 64 | 25.04~25.06 µs | 13.64~13.66 µs | 1,280 B |
 | 2 × 64 × 64 | 199.27~199.34 µs | 240.04~241.66 µs | 16,384 B |
 
-[선택적 TensorRT 10 실행기](docs/inference-tensorrt.ko.md)는 AXON 장치 배열을 엔진의 입력과 출력에 직접 연결합니다. `run_pinned`는 입력 전송, 추론, 출력 전송을 같은 스트림에 제출하고 마지막에 동기화합니다. `axon_infer_trt`로 단계별 동기화와 직접 비교할 수 있습니다. 물리 GPU의 성능과 마감 준수는 이 CPU 측정으로 판단할 수 없습니다.
+[선택적 TensorRT 10 실행기](docs/inference-tensorrt.ko.md)는 AXON 장치 배열을 엔진의 입력과 출력에 직접 연결합니다. `run_pinned`는 입력 전송, 추론, 출력 전송을 같은 스트림에 제출하고 마지막에 동기화합니다. [합성 FP32 MLP 실측](docs/inference-tensorrt.ko.md#합성-모델-실측)에서 전송량을 유지한 채 동기화를 줄이면 전체 결과를 합산하기까지의 p50이 A4000에서는 31.03~36.85 µs에서 20.23~22.00 µs로, RTX PRO 4000 Blackwell에서는 31.06~31.44 µs에서 15.07~15.13 µs로 줄었습니다. 이 폐루프 측정은 주기 요청의 마감 준수를 검증하지 않습니다.
 
 ### CUDA 데이터 이동
 

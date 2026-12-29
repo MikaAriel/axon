@@ -28,6 +28,10 @@ separate CUDA activity timing and 48 closed-loop controls.
 12 shapes with both latency wins and regressions. The optional
 [TensorRT runner](../../docs/inference-tensorrt.ko.md) compares two transfer
 schedules on one trusted engine and reports resident timing separately.
+[SM86 and SM120 measurements](tensorrt-synthetic.csv) include two fresh
+processes per device on a synthetic 6 × 32 FP32 MLP. See the
+[measurement boundaries](../../docs/inference-tensorrt.ko.md#합성-모델-실측)
+before comparing the three routes.
 
 ## CPU row blocks
 

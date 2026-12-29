@@ -74,7 +74,8 @@ PY
 
 ```sh
 export CUDA_VISIBLE_DEVICES="$AUTHORIZED_GPU_UUID"
-trtexec --onnx=model.onnx --saveEngine=model.plan --noTF32 --maxAuxStreams=0 --skipInference
+export NVIDIA_TF32_OVERRIDE=0
+trtexec --onnx=model.onnx --saveEngine=model.plan --noTF32 --maxAuxStreams=0 --memPoolSize=workspace:128 --skipInference
 digest=$(sha256sum model.plan | cut -d' ' -f1)
 ../build-trt/axon_infer_trt model.plan "$digest" input0 reference0 \
   --cuda-idle --warmup 50 --repeats 1000 --rounds 2
@@ -88,6 +89,26 @@ digest=$(sha256sum model.plan | cut -d' ' -f1)
 
 앞의 두 경로는 전송량이 같다. 바뀌는 조건은 호출과 동기화 방식이다. 호스트 경로는 구간마다 순서를 뒤집는다. 엔진을 한 번 로드하므로 `first_ns`는 해당 경로의 첫 호출이다. 예열을 포함한 모든 결과에서 유한성, 세대와 원소별 허용 오차 `2e-5 + 1e-4 × abs(reference)`를 확인한다. RSS는 같은 프로세스의 누적 최고치다. 실행기에서 보고한 바이트는 요청한 복사 크기다. 실제 버스 카운터나 GPU 커널별 시간은 별도 계측이 필요하다.
 
+[TensorRT의 정밀도 설정](https://docs.nvidia.com/deeplearning/tensorrt/10.x.x/inference-library/precision-control.html)에 따라 엔진 빌드와 실행의 TF32 설정을 일치시킨다. 위 예시는 FP32 비교용 시험 셸에서만 환경 변수를 지정한다. 기존 엔진을 사용할 때는 그 엔진의 빌드 기록을 확인한다. 10.13.3에서 빌드 시 `NVIDIA_TF32_OVERRIDE=0`을 지정한 뒤 실행 환경에서 해제하자 실행 컨텍스트 생성이 실패한 사례가 있었다. AXON은 환경 변수를 자동으로 변경하지 않는다.
+
+## 합성 모델 실측
+
+[측정한 커밋](https://github.com/MikaAriel/axon/commit/50765dfede758cce7cbb0f0496314e13e8d3dddd)의 설치 SDK에서 위 합성 FP32 MLP와 `axon_infer_trt`를 실행했다. 장치마다 동일한 ONNX로 TensorRT 10.13.3 엔진 한 개를 만들어 두 독립 프로세스에서 재사용했다. 실제 빌드는 C++ API로 `kSTRONGLY_TYPED`를 지정하고 TF32를 끄고 `setMaxAuxStreams(0)`과 작업 공간 한도 128 MiB를 적용했다. 위 `trtexec` 명령은 간편 재현용이다. 선택된 커널이나 엔진 바이트는 달라질 수 있다.
+
+- 입력과 출력은 각각 6 × 32 FP32, 768바이트다. 두 호스트 경로는 호출마다 같은 pinned 입력을 보내고 전체 출력을 받아 FP64로 합산한다. `resident`는 상주 입력에서 실행 완료까지만 재며 검사용 D2H와 합산을 제외한다.
+- 장치를 한 번에 한 장씩 사용했다. 호출 스레드는 논리 CPU 한 개에 고정했다. 프로세스마다 경로별 첫 호출을 따로 재고, 50회 예열과 1,000회 측정을 두 구간에서 반복했다. 두 번째 구간에서는 호스트 경로의 순서를 바꿨다. 아래 각 쌍은 독립 프로세스 A / B의 구간 합산 결과이며 단위는 µs다.
+
+| GPU | 동기화 | p50 | p99 |
+| --- | --- | --- | --- |
+| RTX A4000 (SM86) | 단계별 | 36.85 / 31.03 | 66.61 / 48.26 |
+| RTX A4000 (SM86) | 마지막 한 번 | 22.00 / 20.23 | 27.15 / 23.16 |
+| RTX PRO 4000 Blackwell (SM120) | 단계별 | 31.06 / 31.44 | 37.39 / 36.60 |
+| RTX PRO 4000 Blackwell (SM120) | 마지막 한 번 | 15.13 / 15.07 | 17.10 / 17.15 |
+
+[12개 측정 행](../benchmarks/inference/tensorrt-synthetic.csv)에 준비 시간, 첫 실행, p95, p99.9, 최댓값과 메모리도 기록했다. 엔진 빌드 시간은 장치 단위, 준비 시간과 메모리는 프로세스 단위로 여러 행에 반복된다. 합산하지 않는다. 최고 RSS는 Linux VmHWM이다. 장치 메모리는 별도 프로세스에서 NVML v2의 사용량을 약 10 ms마다 읽은 최댓값으로, 짧은 피크가 빠질 수 있다. 드라이버 예약분은 제외한다.
+
+별도 SDK 시험에서 한 슬롯에 서로 다른 입력 두 개를 차례로 넣었다. 세 경로에서 장치당 1,152개 출력 원소를 검사했다. 최대 절대 오차는 7.16e-7 이하였다. 결과를 읽는 동안 다음 덮어쓰기는 거절됐고 읽기를 끝낸 뒤 재실행됐다.
+
 ## 확인한 범위
 
-10.4 및 10.13 헤더 구문 검사와 10.13.3 런타임 링크, 설치 SDK 소비자, 오류 입력 및 유휴 권한 거절 시험을 수행했다. CPU 저장소로 쓰기 충돌과 완료 전 접근, 제출 오류와 불확실한 완료를 시험했다. 물리 GPU에서 엔진 역직렬화·실행 및 전송 가속은 미검증이다. 이 CLI는 폐루프 비교용이다. Green Context, CUDA Graph, 분할 DMA, 다중 슬롯, 마감 접수, 자동 가속을 제공하지 않는다. 하드 실시간 보장은 없다.
+10.4와 10.13에서 헤더와 런타임 링크, CLI 로드 전 검사를 수행했다. 실제 GPU의 엔진 역직렬화, 실행 및 CUDA 추론 회귀는 10.13.3 환경의 SM86과 SM120에서 확인했다. SM70과 SM75 실기는 미검증이다. 이 CLI는 폐루프 비교용이다. Green Context, CUDA Graph, 분할 DMA, 다중 슬롯, 마감 접수, 자동 가속을 제공하지 않는다. 주기 요청, 경합 부하, WCET와 하드 실시간 보장은 검증 범위 밖이다.
