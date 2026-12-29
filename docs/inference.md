@@ -168,6 +168,37 @@ setup and p99. The engine never scans for profiles or switches devices by
 itself. A profile is local to its measured bindings and cannot authorize
 different code, devices or workloads.
 
+## Prepare a session
+
+`<axon/inference_session.hpp>` adds `inference::Goal` and
+`inference::Session::prepare(model, example, goal)`. You can also omit the
+example and validate a declared shape. The installed runner accepts the
+[synthetic model above](#run-a-synthetic-model).
+
+```sh
+profiles=$(mktemp -d)
+sdk/bin/axon_infer_session demo.axir input.f32 measured.f32 \
+  --mode latency --latency-us 1000 --profiles "$profiles"
+sdk/bin/axon_infer_session demo.axir --shape 4x16 --mode strict \
+  --deadline-us 100000 --concurrency 2 --async --trace result.jsonl
+```
+
+Preparation probes allowed resources, checks candidates against a CPU
+reference, runs two paired measurement windows and verifies the selected
+engine. Inspect `session.explain()` for candidate exclusions, settings,
+the exact adaptive workload key and the final validation. Use `run(x,y)`
+or the single-producer `try_submit(x)` and `try_take()` pair on queued
+sessions. Keep successful results leased until consumption. Profiling,
+printing diagnostics and destruction belong outside the deadline.
+
+CPU is the default. CUDA enumeration requires explicit permission, a
+single full UUID and an idle-device check. A required SM split fails
+closed. Strict mode bounds admission from observed latency under stated
+conditions. It cannot guarantee forward progress or worst-case execution
+time. See the [detailed design and limits](inference-session.ko.md),
+[session benchmark](../benchmarks/inference/session.md) and
+[optional Python adaptive approval](../python/axon_session_profile.py).
+
 ## Resource contracts and request deadlines
 
 See the [execution contract](inference-latency.ko.md) and the

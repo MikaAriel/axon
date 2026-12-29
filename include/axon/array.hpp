@@ -109,6 +109,7 @@ public:
     void execute_replay() const;
     // Device buffers for temporary values after reuse. Excludes library workspace.
     [[nodiscard]] std::size_t intermediate_bytes() const noexcept;
+    [[nodiscard]] std::size_t fused_biases() const noexcept;
     [[nodiscard]] std::string diagnostics() const;
 };
 

@@ -17,6 +17,8 @@ void detail::validate_options(const Model& model, const Options& o) {
     using namespace cuda_options;
     if (!o.expected_payload_sha256.empty() && o.expected_payload_sha256!=model.digest)
         throw std::invalid_argument("unexpected AXIR payload for resource contract");
+    if (o.require_linear_bias && !(o.flags & fuse_linear_bias))
+        throw std::invalid_argument("required linear bias fusion needs a CUDA fusion request");
     if (o.lt_slot || o.lt_workspace_mib!=-1) (void)lt_flags(o);
     const auto& n=model.nodes.front();
     const bool product=model.nodes.size()==1 && n.op==AXON_OP_BATCH_MATMUL &&

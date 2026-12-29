@@ -181,6 +181,8 @@ public:
                 throw std::runtime_error("required cuBLASLt algorithm unavailable");
         } else {
             chain.emplace(ctx.prepare_operators(model.nodes,inputs,output,options.replay,options.flags));
+            if (options.require_linear_bias && !chain->fused_biases())
+                throw std::runtime_error("required CUDA bias fusion unavailable");
             if (arena_bytes()>options.arena_limit)
                 throw std::length_error("CUDA intermediates exceed inference arena limit");
         }

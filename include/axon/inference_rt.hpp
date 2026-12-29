@@ -64,6 +64,9 @@ public:
     // Call after collection with both lanes idle, outside a deadline.
     [[nodiscard]] std::string diagnostics() const;
 private:
+    friend class Session;
+    // Sole producer, after calibration and before exposing a prepared Session.
+    void tighten_admission(std::uint64_t observed_ns) noexcept;
     struct State;
     std::unique_ptr<State> state_;
 };

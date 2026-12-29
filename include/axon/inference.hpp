@@ -52,6 +52,7 @@ struct Options {
     int lt_workspace_mib{-1}; // -1 legacy reservation, or 0, 1, 4, 16, 32
     std::shared_ptr<ResourcePool> pool{};
     std::string expected_payload_sha256{}; // optional exact AXIR payload binding
+    bool require_linear_bias{}; // require at least one actual fused CUDA bias
 };
 
 // One synchronous caller per lane. The packed FP32 input and output must

@@ -64,9 +64,12 @@ jobs:
           prefix=build/sdk-test/prefix
           python -B benchmarks/inference/test_vram.py
           python -B benchmarks/inference/test_latency.py --binary "$prefix/bin/axon_infer_latency"
+          python -B benchmarks/inference/session.py --binary "$prefix/bin/axon_infer_session" --samples 1000
           python -B benchmarks/inference/verify.py
           python -B benchmarks/inference/audit_latency.py
           PYTHONPATH="$prefix/share/axon" python -B tests/inference_export_test.py "$prefix/bin/axon_infer"
+          PYTHONPATH="$prefix/share/axon" python -B tests/inference_session_cli.py "$prefix/bin/axon_infer_session"
+          PYTHONPATH="$prefix/share/axon" python -B tests/inference_session_profile.py "$prefix/bin/axon_infer_session"
           python -B benchmarks/inference/compare.py --binary "$prefix/bin/axon_infer" --backends axon eager --warmup 2 --repeats 10
       - name: Recompute stored performance comparisons
         if: matrix.python == 'ON'

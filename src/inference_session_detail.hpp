@@ -1,0 +1,68 @@
+#pragma once
+#include "inference_detail.hpp"
+#include <axon/inference_session.hpp>
+
+namespace axon::inference::detail {
+struct Machine {
+    hardware::Profile host;
+    std::string hardware_key, runtime_build, math_build, recommendation;
+    std::string device, driver, topology; // opaque key labels, no raw UUID
+    bool preempt_rt{}, sys_nice{}, sched_deadline{}, cuda{};
+    int major{}, minor{};
+    unsigned sms{}, recommended_depth{};
+    std::optional<int> helper_cpu;
+    std::size_t free_bytes{};
+    std::string cuda_reason;
+};
+struct Candidate {
+    std::string name; // unique ASCII identifier
+    Options options;
+    unsigned slots{}; // zero direct, else queued
+    std::optional<int> worker_cpu;
+};
+struct Menu {
+    std::vector<Candidate> candidates;
+    std::vector<std::string> rejected;
+};
+Machine detect_machine(const Model&,const Goal&);
+Menu enumerate(const Model&,const Goal&,const Machine&);
+struct Binding {
+    std::string graph; // 64 lowercase hex AXIR digest
+    Shape shape;
+    std::uint64_t calls{};
+    std::string workload, device, driver, abi, topology;
+};
+struct Saved {
+    std::string name;
+    std::uint64_t p50_ns{}, p99_ns{}, max_ns{}, misses{}, admission_ns{};
+};
+std::string workload_key(const Binding&);
+std::optional<Saved> read_profile(const std::filesystem::path& root, const std::string& key,
+                                  unsigned ttl_seconds, std::string& reason);
+void save_profile(const std::filesystem::path& root, const std::string& key, unsigned ttl_seconds,
+                  const Saved&);
+struct Prepared {
+    std::optional<Engine> direct;
+    std::unique_ptr<DeadlineService> worker;
+    Shape output{};
+    std::size_t arena{}, storage{};
+    std::uint64_t setup_ns{};
+    Prepared(std::span<const std::byte>,const Candidate&,const Goal&,std::uint64_t admission);
+    void background(std::span<const float>,std::span<float>);
+    std::string diagnostics() const;
+};
+struct Window {
+    std::uint64_t p50{}, p95{}, p99{}, p999{}, maximum{}, misses{}, elapsed{}, setup{}, bulk{}, seen{};
+};
+Window measure(Prepared&, const Candidate&,const Goal&,std::span<const float> input,
+               std::span<const float> expected,bool enforce);
+struct Decision {
+    std::unique_ptr<Prepared> prepared;
+    Shape input,output;
+    int device{-1};
+    unsigned slots{};
+    std::uint64_t admission{};
+    std::string json; // setup diagnostics object without closing brace
+};
+Decision plan(const std::filesystem::path&, std::optional<std::span<const float>>, const Goal&);
+} // namespace axon::inference::detail

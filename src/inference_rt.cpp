@@ -74,7 +74,7 @@ std::span<const float> ResultLease::values() const & noexcept {
 struct DeadlineService::State {
     struct Request { Index buffer{}; bool uncertain{}; };
     Engine engine;
-    const std::uint64_t admission;
+    std::uint64_t admission; // read only by the producer
     const std::size_t width, slots;
     memory::Reservation shared_charge;
     std::shared_ptr<detail::DeadlineStorage> storage;
@@ -125,6 +125,9 @@ DeadlineService::DeadlineService(Engine engine, DeadlineOptions options) {
     state_=std::make_unique<State>(std::move(engine),options,bounded(options));
 }
 DeadlineService::~DeadlineService()=default;
+void DeadlineService::tighten_admission(std::uint64_t observed_ns) noexcept {
+    if (observed_ns>state_->admission) state_->admission=observed_ns;
+}
 
 result<task::SlotTicket> DeadlineService::try_submit(const context& ctx,
                                                      std::span<const float> x) noexcept {

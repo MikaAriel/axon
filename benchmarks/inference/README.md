@@ -13,6 +13,10 @@ For the separate [deadline and load matrix](latency.md), use
 `axon_infer_latency`. It includes concurrent work, p99.9, maximum, refused
 requests, deadlines and [recorded CPU observations](latency-results/).
 
+For the [Session planner measurements](session.md), use `session.py`.
+This checks the actual installed runner, all three modes and a competing
+caller during calibration.
+
 ## Reproduce on CPU
 
 Use a C++23 compiler, CMake, OpenSSL development files and a Python environment

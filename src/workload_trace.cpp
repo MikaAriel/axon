@@ -31,7 +31,7 @@ void aggregate(Summary& s, const Event& e) noexcept {
     const bool miss=e.deadline_ns && elapsed>e.deadline_ns;
     s.misses+=miss;
     s.failed+=e.failed;
-    if (e.op && (e.kind==Kind::Product || e.kind==Kind::Patch)) {
+    if (e.op && (e.kind==Kind::Product || e.kind==Kind::Patch || e.kind==Kind::Inference)) {
         auto it=std::find_if(s.operations.begin(),s.operations.end(),
                               [&](const OpStats& v){return !v.op || v.op==e.op;});
         if (it==s.operations.end()) ++s.op_overflow;
@@ -68,7 +68,7 @@ void aggregate(Summary& s, const Event& e) noexcept {
         }
         ++s.buffer_overflow;
     };
-    if (e.kind==Kind::Product) access(e.input,false,false);
+    if (e.kind==Kind::Product || e.kind==Kind::Inference) access(e.input,false,false);
     if (e.kind!=Kind::Patch) access(e.output,false,true);
     if (e.kind==Kind::Product || e.kind==Kind::Patch) {
         access(e.cpu_weights,true,e.kind==Kind::Patch);

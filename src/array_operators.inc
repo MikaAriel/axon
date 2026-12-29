@@ -392,6 +392,14 @@ std::size_t OperatorChain::intermediate_bytes() const noexcept {
 #endif
 }
 
+std::size_t OperatorChain::fused_biases() const noexcept {
+#ifdef AXON_HAS_CUDA_OPS
+    return storage_ ? storage_->fused_biases : 0;
+#else
+    return 0;
+#endif
+}
+
 std::string OperatorChain::diagnostics() const {
 #ifdef AXON_HAS_CUDA_OPS
     auto& s=*storage_;
