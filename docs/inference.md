@@ -74,8 +74,9 @@ int main() {
 
 `Engine::from_bytes` also accepts an in-memory byte span. The engine takes a
 snapshot. Release the artifact after construction. Supply disjoint, aligned,
-exact-sized spans on every call and keep them alive until return. Concurrent
-calls on one instance are rejected. Use separate engines for separate slots.
+exact-sized spans on every call and keep them alive until return. Each lane
+rejects overlapping execution. A prepared background lane may run in parallel
+with the foreground. Use disjoint caller buffers across concurrent calls.
 On execution errors discard the output. Replace an engine after CUDA failure.
 `diagnostics()` reports the checked payload digest, device, workspace, probes,
 local comparisons and actual backend details. No background tuning occurs.
@@ -125,7 +126,7 @@ assume bitwise agreement with another FP32 runtime.
 * An explicit CUDA ordinal selects `ArrayContext`, resident constant
   snapshots, fixed device endpoints, pinned host staging and `OperatorChain`.
   Use `--replay` for CUDA Graph capture. Check diagnostics for actual replay,
-  captures, fallbacks and rewrites. `--fuse-linear-bias` requests an eligible
+  captures and rewrites. Required replay fails if capture fails. `--fuse-linear-bias` requests an eligible
   Lt bias epilogue. The activation remains separate on CUDA.
   `--fuse-add-norm` applies to an adjacent single-use add and non-affine
   LayerNorm. `--blas-lt` requests an isolated multi-column X @ W.
@@ -166,6 +167,42 @@ uses `axon_adaptive` for an exact-key, train/holdout CPU comparison including
 setup and p99. The engine never scans for profiles or switches devices by
 itself. A profile is local to its measured bindings and cannot authorize
 different code, devices or workloads.
+
+## Resource contracts and request deadlines
+
+See the [execution contract](inference-latency.ko.md) and the
+[latency matrix](../benchmarks/inference/latency.md). No configuration
+guarantees a deadline. Read worker status, delivery certainty, observation
+time and output lifetime separately.
+
+* Bind `Options::expected_payload_sha256` to a known AXIR payload.
+  Share a `ResourcePool` per device to charge the full `device_bytes` and
+  `pinned_bytes` allowances before creating each engine. Engine destruction
+  releases credits. A split engine claims the entire instance count in that
+  pool. Instances outside the pool and vendor allocations remain independent.
+* For standalone `X @ W`, set `lanes=true` for one CUDA ArrayPlan or
+  `background=true` for a second lane using the same immutable weight.
+  A positive `latency_sms` requires two verified nonempty Green Context
+  partitions. It also selects the lane path. Set `chunk_bytes` and
+  `chunks_per_wait` for bounded bulk DMA submissions. Set `latency_polls`
+  and `bulk_polls` independently. The CPU control supports `background`
+  with two independent numeric plans. The CLI exposes the solo controls
+  as `--lanes`, `--latency-sms=N`, `--latency-polls=N`, `--device-bytes=N`,
+  `--pinned-bytes=N`, `--arena-bytes=N` and `--payload-sha256=HEX`.
+* The lane path rejects replay, CUDA rewrites, duplex and stream timing.
+  Required chain replay uses a warm probe and requires capture and launch
+  on the second probe. For a separate resident matrix product, `--blas-lt`
+  requires an available algorithm. `--lt-slot=N` requests heuristic 1–8
+  and `--lt-workspace-mib=N` caps it at 0, 1, 4, 16 or 32 MiB. Inspect the
+  actual algorithm, workspace and tile in the plan. Profiles never grant
+  permission to reduce a required partition or change an active service.
+* `DeadlineService` in `<axon/inference_rt.hpp>` takes ownership of a prepared
+  non-replay engine. Its single producer copies into preallocated storage
+  and collects in order. One ordinary worker executes requests. A retained
+  `ResultLease` prevents output reuse even after the next completion.
+  Call `diagnostics()` only while both lanes are idle. Close, drain and
+  destroy outside a deadline. The new `axon_infer_latency` tool measures
+  through consumption and includes refused requests in deadline misses.
 
 ## AXIR v1 byte layout
 

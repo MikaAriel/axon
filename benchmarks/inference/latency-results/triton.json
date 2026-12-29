@@ -1,0 +1,35 @@
+{
+  "triton": "3.6.0",
+  "source_sha256": "9e6f64174fc92e449aedafae3f681f9d56796e6bca04545d18c82959578dadf1",
+  "kernel": "fp32_bias_relu_64",
+  "targets": {
+    "sm_70": {
+      "executed": false,
+      "runtime_enabled": false,
+      "warps_1": {
+        "compiled": true,
+        "bytes": 5736,
+        "sha256": "1fa79aac2cd76ec4c43574a20df5237deab73199a252266f7ca786bc5815f321"
+      },
+      "warps_2": {
+        "compiled": true,
+        "bytes": 5096,
+        "sha256": "64868e6bee46bf19b1ccf38b6c6145d89e942e2f99c4994aa3f9557eb72e11dd"
+      }
+    },
+    "sm_75": {
+      "executed": false,
+      "runtime_enabled": false,
+      "warps_1": {
+        "compiled": true,
+        "bytes": 5736,
+        "sha256": "870d56669360d5dfd80be3824b9e562c6f08368322d216c9f3f5cd5cde4c4dc0"
+      },
+      "warps_2": {
+        "compiled": true,
+        "bytes": 5096,
+        "sha256": "b8c9c21f45a64d33c7f7c5c0a633653a6d88da8bbc13cc3836656d139304ef2f"
+      }
+    }
+  }
+}
