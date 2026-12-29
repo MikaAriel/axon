@@ -22,6 +22,7 @@ using Path = std::filesystem::path;
 using U64 = std::uint64_t;
 constexpr std::string_view usage =
     "usage: axon_infer_session MODEL.axir [INPUT.f32 OUTPUT.f32] [options]\n"
+    "  --device cpu|auto --cpu-threads N --no-cpu-tiles (CUDA needs --cuda-idle)\n"
     "  --shape ROWSxCOLS --mode throughput|latency|strict\n"
     "  --latency-us N --deadline-us N --period-us N --concurrency N --async\n"
     "  --burst N --repeats N --background-period-us N --min-background-per-second N\n"
@@ -91,7 +92,13 @@ Args parse(int argc, char** argv) {
             if (!positional() || !*argv[i]) throw std::invalid_argument("missing option value");
             return argv[i++];
         };
-        if (key=="--mode") {
+        if (key=="--device") {
+            const auto device=value();
+            if (device=="auto") g.auto_device=true;
+            else if (device!="cpu") throw std::invalid_argument("expected cpu or auto");
+        } else if (key=="--cpu-threads") g.cpu_threads=number<unsigned>(value());
+        else if (key=="--no-cpu-tiles") g.cpu_tiles=false;
+        else if (key=="--mode") {
             auto mode=value();
             if (mode=="throughput") g.mode=Mode::throughput;
             else if (mode=="latency") g.mode=Mode::latency;
@@ -138,7 +145,10 @@ Args parse(int argc, char** argv) {
     if (g.background_period_ns || g.min_background_per_second) g.background=true;
     if (a.probes.empty()!=a.digest.empty() || (!a.probes.empty() && (!g.cuda_idle || g.background)))
         throw std::invalid_argument("external CUDA probes require a digest, idle CUDA and no background work");
-    if (g.cuda_idle && !one_gpu())
+    if (seen.contains("--device") && !g.auto_device && g.cuda_idle)
+        throw std::invalid_argument("CPU device conflicts with idle CUDA permission");
+    const auto gpu=std::getenv("CUDA_VISIBLE_DEVICES");
+    if (g.cuda_idle && !one_gpu() && (!g.auto_device || g.require_split || (gpu && *gpu)))
         throw std::invalid_argument("set CUDA_VISIBLE_DEVICES to one full idle GPU UUID");
     auto destination=[](const Path& p) {
         return std::filesystem::weakly_canonical(std::filesystem::absolute(p));

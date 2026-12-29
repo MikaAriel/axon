@@ -46,6 +46,7 @@
 | 매번 새 NumPy 배열로 같은 식 계산 | [`rt.prepare(lambda x, w: x @ w, …)`](#python과-numpy-연동) | 연산 순서, 작업 공간, 선택한 상수 |
 | 고정된 배열에 입력값만 갱신 | [`rt.prepare_matmul`](#고정-버퍼와-fft), `rt.prepare_chain` | 입력·출력 바인딩과 중간 버퍼 |
 | 정적 FP32 모델을 C++로 추론 | [`inference::Engine`과 AXIR 변환](docs/inference.md) · [정적 텐서 변환과 CUDA 참조 검증](docs/inference.md#packed-tensor-graphs) · [재현 벤치마크](benchmarks/inference/) | 상주 가중치, 마지막 사용 시점에 맞춰 재사용하는 버퍼 |
+| GPU 없이 CPU로 모델 실행 | [CPU 실행·선택 기준과 TensorRT 연동 설계](docs/inference-cpu.ko.md) · [합성 실험](benchmarks/inference/cpu_tiles.py) | 단일 입력 내적, 캐시 크기에 맞춘 행 분할, 스레드 상한 |
 | 모델별 자원과 요청 마감 관리 | [실행 계약과 전용 슬롯](docs/inference-latency.ko.md) · [단독·혼합 부하 시험](benchmarks/inference/latency.md) | SM 분할 검증, 전송 제한, 마감 전 거절 및 결과 수명 관리 |
 | 모델과 목표 지연으로 실행 경로 선택 | [Session 준비·설명·실행](docs/inference-session.ko.md) · [CPU 단독·혼합 측정](benchmarks/inference/session.md) | 장치 조사, 두 구간 실측, 프로파일 재검증, 엄격한 접수 제한 |
 | C++에서 주기적으로 프레임 처리 | [`Runtime::prepare_gemv`](#cpp-sdk), [`SlotWorker`](docs/rt-slots.ko.md) | 수치 연산 계획, 고정 슬롯, 메모리 풀 |

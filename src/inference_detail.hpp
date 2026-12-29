@@ -31,6 +31,10 @@ struct Backend {
     virtual std::size_t arena_bytes() const = 0;
 };
 
+using CpuPacked = std::vector<std::vector<float>>;
+bool cpu_rows_supported(const Model&) noexcept;
+std::unique_ptr<Backend> make_cpu_block(const Model&, const Options&, std::size_t rows,
+                                        std::shared_ptr<CpuPacked>);
 std::unique_ptr<Backend> make_cpu(const Model&, const Options&);
 std::unique_ptr<Backend> make_cuda(const Model&, const Options&);
 } // namespace axon::inference::detail

@@ -125,7 +125,7 @@ struct Engine::State {
             model.weights.clear(); // SplitAttention owns the snapshot.
             return;
         }
-        if (o.device<0 && !o.fuse_cpu) {
+        if (o.device<0 && !o.fuse_cpu && !o.cpu_tile_rows) {
             backend=detail::make_cpu(model,o);
             if (o.background) cpu_bulk=detail::make_cpu(model,o);
             return;
@@ -226,6 +226,8 @@ std::string Engine::diagnostics() const {
     const auto& o=s.options;
     std::ostringstream out;
     out << R"({"payload_sha256":")" << s.model.digest << R"(","device":)" << s.options.device
+        << R"(,"cpu_tile_rows":)" << (s.selected ? o.cpu_tile_rows : 0)
+        << R"(,"cpu_threads":)" << (o.device>=0 ? 0 : s.selected ? o.cpu_threads : 1)
         << R"(,"arena_bytes":)" << arena_bytes() << R"(,"parity_probes":)" << s.probes
         << R"(,"external_cuda_probes":)" << std::boolalpha << s.external_cuda_probes
         << R"(,"candidate_selected":)" << s.selected

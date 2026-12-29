@@ -263,8 +263,10 @@ struct Patterns {
             const auto id=m.weights.size()+1+i;
             const auto op=m.nodes[i].op;
             matrix|=op==mm || op==linear;
-            if (op==AXON_OP_RESHAPE && i+1<m.nodes.size())
+            if (op==AXON_OP_RESHAPE && i+1<m.nodes.size()) {
                 packed_flags|=cuda_options::packed_views;
+                cpu=true;
+            }
             if (axon::detail::compact_kernel(cuda_options::compact_pointwise,32,op))
                 packed_flags|=cuda_options::compact_pointwise;
             if (axon::detail::warp_kernel(cuda_options::warp_rows,32,op,m.shapes[m.nodes[i].a].cols))
@@ -282,7 +284,8 @@ struct Patterns {
                                          next.op==AXON_OP_SILU)) cpu=true;
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
             if ((op==mm || op==linear) && m.nodes[i].batches==1 && next.op==AXON_OP_ADD_BIAS && h.host.avx2 && h.host.fma &&
-                m.shapes[id].rows%4==0 && m.shapes[id].cols%16==0) cpu=true;
+                (m.shapes[id].cols%8==0 || (op==linear && m.shapes[id].rows==1 &&
+                                            m.shapes[m.nodes[i].a].cols%8==0))) cpu=true;
 #else
             (void)h;
 #endif
@@ -352,9 +355,14 @@ Menu enumerate(const Model& m,const Goal& g,const Machine& h,bool cuda_only) {
     if ((g.background || g.require_split) && !product(m))
         return reject("background or Green Context requires standalone X @ W");
     if (g.require_split && !g.cuda_idle) return reject("Green Context requires CUDA permission");
-    if (g.cuda_idle && !h.cuda) return reject(h.cuda_reason.empty() ? "CUDA unavailable" : h.cuda_reason);
-    if (g.cuda_idle && !supported(h)) return reject("unsupported CUDA compute capability");
-    if (g.cuda_idle && !headroom(g,h)) return reject("insufficient GPU memory headroom or zero budget");
+    if (g.cuda_idle && !h.cuda) {
+        const auto why=h.cuda_reason.empty() ? "CUDA unavailable" : h.cuda_reason;
+        if (!g.auto_device || g.require_split || cuda_only) return reject(why);
+        menu.rejected.push_back(why+" (auto: qualifying CPU only)");
+    }
+    const bool gpu=g.cuda_idle && h.cuda;
+    if (gpu && !supported(h)) return reject("unsupported CUDA compute capability");
+    if (gpu && !headroom(g,h)) return reject("insufficient GPU memory headroom or zero budget");
 
     const Patterns pattern(m,h);
     const bool queue=queued(g);
@@ -401,7 +409,27 @@ Menu enumerate(const Model& m,const Goal& g,const Machine& h,bool cuda_only) {
             offer("cpu-fused",fused);
         }
     }
-    if (!g.cuda_idle) return menu;
+    if (!gpu) {
+        const auto rows=m.shapes.front().rows;
+        if (cuda_only || !g.cpu_tiles || g.background || rows<128 || !cpu_rows_supported(m)) return menu;
+        // Size three live panels against half the detected L2. This is a
+        // search hint only. Warm measurements still decide every promotion.
+        auto width=m.shapes.front().cols;
+        for (std::size_t i=m.weights.size()+1;i<m.shapes.size();++i)
+            width=std::max(width,m.shapes[i].cols);
+        const auto cache=std::clamp<std::size_t>(h.host.l2_bytes ? h.host.l2_bytes/2 : 128u<<10,32u<<10,512u<<10);
+        const auto cap=g.affinity ? 1u : unsigned(std::min<std::size_t>({g.cpu_threads,h.host.worker_limit(),rows/16,16}));
+        auto tile=std::clamp<std::size_t>(cache/sizeof(float)/width/3,16,512);
+        tile=std::min(tile,rows/std::max(2u,cap))/8*8;
+        for (unsigned threads=1;threads<=cap;threads*=2) {
+            auto o=base;
+            o.fuse_cpu=pattern.cpu;
+            o.cpu_tile_rows=tile;
+            o.cpu_threads=threads;
+            offer("cpu-tile"+to_string(tile)+"-t"+to_string(threads),o);
+        }
+        return menu;
+    }
     base.device=0; // the sole verified visible ordinal
     if (m.nodes.front().op==attention) {
         offer("cuda-attention",base);

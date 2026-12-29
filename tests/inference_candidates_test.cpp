@@ -64,6 +64,35 @@ int main() {
         check(!label.empty() && label.size()<=512 && std::ranges::all_of(label,[](char c){return c>=32 && c<=126;}));
     auto h=gpu();
     Goal g;
+    {
+        auto host=h;
+        host.cuda=false;
+        host.cuda_reason="mock unavailable";
+        auto tall=m;
+        tall.shapes.front().rows=tall.shapes.back().rows=515;
+        host.host.l2_bytes=65536;
+        Goal cpu;
+        cpu.cuda_idle=true;
+        check(menu(tall,cpu,host).candidates.empty());
+        cpu.auto_device=true;
+        cpu.cpu_threads=4;
+        const auto fallback=menu(tall,cpu,host);
+        check(cpu_only(fallback) && !fallback.rejected.empty());
+        check(any(fallback,[](auto& c){ return c.options.cpu_threads==2 && c.options.cpu_tile_rows==168; }));
+        check(!any(fallback,[](auto& c){ return c.options.cpu_threads>2; }));
+        cpu.require_split=true;
+        check(menu(tall,cpu,host).candidates.empty());
+        cpu.require_split=false;
+        cpu.affinity=true;
+        check(!any(menu(tall,cpu,host),[](auto& c){return c.options.cpu_threads>1;}));
+        cpu.affinity=false;
+        cpu.concurrency=4;
+        host.host.cpus.resize(16);
+        cpu.cpu_threads=16;
+        check(any(menu(tall,cpu,host),[](auto& c){return c.options.cpu_threads==16 && c.slots==1;}));
+        cpu.background=true;
+        check(!any(menu(tall,cpu,host),[](auto& c){return c.options.cpu_tile_rows;}));
+    }
     auto initial=menu(m,g,h);
     check(cpu_only(initial) && initial.candidates.size()==1 && !initial.candidates.front().slots);
     g.require_split=true;

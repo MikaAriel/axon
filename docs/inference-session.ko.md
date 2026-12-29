@@ -37,6 +37,10 @@ void infer(std::span<const float> x) {
 
 C++에서는 `axon::inference`를 링크하고 `Session::prepare(path, g)`로 형상만 전달할 수도 있다. `run`은 동기 호출이다. 호출자의 두 버퍼는 크기가 정확하고 서로 겹치지 않아야 한다. 성공하면 호출자가 출력을 계속 소유한다. 예외가 나면 출력을 버린다.
 
+## GPU 없는 환경
+
+`--device cpu`는 CUDA 사용 권한과 함께 지정할 수 없다. `--cpu-threads 2`는 행을 독립 처리할 수 있을 때 1개와 2개 연산 스레드를 비교한다. 큐 동시성은 그대로다. `--device auto`만 지정해도 CUDA 권한은 생기지 않는다. `--device auto --cuda-idle`은 장치 조사에서 GPU를 사용할 수 없는 경우 CPU 후보만 검증하고 `machine.cuda_reason`과 `excluded`에 이유를 기록한다. 필수 분할과 외부 CUDA 검증은 CPU로 전환할 수 없다. [CPU 예제와 실제 적용 범위](inference-cpu.ko.md)를 참고한다.
+
 ## 준비 과정과 기존 코드의 연결
 
 | 순서 | 실제 구현과 선택 기준 |
@@ -89,7 +93,7 @@ sdk/bin/axon_infer_session model.axir input.f32 result.f32 \
 
 ## CUDA의 선택 범위
 
-기본 실행은 CUDA를 열지 않는다. 사용이 허가된 유휴 GPU를 확인한 뒤 한 장의 완전한 GPU UUID를 `CUDA_VISIBLE_DEVICES`로 지정하고 `--cuda-idle`을 요청해야 한다. NVML로 계산·그래픽 프로세스 부재, 사용률, 장치 한도 외 256 MiB 이상의 여유를 확인한 뒤 드라이버, 실제 UUID와 SM 수를 확인한다. 확인 불가 시 준비를 거절한다. 이 순간의 조회가 외부 예약을 대신하지 않는다. 허용된 장치에서도 CPU와 비교한다. `--require-split`을 지정하면 검증된 SM 분할 이외의 후보는 모두 제외한다.
+기본 실행은 CUDA를 열지 않는다. 사용이 허가된 유휴 GPU를 확인한 뒤 한 장의 완전한 GPU UUID를 `CUDA_VISIBLE_DEVICES`로 지정하고 `--cuda-idle`을 요청해야 한다. NVML로 계산·그래픽 프로세스 부재, 사용률, 장치 한도 외 256 MiB 이상의 여유를 확인한 뒤 드라이버, 실제 UUID와 SM 수를 확인한다. 기존 `--cuda-idle` 단독 요청은 확인 불가 시 준비를 거절한다. 이 순간의 조회가 외부 예약을 대신하지 않는다. 허용된 장치에서도 CPU와 비교한다. `--require-split`을 지정하면 검증된 SM 분할 이외의 후보는 모두 제외한다.
 
 - 일반 체인은 `OperatorChain`, 단독 동기 요청은 CUDA Graph replay도 후보로 둔다. 큐 작업자와 분할 전송, Green Context에는 replay를 적용하지 않는다. 결합 가능한 모델에는 `fuse_add_norm` 또는 `fuse_linear_bias`를 시험한다. 필수 bias 결합에서 `OperatorChain::fused_biases()`가 0이면 거절한다. 다열 단독 곱은 cuBLASLt 작업 공간 0 또는 4 MiB, 고정 K/V attention은 전체 상주 또는 절반 CPU 분할을 비교한다.
 - 단일 `X @ W`에서는 ArrayPlan의 일반 경로와 장치 SM 수 약 절반, 후보 여유가 있으면 약 1/4을 요청한다. 실제 분할과 소속 스트림 검증이 필수다. 혼합 부하에서는 기본 전송과 배경 DMA 묶음 1개 또는 4개를 비교한다. 조각 크기는 각각 최대 64 KiB 또는 256 KiB로 모델 크기와 설정 한도에 따라 줄인다. 선택된 실측 설정은 `candidates`와 `engine`에 표시한다.
@@ -99,7 +103,7 @@ sdk/bin/axon_infer_session model.axir input.f32 result.f32 \
 
 `--profiles DIR`는 현재 사용자가 소유한 기존 0700 디렉터리를 사용한다. [네이티브 키](../src/inference_profile.cpp)는 기존 `axon_adaptive.workload_key(**explain["binding"])`와 동일하다. 모델·가중치, 예시 입력, 형상, 모드, 표본 수, 부하, 장치와 드라이버, CPU 토폴로지, 부팅 식별자, 실행 파일·수학 라이브러리와 후보 설정을 반영한다. 파일은 0600으로 원자적으로 교체한다. `.inference`는 준비 후보를 줄이는 용도다. 기본 TTL은 3600초다. 만료, 손상, 키 변경 시 기존 결정을 재사용하지 않는다. 기본 측정에서는 적중해도 기준과 선택 경로를 다시 검증한다. 고정 도착 키에는 주기, 버스트 크기, 반복 횟수, 배경 주기와 하한이 들어간다. 캐시 적중과 관계없이 전체 후보를 다시 검증하며 이전 기록만으로 실행을 승인할 수 없다.
 
-기존 adaptive 승인은 별도 선택 기능이다. [`axon_session_profile.py`](../python/axon_session_profile.py)는 설치된 실행 파일을 새 프로세스에서 실행하고 `choose`, `publish`, `resolve`를 호출한다. CPU 직접 지연 모드에서 100개 이상 표본과 두 구간의 결합 우위가 있어야 `axon.adaptive.1`의 `.json`을 저장한다. 두 구간은 한 프로세스의 다른 입력과 순서를 쓴다. 독립 프로세스의 전체 실행 비용 검증은 포함하지 않는다.
+기존 adaptive 승인은 별도 선택 기능이다. 두 경로 전용 승인 도구는 `--no-cpu-tiles`로 CPU 기준과 결합 경로만 비교한다. 행 분할과 스레드 선택은 네이티브 프로파일을 사용한다. [`axon_session_profile.py`](../python/axon_session_profile.py)는 설치된 실행 파일을 새 프로세스에서 실행하고 `choose`, `publish`, `resolve`를 호출한다. CPU 직접 지연 모드에서 100개 이상 표본과 두 구간의 결합 우위가 있어야 `axon.adaptive.1`의 `.json`을 저장한다. 두 구간은 한 프로세스의 다른 입력과 순서를 쓴다. 독립 프로세스의 전체 실행 비용 검증은 포함하지 않는다.
 
 ```sh
 export PYTHONPATH="$PWD/sdk/share/axon"

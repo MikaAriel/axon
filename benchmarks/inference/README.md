@@ -24,6 +24,20 @@ including bursts, rejected offers and a background throughput requirement.
 [CPU, SM86 and SM120 results](arrivals-gpu.md) cover 36 fixed schedules,
 separate CUDA activity timing and 48 closed-loop controls.
 
+## CPU row blocks
+
+After building the tools, run the [NumPy fixture](cpu_tiles.py) on an allowed
+two-CPU set. Use `--threads 1` for single-worker environments.
+
+```sh
+PYTHONPATH=python python3 -B benchmarks/inference/cpu_tiles.py build \
+  --threads 2 --warmup 50 --repeats 1000 --rounds 2
+```
+
+The experiment consumes every output and checks the saved tensor against a
+separate reference. [Measurements and limitations](../../docs/inference-cpu.ko.md)
+include the short Session smoke and the unpartitioned controls.
+
 ## Reproduce on CPU
 
 Use a C++23 compiler, CMake, OpenSSL development files and a Python environment

@@ -49,6 +49,8 @@ std::string quote(std::string_view text) {
 }
 
 void validate(const Goal& g) {
+    if (!g.cpu_threads || g.cpu_threads>16 || (g.cpu_threads>1 && !g.cpu_tiles))
+        throw std::invalid_argument("CPU thread cap must be 1..16 and parallel search needs tiles");
     if (g.mode<Mode::throughput || g.mode>Mode::strict || !g.concurrency || g.concurrency>256 ||
         !g.warmup || g.warmup>4096 || g.samples<2 || g.samples>4096 ||
         !g.ttl_seconds || g.ttl_seconds>604800 || g.contention.empty() || g.contention.size()>512)
@@ -116,7 +118,8 @@ Binding bind_model(const Model& m,const Goal& g,const Machine& h,const Menu& men
         << ' ' << g.arena_bytes << ' ' << g.slot_bytes << ' ' << hash(g.contention) << ' '
         << hash({reinterpret_cast<const char*>(x.data()),x.size_bytes()}) << ' '
         << getpriority(PRIO_PROCESS,0) << ' ' << sched_getscheduler(0);
-    // Preserve the existing CPU-reference key format byte for byte.
+    if (g.auto_device || !g.cpu_tiles || g.cpu_threads!=1)
+        cfg << " cpu-v1 " << g.auto_device << g.cpu_tiles << ' ' << g.cpu_threads;
     if (!reference_sha256.empty()) cfg << " cuda-probes-v1 " << reference_sha256;
     if (g.fixed_arrivals())
         cfg << " fixed-v1 " << g.burst << ' ' << g.repeats << ' ' << g.background_period_ns
@@ -133,6 +136,7 @@ Binding bind_model(const Model& m,const Goal& g,const Machine& h,const Menu& men
             << ' ' << o.latency_sms << ' ' << o.chunk_bytes << ' ' << o.chunks_per_wait
             << ' ' << o.latency_polls << ' ' << o.bulk_polls << ' ' << o.lt_slot << ' ' << o.lt_workspace_mib
             << ' ' << o.host_tokens << ' ' << o.device_bytes << ' ' << o.pinned_bytes << ' ' << o.arena_limit;
+        if (o.cpu_tile_rows) cfg << ' ' << o.cpu_tile_rows << ' ' << o.cpu_threads;
     }
     return {m.digest,m.shapes.front(),g.samples,hash(cfg.view()),hash(h.device+"|"+h.hardware_key),
             hash(h.driver),identity(h),hash(h.topology)};
@@ -211,8 +215,8 @@ Decision plan(const std::filesystem::path& path,std::optional<Input> supplied,co
     if (g.background_period_ns || g.min_background_per_second) g.background=true;
     if (g.fixed_arrivals() && g.background && !g.background_period_ns) g.background_period_ns=g.period_ns;
     validate(g);
-    if (external && (!g.cuda_idle || g.background || supplied))
-        throw std::invalid_argument("external probes require idle CUDA permission and no background or example");
+    if (external && (!g.cuda_idle || g.auto_device || g.background || supplied))
+        throw std::invalid_argument("external probes require explicit idle CUDA, no auto, background or example");
     const Arrivals arrivals(g);
     const bool fixed=g.fixed_arrivals();
     const auto bytes=read_file(path);
@@ -420,6 +424,7 @@ Decision plan(const std::filesystem::path& path,std::optional<Input> supplied,co
       << R"(,"workload":)" << quote(binding.workload) << R"(,"device":)" << quote(binding.device)
       << R"(,"driver":)" << quote(binding.driver) << R"(,"abi":)" << quote(binding.abi)
       << R"(,"topology":)" << quote(binding.topology) << "}"
+      << R"(,"auto_device":)" << g.auto_device << R"(,"cpu_thread_cap":)" << g.cpu_threads
       << R"(,"machine":{"allowed_cpus":)" << machine.host.cpus.size()
       << R"(,"preempt_rt":)" << machine.preempt_rt << R"(,"cap_sys_nice":)" << machine.sys_nice
       << R"(,"sched_deadline_reported":)" << machine.sched_deadline << R"(,"scheduler_changed":false)"
@@ -451,6 +456,8 @@ Decision plan(const std::filesystem::path& path,std::optional<Input> supplied,co
         if (!first) s<<',';
         first=false;
         s << R"({"name":)" << quote(t.route.name) << R"(,"slots":)" << t.route.slots
+          << R"(,"cpu_tile_rows":)" << t.route.options.cpu_tile_rows
+          << R"(,"cpu_threads":)" << (t.route.options.device<0 ? t.route.options.cpu_threads : 0)
           << R"(,"worker_cpu":)" << t.route.worker_cpu.value_or(-1)
           << R"(,"requested_sms":)" << t.route.options.latency_sms
           << R"(,"chunk_bytes":)" << t.route.options.chunk_bytes

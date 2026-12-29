@@ -22,6 +22,11 @@ void detail::validate_options(const Model& model, const Options& o) {
     if (o.require_linear_bias && !(o.flags & fuse_linear_bias))
         throw std::invalid_argument("required linear bias fusion needs a CUDA fusion request");
     if (o.lt_slot || o.lt_workspace_mib!=-1) (void)lt_flags(o);
+    if (!o.cpu_threads || o.cpu_threads>16 || (!o.cpu_tile_rows && o.cpu_threads!=1))
+        throw std::invalid_argument("CPU threads must be 1..16 and parallel plans need row tiles");
+    if (o.cpu_tile_rows && (o.device>=0 || o.background || !cpu_rows_supported(model) ||
+                           model.shapes.front().rows/o.cpu_tile_rows<o.cpu_threads))
+        throw std::invalid_argument("CPU tiles require independent rows and a full tile per thread");
     const auto& n=model.nodes.front();
     const bool product=model.nodes.size()==1 && n.op==AXON_OP_BATCH_MATMUL && n.batches==1 &&
                        n.a==0 && n.b==1 && model.weights.size()==1;
@@ -29,7 +34,7 @@ void detail::validate_options(const Model& model, const Options& o) {
     if (o.device < -1 || (o.device<0 && (o.flags || o.replay || o.duplex || o.profile_cuda ||
         o.host_tokens || o.latency_sms || o.lanes || o.chunk_bytes || polling)) ||
         (o.device>=0 && (o.fuse_cpu || !o.device_bytes || !o.pinned_bytes)) ||
-        (o.tune && !o.fuse_cpu) || o.profile<Profile::balanced || o.profile>Profile::throughput)
+        (o.tune && !o.fuse_cpu && !o.cpu_tile_rows) || o.profile<Profile::balanced || o.profile>Profile::throughput)
         throw std::invalid_argument("invalid inference device or execution options");
     if (o.chunk_bytes>PTRDIFF_MAX || !o.chunks_per_wait || o.chunks_per_wait>64 || (!o.chunk_bytes && o.chunks_per_wait!=1) ||
         o.latency_polls < -1 || o.latency_polls>256 || o.bulk_polls < -1 || o.bulk_polls>256 ||

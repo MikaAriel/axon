@@ -34,8 +34,8 @@ void batch_transpose(Input a, Shape s, Index groups, Output y) {
         transpose(a.subspan(i,panel.size()),panel,y.subspan(i,panel.size()));
 }
 
-// The loader checked all extents and offsets. Packed transforms materialize
-// into their assigned live-range slot, with no implicit aliases or views.
+// The loader checked all extents and offsets. Only materialized steps reach
+// this function, including reshapes into the caller's output.
 void packed_transform(const OperatorNode& n, Shape x, Shape rhs, Input a, Input b, Input c, Output y) {
     const Index k=n.batches;
     switch (n.op) {
@@ -150,19 +150,25 @@ struct Cpu final : Backend {
         Index offset{};
         std::optional<NumericPlan> gemm;
         std::optional<OperatorNode> tail;
-        bool relu{};
+        bool relu{}, vector{};
         Input packed_rhs{};
     };
     const Model& model;
+    std::vector<Shape> shapes;
     std::vector<Input> values;
+    std::vector<Index> input_views;
     std::vector<Step> steps;
-    std::vector<std::vector<float>> packed;
+    std::shared_ptr<CpuPacked> packed;
     std::vector<float> arena, scratch;
     std::optional<task::GraphPlan> graph;
-    Index fused{}, packed_bytes{}, tiled{};
+    Index fused{}, packed_bytes{}, tiled{}, vectors{}, reshape_views{};
 
-    Cpu(const Model& m, const Options& options) : model(m), values(m.shapes.size()),
-                                                packed(m.weights.size()+1) {
+    Cpu(const Model& m, const Options& options, Index rows, std::shared_ptr<CpuPacked> cache)
+        : model(m), shapes(m.shapes), values(m.shapes.size()), packed(std::move(cache)) {
+        if (rows) {
+            shapes[0].rows=rows;
+            for (Index i=m.weights.size()+1; i<shapes.size(); ++i) shapes[i].rows=rows;
+        }
         for (Index i=0; i<m.weights.size(); ++i) values[i+1]=m.weights[i];
         const auto first=m.weights.size()+1;
         std::optional<Runtime> rt;
@@ -180,7 +186,7 @@ struct Cpu final : Backend {
             auto ref=[&](Index id) { return id<first ? task::GraphValue::input(id) :
                                                       task::GraphValue::node(id-first); };
             for (const auto& n : m.nodes)
-                nodes.push_back({product(*rt,m.shapes[n.a],m.shapes[first+nodes.size()]),ref(n.a),ref(n.b)});
+                nodes.push_back({product(*rt,shapes[n.a],shapes[first+nodes.size()]),ref(n.a),ref(n.b)});
             auto budget=std::make_shared<memory::MemoryBudget>(options.arena_limit);
             graph.emplace(nodes,1,budget,task::GraphLayout::compact);
             return;
@@ -192,11 +198,27 @@ struct Cpu final : Backend {
         std::vector<unsigned> packed_groups(first);
         for (const auto& n : m.nodes)
             for (auto id : {n.a,n.b,n.c}) if (id!=UINT64_MAX) ++uses[id];
+        // Packed reshape preserves all elements in order. Keep the producer
+        // live through every reader, including readers of chained views.
+        auto as_view=[&](Index i) {
+            return options.fuse_cpu && i+1<m.nodes.size() && m.nodes[i].op==AXON_OP_RESHAPE;
+        };
+        std::vector<Index> last, views;
+        if (options.fuse_cpu) for (Index i=m.nodes.size(); i>0; --i) {
+            if (!as_view(i-1)) continue;
+            if (last.empty()) last=m.last_use;
+            const auto src=m.nodes[i-1].a;
+            last[src]=std::max(last[src],last[first+i-1]);
+        }
         Index size=0, work=0;
         const Index limit=options.arena_limit/sizeof(float);
         for (Index i=0; i<m.nodes.size(); ++i) {
             const auto birth=first+i;
             const auto& n=m.nodes[i];
+            if (as_view(i)) {
+                views.push_back(birth);
+                continue;
+            }
             Step step{n,birth,0,{},{}};
             if (options.fuse_cpu && uses[birth]==1 && i+1<m.nodes.size()) {
                 const auto& next=m.nodes[i+1];
@@ -210,18 +232,21 @@ struct Cpu final : Backend {
                 }
             }
             if (n.op==mm || n.op==linear) {
-                auto panel=m.shapes[n.a];
+                auto panel=shapes[n.a];
                 panel.rows/=n.batches;
-                step.gemm=product(*rt,panel,m.shapes[birth]);
+                step.gemm=product(*rt,panel,shapes[birth]);
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
-                const auto dst=m.shapes[birth];
+                const auto dst=shapes[birth];
+                const bool gemv=n.op==linear && dst.rows==1 && panel.cols%8==0;
                 if (n.batches==1 && options.fuse_cpu && uses[birth]==1 && i+1<m.nodes.size() &&
                     m.nodes[i+1].op==AXON_OP_ADD_BIAS && m.nodes[i+1].a==birth &&
-                    dst.rows%4==0 && dst.cols%16==0 &&
+                    (gemv || dst.cols%8==0) &&
                     __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma")) {
                     step.tail=m.nodes[++i];
                     ++step.result;
-                    ++tiled;
+                    step.vector=gemv;
+                    if (gemv) ++vectors;
+                    else ++tiled;
                     if (uses[step.result]==1 && i+1<m.nodes.size() &&
                         m.nodes[i+1].op==AXON_OP_RELU && m.nodes[i+1].a==step.result) {
                         step.relu=true;
@@ -231,13 +256,13 @@ struct Cpu final : Backend {
                     }
                 }
 #endif
-                if (n.op==linear) {
-                    const auto shape=m.shapes[n.b];
+                if (n.op==linear && !step.vector) {
+                    const auto shape=shapes[n.b];
                     // The same constant may be interpreted with different
                     // batch counts. Cache one layout and use a single panel
                     // of bounded scratch for other layouts and dynamic RHS.
                     if (n.b && n.b<first && (!packed_groups[n.b] || packed_groups[n.b]==n.batches)) {
-                        auto& b=packed[n.b];
+                        auto& b=(*packed)[n.b];
                         if (b.empty()) {
                             b.resize(shape.size());
                             batch_transpose(values[n.b],shape,n.batches,b);
@@ -251,7 +276,7 @@ struct Cpu final : Backend {
             if (step.result+1<m.shapes.size()) {
                 // Inclusive last-use. Never recycle an operand of this step,
                 // including an operand read only by the fused second operator.
-                const auto need=m.shapes[step.result].size();
+                const auto need=shapes[step.result].size();
                 Slot* best=nullptr;
                 for (auto& s : slots)
                     if (s.last<birth && s.capacity>=need && (!best || best->capacity>s.capacity)) best=&s;
@@ -260,7 +285,7 @@ struct Cpu final : Backend {
                     best=&slots.emplace_back(Slot{size,need,0});
                     size+=need;
                 }
-                best->last=m.last_use[step.result];
+                best->last=(last.empty() ? m.last_use : last)[step.result];
                 step.offset=best->offset;
             }
             steps.push_back(std::move(step));
@@ -269,11 +294,19 @@ struct Cpu final : Backend {
         arena.resize(size);
         scratch.resize(work);
         for (auto& s : steps) if (s.result+1<m.shapes.size())
-            values[s.result]=Input(arena).subspan(s.offset,m.shapes[s.result].size());
+            values[s.result]=Input(arena).subspan(s.offset,shapes[s.result].size());
+        // Resolve spans in topological order. Every validated tensor is
+        // nonempty, so only the caller's input and its views are unbound.
+        reshape_views=views.size();
+        for (auto id : views) {
+            values[id]=values[m.nodes[id-first].a];
+            if (values[id].empty()) input_views.push_back(id);
+        }
     }
 
     void run(Input input, Output output) override {
         values[0]=input;
+        for (auto id : input_views) values[id]=input;
         if (graph) {
             if (!graph->execute<float>({clock::time_point::max()},
                     std::span(values).first(model.weights.size()+1),output))
@@ -283,9 +316,15 @@ struct Cpu final : Backend {
         auto get=[&](std::uint64_t id){ return id==UINT64_MAX ? Input{} : values[id]; };
         for (const auto& s : steps) {
             const auto& n=s.node;
-            const auto shape=model.shapes[n.a], result=model.shapes[s.result];
+            const auto shape=shapes[n.a], result=shapes[s.result];
             const auto a=get(n.a), b=get(n.b);
             auto out=s.result+1==values.size() ? output : Output(arena).subspan(s.offset,result.size());
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+            if (s.vector) {
+                linear_vector(a.data(),b.data(),get(s.tail->b).data(),out.data(),shape.cols,result.cols,s.relu);
+                continue;
+            }
+#endif
             if (s.gemm) {
                 const Index left=a.size()/n.batches, right=b.size()/n.batches, dst=out.size()/n.batches;
                 for (Index g=0; g<n.batches; ++g) {
@@ -305,7 +344,7 @@ struct Cpu final : Backend {
                     if (status!=AXON_OK) throw NumericError(status,"inference matrix product failed");
                 }
             } else if (axon::detail::packed_op(n.op)) {
-                packed_transform(n,shape,b.empty() ? Shape{} : model.shapes[n.b],a,b,get(n.c),out);
+                packed_transform(n,shape,b.empty() ? Shape{} : shapes[n.b],a,b,get(n.c),out);
             } else if (n.op==AXON_OP_TRANSPOSE) {
                 transpose(a,shape,out);
             } else if (n.op==AXON_OP_LAYER_NORM || (s.tail && n.op==AXON_OP_ADD)) {
@@ -339,13 +378,16 @@ struct Cpu final : Backend {
         std::ostringstream out;
         out << R"({"kind":")" << (graph ? "graph_plan" : "cpu") << R"(","fused_pairs":)" << fused
             << R"(,"tiled_linear":)" << tiled
+            << R"(,"vector_linear":)" << vectors
+            << R"(,"reshape_views":)" << reshape_views
             << R"(,"packed_weight_bytes":)" << packed_bytes << "}";
         return out.str();
     }
 };
 } // namespace
 
-std::unique_ptr<Backend> make_cpu(const Model& m, const Options& o) {
-    return std::make_unique<Cpu>(m,o);
+std::unique_ptr<Backend> make_cpu_block(const Model& m, const Options& o, Index rows,
+                                        std::shared_ptr<CpuPacked> cache) {
+    return std::make_unique<Cpu>(m,o,rows,std::move(cache));
 }
 } // namespace axon::inference::detail

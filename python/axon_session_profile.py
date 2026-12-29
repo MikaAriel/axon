@@ -97,7 +97,9 @@ def _inspect(row, count, graph, shape, synthetic):
     if selected == "cpu-fused":
         backend = engine["backend"]
         require(engine["parity_probes"] == 2 and backend["kind"] == "cpu"
-                and (integer(backend["fused_pairs"], 1) or integer(backend["tiled_linear"], 1)),
+                and (integer(backend["fused_pairs"], 1) or integer(backend["tiled_linear"], 1)
+                     or integer(backend.get("vector_linear", 0), 1)
+                     or integer(backend.get("reshape_views", 0), 1)),
                 "missing checked fusion")
     candidates = info["candidates"]
     names = [c["name"] for c in candidates]
@@ -141,7 +143,7 @@ def profile(model, *, binary, profiles, input_path=None, samples=128, contention
         result = Path(tmp) / "result.f32"
         if input_path is not None:
             cmd.extend([Path(input_path).resolve(strict=True), result])
-        cmd.extend(["--mode", "latency", "--samples", str(samples), "--contention", contention])
+        cmd.extend(["--no-cpu-tiles", "--mode", "latency", "--samples", str(samples), "--contention", contention])
         if apply is not None:
             cmd.extend(["--require-key", apply, "--require-route", "cpu-fused"])
         run = subprocess.run(cmd, env=ENV, cwd=tmp, capture_output=True, umask=0o077)

@@ -29,6 +29,9 @@ struct Goal {
     // requires all scheduled background results inside the observation window.
     unsigned burst{1}, repeats{2};
     std::uint64_t background_period_ns{}, min_background_per_second{};
+    unsigned cpu_threads{1}; // total compute thread cap, independent of ticket concurrency
+    bool cpu_tiles{true};    // include row-local plans in CPU-only search
+    bool auto_device{};      // allow CPU at preparation if idle CUDA is unavailable
     [[nodiscard]] bool fixed_arrivals() const noexcept { return deadline_ns && period_ns; }
 };
 

@@ -1,7 +1,11 @@
 // Standalone consumer. The same source also builds against the relocated SDK.
 #include <axon/inference.hpp>
+#include <axon/hardware.hpp>
 #include <axon/array.h>
 #include <openssl/sha.h>
+#if !defined(__SANITIZE_THREAD__) && !defined(__SANITIZE_ADDRESS__)
+#include "periodic_allocations.hpp"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -242,6 +246,50 @@ void lifetime() {
     }
 }
 
+void reshape_views() {
+    const Shape s{2,3}, t{3,2};
+    const Floats x{-2,1,3,-4,2,3}, other{4,-5,7,-1,0,8};
+    Floats y(s.size()), z(s.size());
+    // Rebind the entire input chain each run, even after the parity probes.
+    // The final reshape must write the caller's buffer on every invocation.
+    auto chain=fixture({s,t,s,t},{op(AXON_OP_RESHAPE,0,none,none,2),
+        op(AXON_OP_RESHAPE,1,none,none,3),op(AXON_OP_RESHAPE,2,none,none,2)});
+    auto base=Engine::from_bytes(chain);
+    auto fast=Engine::from_bytes(chain,{.fuse_cpu=true});
+    require(base.diagnostics().contains("\"reshape_views\":0") && base.arena_bytes()==2*s.size()*sizeof(float));
+    require(fast.diagnostics().contains("\"reshape_views\":2") && !fast.arena_bytes());
+    require(fast.output()==t);
+    fast.run(x,y);
+    fast.run(other,z);
+    require(y==x && z==other);
+    rejects([&]{ fast.run(y,y); });
+
+    // The folded bias + ReLU result feeds both a view chain and a direct
+    // reader. Its storage must survive the later independent square.
+    auto branch=fixture({s,{1,3},s,s,t,s,s,s,s,t},
+        {op(AXON_OP_ADD_BIAS,0,1),op(AXON_OP_RELU,2),
+         op(AXON_OP_RESHAPE,3,none,none,2),op(AXON_OP_RESHAPE,4,none,none,3),
+         op(AXON_OP_MUL,3,0),op(AXON_OP_MUL,6,6),op(AXON_OP_ADD,5,7),
+         op(AXON_OP_RESHAPE,8,none,none,2)}, {1,-2,3});
+    auto ref=Engine::from_bytes(branch);
+    auto fused=Engine::from_bytes(branch,{.fuse_cpu=true});
+    require(fused.diagnostics().contains("\"reshape_views\":2"));
+    require(fused.diagnostics().contains("\"fused_pairs\":1"));
+    require(fused.arena_bytes()==3*s.size()*sizeof(float));
+    for (auto in : {&x,&other}) {
+        ref.run(*in,y);
+        fused.run(*in,z);
+        require(y==z);
+    }
+
+    // A view of a constant keeps its logical shape and the owned storage.
+    auto bias=Engine::from_bytes(fixture({s,{3,1},{1,3},s},
+        {op(AXON_OP_RESHAPE,1,none,none,3),op(AXON_OP_ADD_BIAS,0,2)},
+        {1,-2,3}),{.fuse_cpu=true});
+    bias.run(x,y);
+    require(!bias.arena_bytes() && y==Floats({-1,-1,6,-3,0,6}));
+}
+
 void tiled() {
     const Shape shape{8,32};
     Floats weights(32*32+32), x(shape.size()), y(x.size()), z(x.size());
@@ -261,6 +309,50 @@ void tiled() {
     if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma")) {
         require(fused.diagnostics().contains("\"tiled_linear\":2"));
         require(fused.arena_bytes()==shape.size()*sizeof(float));
+    }
+#endif
+}
+
+void row_blocks() {
+    // Reuse both the input and a transposed constant at two different
+    // instructions. A one-row tail exercises the original-weight vector path.
+    constexpr Shape s{17,8};
+    Floats w(8*8+8);
+    for (std::size_t i=0;i<w.size();++i) w[i]=float(int(i%7)-3)/8;
+    const auto data=fixture({s,{8,8},{1,8},s,s,s,s,s},
+        {op(AXON_OP_BATCH_MATMUL_T,0,1),op(AXON_OP_ADD_BIAS,3,2),
+         op(AXON_OP_BATCH_MATMUL_T,4,1),op(AXON_OP_ADD_BIAS,5,2),op(AXON_OP_ADD,6,0)},w);
+    auto control=Engine::from_bytes(data);
+    const auto threads=axon::hardware::detect().worker_limit()>1 ? 2u : 1u;
+    Options options{.fuse_cpu=true,.cpu_tile_rows=4,.cpu_threads=threads};
+    auto engine=Engine::from_bytes(data,options);
+    require(engine.diagnostics().contains("\"tail_rows\":1"));
+    require(engine.arena_bytes()<control.arena_bytes());
+    Floats a(s.size()), b(a.size()), ref(a.size()), y(a.size());
+    for (int call=0;call<64;++call) {
+        auto& x=call%2 ? a : b;
+        for (std::size_t i=0;i<x.size();++i) x[i]=float(int((i+call)%13)-6)/16;
+        control.run(x,ref);
+#if !defined(__SANITIZE_THREAD__) && !defined(__SANITIZE_ADDRESS__)
+        const auto before=cpp_allocations.load();
+#endif
+        engine.run(x,y);
+#if !defined(__SANITIZE_THREAD__) && !defined(__SANITIZE_ADDRESS__)
+        require(cpp_allocations.load()==before);
+#endif
+        require(y==ref);
+        rejects([&]{engine.run(x,x);});
+    }
+    // Whole-graph reference scratch is still required during preparation.
+    options.arena_limit=control.arena_bytes()-1;
+    rejects([&]{(void)Engine::from_bytes(data,options);});
+    const auto single=fixture({{1,8},{8,8},{1,8},{1,8},{1,8}},
+        {op(AXON_OP_BATCH_MATMUL_T,0,1),op(AXON_OP_ADD_BIAS,3,2)},w);
+    auto vector=Engine::from_bytes(single,{.fuse_cpu=true});
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+    if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma")) {
+        require(vector.diagnostics().contains("\"vector_linear\":1"));
+        require(vector.diagnostics().contains("\"packed_weight_bytes\":0"));
     }
 #endif
 }
@@ -323,7 +415,9 @@ int main() {
     batched_products();
     resources();
     lifetime();
+    reshape_views();
     tiled();
+    row_blocks();
     long_rows();
     prepared();
 }

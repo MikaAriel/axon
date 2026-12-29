@@ -53,6 +53,8 @@ struct Options {
     std::shared_ptr<ResourcePool> pool{};
     std::string expected_payload_sha256{}; // optional exact AXIR payload binding
     bool require_linear_bias{}; // require at least one actual fused CUDA bias
+    std::size_t cpu_tile_rows{}; // 0 = whole graph, otherwise independent row blocks
+    unsigned cpu_threads{1};    // includes the caller, requires blocks for >1
 };
 
 // One synchronous caller per lane. The packed FP32 input and output must

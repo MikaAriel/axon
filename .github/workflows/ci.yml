@@ -77,6 +77,8 @@ jobs:
           PYTHONPATH="$prefix/share/axon" python -B benchmarks/inference/packed.py build/packed
           "$prefix/bin/axon_infer" build/packed/demo.axir build/packed/input.f32 build/packed/actual 1 3 -1
           python -B benchmarks/inference/packed.py build/packed --check build/packed/actual
+          PYTHONPATH="$prefix/share/axon" python -B tests/inference_cpu_tiles.py "$prefix/bin"
+          PYTHONPATH="$prefix/share/axon" python -B benchmarks/inference/cpu_tiles.py "$prefix/bin" --warmup 1 --repeats 5
           PYTHONPATH="$prefix/share/axon" python -B tests/inference_session_cli.py "$prefix/bin/axon_infer_session"
           PYTHONPATH="$prefix/share/axon" python -B tests/inference_session_profile.py "$prefix/bin/axon_infer_session"
           python -B benchmarks/inference/compare.py --binary "$prefix/bin/axon_infer" --backends axon eager --warmup 2 --repeats 10

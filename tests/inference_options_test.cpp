@@ -24,6 +24,13 @@ int main() {
     p.shapes={{4,2},{2,3},{4,3}};
     p.nodes={{AXON_OP_BATCH_MATMUL,1,0,1,none,1e-5,1}};
     p.weights.resize(1);
+    validate_options(p,{.cpu_tile_rows=2,.cpu_threads=2});
+    rejected(p,{.cpu_threads=0});
+    rejected(p,{.cpu_threads=2});
+    rejected(p,{.cpu_tile_rows=1,.cpu_threads=17});
+    rejected(p,{.cpu_tile_rows=3,.cpu_threads=2});
+    rejected(p,{.device=0,.cpu_tile_rows=1});
+    rejected(p,{.background=true,.cpu_tile_rows=1});
     validate_options(p,{.device=0,.replay=true});
     validate_options(p,{.device=0,.lanes=true});
     validate_options(p,{.device=0,.latency_sms=8,.chunk_bytes=8,.chunks_per_wait=64,
@@ -64,6 +71,7 @@ int main() {
     rejected(p,{.device=0,.lt_slot=1});
     p.nodes[0].batches=2;
     p.shapes[1].rows=4;
+    rejected(p,{.cpu_tile_rows=2});
     validate_options(p,{.device=0,.replay=true});
     rejected(p,{.device=0,.duplex=true});
     rejected(p,{.device=0,.flags=blas_lt});
@@ -76,6 +84,7 @@ int main() {
     rejected(p,{.background=true});
     rejected(p,{.device=0,.latency_sms=1});
     p.nodes[0].op=attention;
+    rejected(p,{.cpu_tile_rows=2});
     rejected(p,{.device=0,.latency_polls=1});
     rejected(p,{.device=0,.replay=true});
 }

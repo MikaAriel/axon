@@ -43,6 +43,7 @@ auto elapsed(Clock::time_point start) {
 int main(int argc, char** argv) try {
     if (argc<4) {
         std::cerr << "usage: axon_infer MODEL INPUT.f32 OUTPUT.f32 [WARMUP REPEATS [DEVICE]] [options]\n"
+                  << "  --cpu-tile-rows=N [--cpu-threads=N] [--fuse-cpu] [--tune]\n"
                   << "  --fuse-cpu [--tune] | --replay --fuse-linear-bias --fuse-add-norm --compact-pointwise --warp-rows [--fp32-moments] --packed-views\n"
                   << "  --blas-lt [--lt-slot=N --lt-workspace-mib=N] | --duplex | --host-tokens=N\n"
                   << "  --profile-cuda | --activity | --lanes [--latency-sms=N] | --latency-polls=N\n"
@@ -64,6 +65,8 @@ int main(int argc, char** argv) try {
         std::string_view arg=argv[i];
         if (arg=="--activity") activity=true;
         else if (arg=="--fuse-cpu") o.fuse_cpu=true;
+        else if (arg.starts_with("--cpu-tile-rows=")) o.cpu_tile_rows=number(arg.substr(16),1,INT_MAX);
+        else if (arg.starts_with("--cpu-threads=")) o.cpu_threads=number(arg.substr(14),1,16);
         else if (arg=="--tune") o.tune=true;
         else if (arg=="--replay") o.replay=true;
         else if (arg=="--profile-cuda") o.profile_cuda=true;

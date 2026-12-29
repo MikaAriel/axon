@@ -252,9 +252,21 @@ invalid shapes, slices, operands, weights and unsupported exports.
   input read in that step. The final result goes into the caller's buffer.
 * The default CPU path performs separate operations. `--fuse-cpu` requests
   single-use adjacent bias plus ReLU, SiLU or GELU and residual plus LayerNorm.
-  On AVX2/FMA with M divisible by 4 and N divisible by 16, a product followed
-  by bias can use a 4×16 kernel with an optional ReLU epilogue. Other shapes
-  keep the native product. Inspect `tiled_linear` and `fused_pairs`.
+  Intermediate packed reshapes become views with extended producer lifetimes.
+  On AVX2/FMA, an unbatched product followed by bias can use a 4×16 kernel
+  with short row tails and an optional final 8 columns when N is divisible by 8.
+  For one input row and K divisible by 8, linear with bias can read the
+  original [N,K] weights directly. The horizontal reduction changes summation
+  order. Both kernels can include ReLU. Inspect `tiled_linear`, `vector_linear`,
+  `reshape_views` and `fused_pairs`.
+* `axon_infer --cpu-tile-rows=N [--cpu-threads=T]` partitions row-independent
+  graphs into disjoint blocks, sharing immutable weights. Keep the model,
+  input and output before the flags. T counts the caller. Use
+  `axon_infer_session model.axir --device cpu --cpu-threads 2` to compare
+  eligible whole and blocked plans. CPU is the default. Explicit
+  `--device auto --cuda-idle` allows CPU qualification if the idle probe fails.
+  Required GPU isolation and external CUDA references cannot use this path.
+  See the [CPU contracts and measurements](inference-cpu.ko.md).
 * An explicit CUDA ordinal selects `ArrayContext`, resident constant
   snapshots, fixed device endpoints, pinned host staging and `OperatorChain`.
   Use `--replay` for CUDA Graph capture. Check diagnostics for actual replay,
