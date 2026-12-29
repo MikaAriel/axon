@@ -12,10 +12,34 @@ from statistics import median
 import struct
 import subprocess
 import sys
+import time
 
 import axon_adaptive as policy
 from axon_execution import digest, integer, require, valid_hash
-from axon_session_profile import _model, _unique
+from axon_session_profile import _model, _unique, _window
+
+
+# Leave a full utilization sampling interval between fresh processes.
+# Both sides get the same pause outside T(N). NVML still decides eligibility.
+CUDA_PROCESS_GAP_MS = 1250
+
+
+def _survey(info, samples, gpu):
+    measured = []
+    for candidate in info["candidates"]:
+        if candidate["reason"] not in ("selected", "no consistent advantage over selected route"):
+            continue
+        rounds = candidate["rounds"]
+        if len(rounds) != 2 or any(w["n"] != samples or w["misses"] for w in rounds):
+            continue
+        for w in rounds:
+            _window(w, samples)
+        measured.append(candidate)
+    require(any(c["device"] == -1 for c in measured), "no measured CPU competitor")
+    if gpu:
+        require(any(c["device"] == 0 for c in measured), "no measured CUDA competitor")
+    _window(info["validation"], samples)
+    return measured
 
 
 def _inspect(row, *, route, graph, seed, calls, samples, threads, tile, gpu):
@@ -45,13 +69,13 @@ def _inspect(row, *, route, graph, seed, calls, samples, threads, tile, gpu):
                 "incomplete Session measurement")
         row.update(selected=info["selected"], session_key=info["key"])
         engine = info["engine"]
+        measured = _survey(info, samples, gpu)
+        row["measured_cpu"] = sorted(c["name"] for c in measured if c["device"] == -1)
+        row["measured_cuda"] = sorted(c["name"] for c in measured if c["device"] == 0)
         require(any(c["reason"] == "selected" and c["name"] == row["selected"]
                     and c["device"] == engine["device"] and c["cpu_threads"] == engine["cpu_threads"]
-                    and c["cpu_tile_rows"] == engine["cpu_tile_rows"] for c in info["candidates"]),
+                    and c["cpu_tile_rows"] == engine["cpu_tile_rows"] for c in measured),
                 "selected plan mismatch")
-        if gpu:
-            require(any(c["device"] == 0 and all(w["n"] == samples for w in c["rounds"])
-                        for c in info["candidates"]), "no measured CUDA competitor")
     else:
         engine = info
         row.update(selected=route, session_key=None)
@@ -133,6 +157,8 @@ def compare(model, *, binary, calls=128, samples=8, baseline="cpu", candidate="s
                     cmd.append("--cuda-idle")
             elif route == "cpu-tile":
                 cmd += ["--tile-rows", str(tile_rows), "--cpu-threads", str(cpu_threads)]
+            if cuda_idle and (index or runs):
+                time.sleep(CUDA_PROCESS_GAP_MS / 1000)
             result = subprocess.run(cmd, text=True, capture_output=True, env=env)
             require(result.returncode == 0, result.stderr.strip() or "native trial failed")
             runs[route] = _inspect(json.loads(result.stdout, object_pairs_hook=_unique), route=route,
@@ -150,6 +176,12 @@ def compare(model, *, binary, calls=128, samples=8, baseline="cpu", candidate="s
                     input="mt19937-fp32-pair-v1", seed=seed, consumer="repeat_check_fp64_sum",
                     cuda_idle=cuda_idle, contention=digest(contention), plans=plans,
                     session_key=keys.pop())
+    if cuda_idle:
+        settings["process_gap_ms"] = CUDA_PROCESS_GAP_MS
+        for field in ("measured_cpu", "measured_cuda"):
+            settings[field] = rows[0]["candidate"][field]
+            require(all(r["candidate"][field] == settings[field] for r in rows),
+                    "measured device candidates changed")
     host = hosts.pop()
     key = policy.workload_key(app="inference.total", graph=graph, shape=shape, dtype="f32",
                               calls=calls, workload=digest(settings), device=host,

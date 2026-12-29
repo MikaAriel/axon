@@ -101,6 +101,43 @@ class Total(unittest.TestCase):
             self.assertEqual(r["decision"]["reason"], reject or "qualified")
             self.assertFalse(r["published"])
 
+    def test_cuda_gap_preserves_order_and_fails_closed(self):
+        # The next pair starts with the same GPU route that ended the first pair.
+        # An unavailable device must abort it without retrying or falling back.
+        events = []
+
+        def launch(cmd, **kwargs):
+            events.append(cmd[cmd.index("--route") + 1])
+            if events.count("session") == 2:
+                return subprocess.CompletedProcess(cmd, 1, "", "GPU active")
+            return subprocess.CompletedProcess(cmd, 0, "{}", "")
+
+        with patch.object(total.subprocess, "run", launch), \
+             patch.object(total.time, "sleep", events.append), \
+             patch.object(total, "_inspect", return_value={}), \
+             self.assertRaisesRegex(ValueError, "GPU active"):
+            total.compare(self.model, **self.options, cuda_idle=True)
+        self.assertEqual(events, ["cpu", 1.25, "session", 1.25, "session"])
+        self.assertFalse(list(self.root.glob("*.json")))
+
+    def test_both_devices_need_two_complete_measurements(self):
+        w = dict(n=8, setup_ns=1, elapsed_ns=80, p50_ns=10, p95_ns=10,
+                 p99_ns=10, p999_ns=10, max_ns=10, misses=0, background_completed=0)
+        cpu = dict(device=-1, rounds=[w, w], reason="selected")
+        gpu = dict(device=0, rounds=[w, w], reason="no consistent advantage over selected route")
+        info = dict(candidates=[cpu, gpu], validation=w)
+        self.assertEqual(total._survey(info, 8, True), [cpu, gpu])
+        with self.assertRaisesRegex(ValueError, "no measured CUDA"):
+            total._survey(dict(info, candidates=[cpu, dict(gpu, reason="failed")]), 8, True)
+        for c in (cpu, gpu):
+            for rounds in ([], [w], [w, dict(w, n=7)], [w, dict(w, misses=1)]):
+                c["rounds"] = rounds
+                with self.assertRaisesRegex(ValueError, "no measured"):
+                    total._survey(info, 8, True)
+            c["rounds"] = [w, w]
+        with self.assertRaisesRegex(ValueError, "measurement window"):
+            total._survey(dict(info, validation=dict(w, n=7)), 8, True)
+
 
 if __name__ == "__main__":
     unittest.main()

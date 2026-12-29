@@ -67,3 +67,54 @@ Case 6 had a higher single worst observation (1.415 ms versus 0.646 ms) despite 
 ### A separate scheduled workload
 
 `python3 -B benchmarks/inference/arrivals.py --binary "$sdk/bin/axon_infer_session" --samples 128` runs [six CPU schedules](arrivals-20261229.json) on the 8 × 64 GEMM fixture. The deadline was 1 ms, period 2 ms, queue capacity at most two and mixed background floor 500/s. Two schedules passed. Burst 1 alone delivered 128/128 on time at p99 224.038 µs. Mixed burst 2 delivered 128/128 on time at p99 160.823 µs and 1,000/1,000 offered background requests per second. The other two-slot checks skipped seven scheduled arrivals in mixed burst 1 and two in solo burst 2. Both burst 3 schedules encountered 42 full slots per 128 requests in each two-slot window. All failed conditions stayed unqualified. These are separate time windows on a shared host. They do not establish a benefit from contention or a worst-case execution bound.
+
+## Device search on 2026-12-29
+
+[56 fresh processes](total-devices-20261229.csv) · [36 fixed schedules](arrivals-matrix-20261229.json)
+
+We repeated the 515 × 48 FP32 experiment on one Xeon w3-2423 with an RTX A4000 (SM86) and an RTX PRO 4000 Blackwell (SM120). Both the control and candidate used the CUDA-enabled Release build, driver API 13.5, CUDA build API 12.6, three allowed physical cores and nice 16. The CPU thread cap was two. Each comparison used its own single-thread fused CPU control. The devices ran sequentially. CPU performance varied across windows, so compare paired trials within a row. The stripped native total runner had SHA-256 `4b15a54eecf82e1217593b169e4f909a4cdf6cb5573c2cac979aaa4fb3fca9a2`.
+
+All four comparisons used 1,024 calls, initial seed 74193, the same model digest as above and six holdout pairs. The table shows process medians, with times ordered as control then candidate. The ratio is the median paired total ratio. Warm p99 excludes the first call. The automatic policy may select a CPU plan even after trying all GPU plans.
+
+| Case | Candidate | Setup ms | Warm p99 µs | Total ms | Ratio | Total wins | Decision |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| 8 | CPU survey | 4.22 → 71.22 | 281.7 → 237.5 | 272.18 → 248.18 | 0.9741 | 3/6 | Route changed |
+| 9 | CPU tile, 256 rows, 2 threads | 2.49 → 3.30 | 174.7 → 266.7 | 147.33 → 129.43 | 0.8656 | 6/6 | Proposal total regressed |
+| 10 | CPU and A4000 survey | 4.43 → 844.07 | 283.8 → 216.4 | 273.52 → 1,047.11 | 3.8240 | 0/6 | Route changed, slower total |
+| 11 | CPU and Blackwell survey | 4.40 → 765.97 | 280.4 → 230.5 | 272.95 → 945.63 | 3.4558 | 0/6 | Route changed, slower total |
+
+Cases 10 and 11 measured four CPU and ten CUDA candidates per Session. CUDA served three of six holdout processes on A4000 and two of six on Blackwell. The remaining holdouts used the two-thread CPU tile. These numbers describe the cost of running a search on each new Session. They cannot establish performance for a fixed GPU plan, PyTorch or a long-lived service. Maximum absolute error against the unfused control was 4.77 × 10⁻⁷. No comparison qualified. The highest candidate RSS in cases 10 and 11 was 442,112 and 349,156 KiB respectively. Physical VRAM peaks were not sampled.
+
+Use the CUDA SDK and fixture from the [reproduction instructions](#run-an-experiment), with the CUDA build preset `cuda-inference`. Set `GPU_UUID` to the full UUID of one authorized idle GPU. The first attempt on each GPU stopped when NVML still reported activity between adjacent processes. No partial trial was included. The helper now leaves 1,250 ms between **all** processes in a CUDA comparison, outside the timer and recorded in the settings. It checks utilization and processes again before CUDA use. An unavailable device still stops the comparison. A complete two-window competitor from each device and an unchanged set of measured candidates are required. The policy never retries failed measurements.
+
+```sh
+CUDA_VISIBLE_DEVICES="$GPU_UUID" python3 -B -m axon_session_total "$work/model.axir" \
+  --binary "$sdk/bin/axon_infer_total" --calls 1024 --samples 8 \
+  --baseline cpu-fused --candidate session --cpu-threads 2 --cuda-idle \
+  --seed 74193 --contention lab-idle > "$work/device.json"
+```
+
+For case 8 omit `--cuda-idle`. For case 9 also change the candidate to `cpu-tile` and add `--tile-rows 256`. Run `python3 -B benchmarks/inference/verify_total.py` to recompute all eleven rows.
+
+### Scheduled device check
+
+The [fixed-arrival protocol](arrivals-gpu.md) ran separately with the 8 × 64 times 64 × 64 GEMM fixture on the same machine and CPU mask. Use its reproduction commands with nice 16 and the current SDK. CUDA required verified SM partitioning. The stripped Session runner had SHA-256 `41ecd5ddfd674cc356fbd82a40e6153e799503ef91d68c3cc20cb6b85842b944`. Each window offered 128 requests in bursts every 2 ms, with a 1 ms or 10 ms deadline. The mixed load offered 1,000 background requests/s and required at least 500/s.
+
+| Mixed burst 2, deadline 1 ms | CPU | A4000 | Blackwell |
+| --- | ---: | ---: | ---: |
+| p50 / p95 / p99 µs | 81.979 / 88.948 / 89.713 | 108.456 / 179.782 / 241.294 | 117.234 / 205.099 / 261.066 |
+| p99.9 and maximum µs | 91.776 | 244.296 | 285.235 |
+| On time / offered | 128 / 128 | 128 / 128 | 128 / 128 |
+| Background consumed / offered per second | 1,000 / 1,000 | 1,000 / 1,000 | 1,000 / 1,000 |
+| Foreground / background SMs | — | 24 / 24 | 32 / 38 |
+| Background bytes per chunk / credits | — | 256 / 1 | 256 / 4 |
+| AXON device / pinned peak bytes | — | 8,413,184 / 16,384 | 8,413,184 / 16,384 |
+| Peak process RSS KiB | 148,480 | 438,240 | 342,880 |
+
+The 24 conditions with bursts of one or two passed. Every three-request burst condition failed with at most two slots. Across the two independent checks for each winner, all 6,144 scheduled requests finished on time. All 24 separate post-confirmation requests also matched their reference and met the deadline. Across all 696 windows including tuning and rejected candidates, 66,641 of 89,088 scheduled requests finished on time. The remaining outcomes were 21,363 full slots, 1,058 admission denials, 18 expirations and 8 late completions. No foreground errors or uncertain completions occurred. Background delivered 69,960 of 69,984 within their test windows. Positive producer lag was included in deadline accounting.
+
+These measurements include result consumption. At 128 samples nearest-rank p99.9 equals the maximum. A passed schedule is conditional on the measured workload and system. Neither a WCET bound nor exclusive access to cache, memory or DMA follows from the split. The memory numbers count AXON allocations and exclude driver overhead. Separate physical tests passed on both GPUs for `axon_inference_cuda_test`, `axon_cuda_engine_test` and its `--green` variant. A request for two SMs in that last check yielded two on SM86 and eight on SM120.
+
+```sh
+python3 -B benchmarks/inference/verify_arrival_matrix.py benchmarks/inference/arrivals-matrix-20261229.json
+```

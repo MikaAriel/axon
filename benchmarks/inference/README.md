@@ -20,7 +20,8 @@ caller during calibration.
 
 For [paired fresh-process totals](total.md), run `python3 -m axon_session_total`.
 It times preparation through consumption of result N and checks the proposed
-policy in a separate set of alternating trials.
+policy in a separate set of alternating trials. The [device search](total.md#device-search-on-2026-12-29)
+compares fused CPU execution to an automatic CPU and CUDA survey on two physical GPUs.
 
 Use [fixed-arrival replay](arrivals.md) to check a deadline and period,
 including bursts, rejected offers and a background throughput requirement.

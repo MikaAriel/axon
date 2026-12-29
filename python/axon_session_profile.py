@@ -59,7 +59,7 @@ def _window(w, count):
             and integer(w["setup_ns"], 1) and integer(w["n"]) and w["n"] == count
             and integer(w["misses"]) and w["misses"] == 0
             and integer(w["background_completed"]) and w["background_completed"] == 0,
-            "incomplete or inconsistent CPU window")
+            "incomplete or inconsistent measurement window")
 
 
 def _inspect(row, count, graph, shape, synthetic, expected_calls=128):
