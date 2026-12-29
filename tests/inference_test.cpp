@@ -88,6 +88,51 @@ void malformed() {
         {op(AXON_OP_RELU,0),op(AXON_OP_RELU,0)})); });
 }
 
+void resources() {
+    auto data=fixture({{2,2},{2,2},{2,2}}, {op(AXON_OP_BATCH_MATMUL,0,1)}, {1,0,0,2});
+    std::string digest;
+    for (auto b : std::span(data).subspan(32,32)) {
+        constexpr char digits[]="0123456789abcdef";
+        auto v=std::to_integer<unsigned>(b);
+        digest+=digits[v/16]; digest+=digits[v%16];
+    }
+    rejects([]{ ResourcePool pool(-1,0,0,0); });
+    auto pool=std::make_shared<ResourcePool>(-1,1,0,0);
+    auto opts=Options{.background=true,.pool=pool,.expected_payload_sha256=digest};
+    auto changed=data;
+    put(changed,changed.size()-4,3.0f);
+    sign(changed);
+    rejects([&]{ (void)Engine::from_bytes(changed,opts); });
+    require(!pool->usage().instance_credits);
+    auto no_capacity=[](auto load) {
+        try { load(); }
+        catch (const std::bad_alloc&) { return; }
+        throw std::runtime_error("expected admission failure");
+    };
+    {
+        auto a=Engine::from_bytes(data,opts);
+        auto b=std::move(a);
+        require(pool->usage().instance_credits==1 && !b.replay_requested());
+        no_capacity([&]{ (void)Engine::from_bytes(data,opts); });
+        Floats x{3,4,5,6}, y(4);
+        rejects([&]{ b.background(x,x); });
+        b.background(x,y);
+        require(y==Floats{3,8,5,12});
+        require(b.diagnostics().contains("\"pool_instance_credits\":1"));
+    }
+    require(!pool->usage().instance_credits);
+    auto e=Engine::from_bytes(data,{.pool=pool});
+    Floats x(4),y(4);
+    rejects([&]{ e.background(x,y); });
+    // Fail after reserving the device credits, before any provider call.
+    auto gpu=std::make_shared<ResourcePool>(0,2,32768,4095);
+    rejects([&]{ (void)Engine::from_bytes(data,{.pool=gpu}); });
+    no_capacity([&]{ (void)Engine::from_bytes(data,{.device=0,.device_bytes=32768,.pinned_bytes=4096,
+                                                      .latency_sms=2,.pool=gpu}); });
+    auto u=gpu->usage();
+    require(!u.instance_credits && !u.device_bytes && !u.pinned_bytes);
+}
+
 void lifetime() {
     // A residual stays live across three unrelated results. Dropping
     // that reader or recycling the current operand changes the answer.
@@ -194,6 +239,7 @@ void prepared() {
 } // namespace
 int main() {
     malformed();
+    resources();
     lifetime();
     tiled();
     long_rows();

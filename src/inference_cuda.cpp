@@ -86,13 +86,75 @@ ArrayContext context(const Options& options) {
     config.profile=options.profile;
     Runtime runtime(config);
     runtime.initialize();
-    return runtime.arrays({.device=options.device, .pinned_bytes=options.pinned_bytes,
-                           .device_bytes=options.device_bytes});
+    return runtime.arrays({.device=options.device, .latency_sms=options.latency_sms,
+                           .pinned_bytes=options.pinned_bytes, .device_bytes=options.device_bytes,
+                           .chunk_bytes=options.chunk_bytes, .latency_polls=options.latency_polls,
+                           .bulk_polls=options.bulk_polls, .chunks_per_wait=options.chunks_per_wait});
 }
 
 ArrayDescriptor descriptor(Shape shape, int device) {
     return {nullptr,0,shape.rows,shape.cols,shape.cols,32,0,device,1};
 }
+
+Array snapshot(const ArrayContext& ctx, Shape shape, std::span<const float> weight) {
+    auto d=descriptor(shape,-1);
+    d.data=const_cast<float*>(weight.data());
+    d.bytes=weight.size_bytes();
+    d.writable=0;
+    return ctx.constant(ctx.borrow(d));
+}
+
+// Each GEMM binds separate pinned endpoints. ArrayPlan reserves private
+// device I/O and workspace under the same context's caps and sends both
+// transfers and the product to its own lane. Only the resident W is shared.
+class Lanes final : public Backend {
+    struct Lane {
+        Array input, output;
+        ArrayPlan plan;
+
+        Lane(const ArrayContext& ctx, const Array& weight, Shape x, Shape y, bool bulk)
+            : input(ctx.empty(descriptor(x,-1),true)),
+              output(ctx.empty(descriptor(y,-1),true)),
+              plan(ctx.prepare(product(x,y),input,weight,output,bulk)) {}
+
+        static NumericOptions product(Shape x, Shape y) {
+            auto o=numeric_options(AXON_NUMERIC_MATMUL,32,y.cols);
+            o.m=x.rows;
+            o.k=x.cols;
+            o.slots=1;
+            return o;
+        }
+        void run(const Array& weight, std::span<const float> x, std::span<float> y) {
+            std::memcpy(input.descriptor().data,x.data(),x.size_bytes());
+            plan.execute(input,weight,output);
+            std::memcpy(y.data(),output.descriptor().data,y.size_bytes());
+        }
+    };
+    ArrayContext ctx;
+    Array weight;
+    Lane latency;
+    std::optional<Lane> bulk;
+
+public:
+    Lanes(const Model& m, const Options& options)
+        : ctx(context(options)), weight(snapshot(ctx,m.shapes[1],m.weights.front())),
+          latency(ctx,weight,m.shapes.front(),m.shapes.back(),false) {
+        if (options.background) bulk.emplace(ctx,weight,m.shapes.front(),m.shapes.back(),true);
+    }
+    void run(std::span<const float> x, std::span<float> y) override {
+        latency.run(weight,x,y);
+    }
+    void background(std::span<const float> x, std::span<float> y) override {
+        if (!bulk) throw std::logic_error("bulk GEMM was not prepared");
+        bulk->run(weight,x,y);
+    }
+    std::size_t arena_bytes() const override { return 0; }
+    std::string diagnostics() const override {
+        return "{\"kind\":\"cuda_lanes\",\"weight_bytes\":" + std::to_string(weight.descriptor().bytes) +
+               ",\"context\":" + ctx.diagnostics() + ",\"plan\":" + latency.plan.diagnostics() +
+               ",\"bulk_plan\":" + (bulk ? bulk->plan.diagnostics() : "null") + "}";
+    }
+};
 
 // ArrayContext snapshots the constants once and owns all transfer endpoints.
 // The addresses bound by OperatorChain remain fixed through graph replay.
@@ -102,23 +164,21 @@ class Resident final : public Backend {
     std::optional<OperatorChain> chain;
     std::optional<ArrayPlan> product;
     std::optional<StreamTiming> timing;
+    bool strict_replay{}, warmed{};
 
 public:
     Resident(const Model& model, const Options& options)
         : ctx(context(options)),
           input(ctx.empty(descriptor(model.shapes.front(), options.device))),
-          output(ctx.empty(descriptor(model.shapes.back(), options.device))) {
+          output(ctx.empty(descriptor(model.shapes.back(), options.device))), strict_replay(options.replay) {
         std::vector<Array> inputs{input};
-        for (const auto& weight : model.weights) {
-            auto d=descriptor(model.shapes[inputs.size()], -1);
-            d.data=const_cast<float*>(weight.data());
-            d.bytes=weight.size()*sizeof(float);
-            d.writable=0;
-            inputs.push_back(ctx.constant(ctx.borrow(d)));
-        }
+        for (const auto& weight : model.weights)
+            inputs.push_back(snapshot(ctx,model.shapes[inputs.size()],weight));
         if (options.flags == cuda_options::blas_lt) {
             rhs=inputs[1];
-            product.emplace(ctx.prepare_matmul(input,rhs,output,options.flags));
+            product.emplace(ctx.prepare_matmul(input,rhs,output,lt_flags(options)));
+            if (!product->uses_blas_lt())
+                throw std::runtime_error("required cuBLASLt algorithm unavailable");
         } else {
             chain.emplace(ctx.prepare_operators(model.nodes,inputs,output,options.replay,options.flags));
             if (arena_bytes()>options.arena_limit)
@@ -139,8 +199,13 @@ public:
         }
         ctx.copy(upload,input);
         if (timing) timing->mark(1);
-        if (chain) chain->execute();
-        else product->execute(input,rhs,output);
+        if (chain) {
+            // Probe one warms lazy library loading. Probe two and all
+            // subsequent calls must launch the captured executable.
+            if (strict_replay && warmed) chain->execute_replay();
+            else chain->execute();
+            warmed=true;
+        } else product->execute(input,rhs,output);
         if (timing) timing->mark(2);
         ctx.to_host(output,download);
         if (timing) timing->finish();
@@ -198,23 +263,12 @@ public:
 } // namespace
 
 std::unique_ptr<Backend> make_cuda(const Model& model, const Options& options) {
-    using namespace cuda_options;
-    constexpr unsigned chain_flags=fuse_add_norm | fuse_linear_bias | fold_transpose | tiled_transpose;
-    const bool product=model.nodes.size()==1 && model.nodes[0].op==AXON_OP_BATCH_MATMUL &&
-                       model.nodes[0].a==0 && model.nodes[0].b==1 && model.weights.size()==1;
-    if (options.device<0 || options.host_tokens || options.fuse_cpu)
-        throw std::invalid_argument("invalid CUDA inference options");
-    if (options.duplex) {
-        if (!product || model.shapes.front().rows%2 || options.replay || options.flags || options.profile_cuda)
-            throw std::invalid_argument("duplex requires an even-row X @ W alone, without replay, flags or timing");
-        return std::make_unique<Duplex>(model,options);
-    }
-    if (options.flags & blas_lt) {
-        if (!product || model.shapes.back().cols==1 || options.replay || options.flags!=blas_lt)
-            throw std::invalid_argument("blas_lt requires a standalone multi-column X @ W without replay or other flags");
-    } else if (options.flags & ~chain_flags) {
-        throw std::invalid_argument("unsupported CUDA inference flag");
-    }
+    validate_options(model,options);
+    if (options.device<0 || model.nodes.front().op==attention)
+        throw std::invalid_argument("expected ordinary CUDA inference");
+    if (options.lanes || options.latency_sms || options.background)
+        return std::make_unique<Lanes>(model,options);
+    if (options.duplex) return std::make_unique<Duplex>(model,options);
     return std::make_unique<Resident>(model,options);
 }
 } // namespace axon::inference::detail

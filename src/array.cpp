@@ -891,6 +891,11 @@ Array ArrayContext::transform(std::uint32_t op,const Array& in,std::size_t n) co
 }
 ArrayPlan::ArrayPlan(std::shared_ptr<detail::ArrayOperation> p) : op_(std::move(p)) {}
 int ArrayPlan::device() const { return op_->device; }
+bool ArrayPlan::uses_blas_lt() const noexcept {
+    return op_ && !op_->slots.empty() && std::ranges::all_of(op_->slots, [](const auto& slot) {
+        return slot.kernel && slot.kernel->uses_blas_lt();
+    });
+}
 const char* ArrayPlan::provider_name() const noexcept {
     static constexpr const char* names[]{"auto","axon","openblas","onemkl"};
     if (op_->cpu) return names[op_->cpu->provider()];

@@ -20,6 +20,7 @@ enum class Transfer { h2d, d2h, d2d };
 
 struct CudaKernel {
     virtual ~CudaKernel() = default;
+    virtual bool uses_blas_lt() const noexcept { return false; }
     virtual std::string optimization() const { return "{}"; }
     virtual std::size_t workspace_bytes() const = 0;
     virtual void execute(const void* a, const void* b, void* out, void* workspace,

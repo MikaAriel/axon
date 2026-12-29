@@ -3,6 +3,7 @@
 #include <axon/split_attention.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <mutex>
 #include <sstream>
@@ -19,9 +20,6 @@ class Attention final : public detail::Backend {
     AttentionTiming last{};
 public:
     Attention(AttentionShape shape, Input keys, Input values, const Options& o) {
-        if (o.flags || o.duplex || o.replay || o.fuse_cpu || o.tune ||
-            (o.device>=0 && o.host_tokens>=shape.tokens))
-            throw std::invalid_argument("unsupported attention options");
         AttentionPlacement placement{.host_tokens=o.host_tokens,
             .tail=o.device<0 ? AttentionPlacement::Tail::cpu : AttentionPlacement::Tail::resident,
             .device=std::max(0,o.device), .budget_bytes=SIZE_MAX};
@@ -58,19 +56,39 @@ void probe(Output input, unsigned sample) {
 }
 } // namespace
 
+ResourcePool::ResourcePool(int device, std::size_t instances, std::size_t device_bytes, std::size_t pinned_bytes)
+    : device_(device), instances_(instances), device_budget_(device_bytes), pinned_budget_(pinned_bytes) {
+    if (device < -1 || !instances || (device<0 && (device_bytes || pinned_bytes)))
+        throw std::invalid_argument("invalid inference pool");
+}
+
+ResourcePool::Usage ResourcePool::usage() const {
+    return {instances_.stats().reserved_bytes,device_budget_.stats().reserved_bytes,
+            pinned_budget_.stats().reserved_bytes};
+}
+
 struct Engine::State {
+    // Destructed after both backends and their model storage, including on exceptions.
+    memory::Reservation instances, device, pinned;
     detail::Model model;
     Options options;
-    std::unique_ptr<detail::Backend> backend;
-    mutable std::mutex slot;
-    bool failed{}, selected{};
+    std::unique_ptr<detail::Backend> backend, cpu_bulk;
+    mutable std::mutex slot, bulk_slot;
+    std::atomic_bool failed{};
+    bool selected{};
     unsigned probes{};
     benchmark::Samples times{};
 
     State(detail::Model m, Options o) : model(std::move(m)), options(o) {
-        if (o.device < -1 || (o.device<0 && (o.flags || o.replay || o.duplex || o.profile_cuda || o.host_tokens)) ||
-            (o.tune && (!o.fuse_cpu || o.device>=0)) || o.profile<Profile::balanced || o.profile>Profile::throughput)
-            throw std::invalid_argument("invalid inference options");
+        detail::validate_options(model,o);
+        if (const auto& pool=o.pool) {
+            if (pool->device_!=o.device) throw std::invalid_argument("inference pool device mismatch");
+            instances=pool->instances_.reserve(o.latency_sms ? pool->instances_.stats().limit_bytes : 1);
+            if (o.device>=0) {
+                device=pool->device_budget_.reserve(o.device_bytes);
+                pinned=pool->pinned_budget_.reserve(o.pinned_bytes);
+            }
+        }
 #ifndef AXON_HAS_CUDA_OPS
         if (o.device>=0) throw std::invalid_argument("CUDA inference requires AXON_WITH_CUDA_OPS");
 #endif
@@ -90,9 +108,9 @@ struct Engine::State {
             model.weights.clear(); // SplitAttention owns the snapshot.
             return;
         }
-        if (o.host_tokens) throw std::invalid_argument("host_tokens requires attention");
         if (o.device<0 && !o.fuse_cpu) {
             backend=detail::make_cpu(model,o);
+            if (o.background) cpu_bulk=detail::make_cpu(model,o);
             return;
         }
 
@@ -109,6 +127,11 @@ struct Engine::State {
             base->run(x,ref);
             backend->run(x,y);
             compare(y,ref);
+            if (o.background) {
+                std::ranges::fill(y,std::numeric_limits<float>::quiet_NaN());
+                backend->background(x,y);
+                compare(y,ref);
+            }
         }
         selected=true;
         if (o.tune) {
@@ -142,18 +165,28 @@ Shape Engine::input() const { return state_->model.shapes.front(); }
 Shape Engine::output() const { return state_->model.shapes.back(); }
 std::size_t Engine::arena_bytes() const { return state_->backend->arena_bytes(); }
 
-void Engine::run(Input x, Output y) {
+bool Engine::replay_requested() const noexcept { return state_->options.replay; }
+
+void Engine::run(Input x, Output y) { execute(x,y,false); }
+void Engine::background(Input x, Output y) { execute(x,y,true); }
+
+void Engine::execute(Input x, Output y, bool bulk) {
+    if (bulk && !state_->options.background)
+        throw std::invalid_argument("background lane not reserved");
     if (x.size()!=input().size() || y.size()!=output().size() || !x.data() || !y.data())
         throw std::invalid_argument("inference input/output extent");
     auto a=reinterpret_cast<std::uintptr_t>(x.data()), b=reinterpret_cast<std::uintptr_t>(y.data());
     if (a%alignof(float) || b%alignof(float) || a>UINTPTR_MAX-x.size_bytes() || b>UINTPTR_MAX-y.size_bytes() ||
         (a<b+y.size_bytes() && b<a+x.size_bytes()))
         throw std::invalid_argument("invalid or overlapping inference buffers");
-    std::unique_lock lock(state_->slot,std::try_to_lock);
+    std::unique_lock lock(bulk ? state_->bulk_slot : state_->slot,std::try_to_lock);
     if (!lock) throw std::logic_error("inference engine busy");
     if (state_->failed) throw std::logic_error("replace failed inference engine");
     try {
-        state_->backend->run(x,y);
+        if (!bulk) state_->backend->run(x,y);
+        else if (state_->cpu_bulk) state_->cpu_bulk->run(x,y);
+        else state_->backend->background(x,y);
+        if (state_->failed) throw std::runtime_error("concurrent CUDA lane failed");
     } catch (...) {
         if (state_->options.device>=0) state_->failed=true;
         throw;
@@ -161,8 +194,9 @@ void Engine::run(Input x, Output y) {
 }
 
 std::string Engine::diagnostics() const {
-    std::lock_guard lock(state_->slot);
+    std::scoped_lock lock(state_->slot,state_->bulk_slot);
     const auto& s=*state_;
+    const auto& o=s.options;
     std::ostringstream out;
     out << R"({"payload_sha256":")" << s.model.digest << R"(","device":)" << s.options.device
         << R"(,"arena_bytes":)" << arena_bytes() << R"(,"parity_probes":)" << s.probes
@@ -172,6 +206,17 @@ std::string Engine::diagnostics() const {
         << R"(,"base_p95_ns":)" << s.times.base_p95_ns
         << R"(,"candidate_median_ns":)" << s.times.candidate_median_ns
         << R"(,"candidate_p95_ns":)" << s.times.candidate_p95_ns
+        << R"(,"contract":{"background":)" << o.background << R"(,"replay":)" << o.replay
+        << R"(,"lanes":)" << (o.device>=0 && (o.lanes || o.latency_sms || o.background))
+        << R"(,"requested_latency_sms":)" << o.latency_sms << R"(,"chunk_bytes":)" << o.chunk_bytes
+        << R"(,"chunks_per_wait":)" << o.chunks_per_wait << R"(,"latency_polls":)" << o.latency_polls
+        << R"(,"bulk_polls":)" << o.bulk_polls << R"(,"flags":)" << o.flags
+        << R"(,"lt_slot":)" << o.lt_slot << R"(,"lt_workspace_mib":)" << o.lt_workspace_mib
+        << R"(,"device_limit":)" << (o.device>=0 ? o.device_bytes : 0)
+        << R"(,"pinned_limit":)" << (o.device>=0 ? o.pinned_bytes : 0)
+        << R"(,"pool_instance_credits":)" << s.instances.bytes()
+        << R"(,"pool_device_bytes":)" << s.device.bytes() << R"(,"pool_pinned_bytes":)" << s.pinned.bytes()
+        << R"(,"failed":)" << s.failed.load() << R"(,"hard_rt":false})"
         << R"(,"backend":)" << s.backend->diagnostics() << "}";
     return out.str();
 }

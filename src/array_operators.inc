@@ -302,7 +302,7 @@ struct OperatorChain::Storage {
                                 s.folded ? flags : flags & ~cuda_options::fuse_add_norm);
         }
     }
-    void execute() {
+    void execute(bool require_replay=false) {
         if (active.test_and_set(std::memory_order_acquire))
             throw NumericError(AXON_NUMERIC_BUSY,"operator chain busy");
         struct Release {
@@ -312,6 +312,8 @@ struct OperatorChain::Storage {
                 plan.active.clear(std::memory_order_release);
             }
         } release{*this};
+        require(!require_replay || (requested && !disabled && chained.load()),
+                "CUDA replay was not requested, warmed, or available", AXON_NUMERIC_UNAVAILABLE);
         for (std::size_t i=0;i<inputs.size();++i) {
             int status;
             leases[i]=inputs[i].try_read(status);
@@ -327,6 +329,8 @@ struct OperatorChain::Storage {
                 if (replay) ++captures;
                 else { disabled=true; ++capture_failures; }
             }
+            require(!require_replay || bool(replay), "required CUDA graph capture failed",
+                    AXON_NUMERIC_UNAVAILABLE);
             if (replay) replay->launch();
             else enqueue();
             gpu.synchronize(false);
@@ -367,6 +371,14 @@ OperatorChain ArrayContext::prepare_operators(std::span<const OperatorNode> node
 void OperatorChain::execute() const {
 #ifdef AXON_HAS_CUDA_OPS
     storage_->execute();
+#else
+    throw NumericError(AXON_NUMERIC_UNAVAILABLE,"operators disabled");
+#endif
+}
+
+void OperatorChain::execute_replay() const {
+#ifdef AXON_HAS_CUDA_OPS
+    storage_->execute(true);
 #else
     throw NumericError(AXON_NUMERIC_UNAVAILABLE,"operators disabled");
 #endif

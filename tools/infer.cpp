@@ -44,7 +44,9 @@ int main(int argc, char** argv) try {
     if (argc<4) {
         std::cerr << "usage: axon_infer MODEL INPUT.f32 OUTPUT.f32 [WARMUP REPEATS [DEVICE]] [options]\n"
                   << "  --fuse-cpu [--tune] | --replay --fuse-linear-bias --fuse-add-norm\n"
-                  << "  --blas-lt | --duplex | --host-tokens=N | --profile-cuda | --activity\n";
+                  << "  --blas-lt [--lt-slot=N --lt-workspace-mib=N] | --duplex | --host-tokens=N\n"
+                  << "  --profile-cuda | --activity | --lanes [--latency-sms=N] | --latency-polls=N\n"
+                  << "  --device-bytes=N --pinned-bytes=N --arena-bytes=N --payload-sha256=HEX\n";
         return 2;
     }
     axon::inference::Options o;
@@ -69,7 +71,18 @@ int main(int argc, char** argv) try {
         else if (arg=="--fuse-linear-bias") o.flags|=axon::cuda_options::fuse_linear_bias;
         else if (arg=="--fuse-add-norm") o.flags|=axon::cuda_options::fuse_add_norm;
         else if (arg.starts_with("--host-tokens=")) o.host_tokens=number(arg.substr(14),0,INT_MAX);
-        else throw std::invalid_argument("unknown inference option");
+        else if (arg=="--lanes") o.lanes=true;
+        else if (arg.starts_with("--lt-slot=")) o.lt_slot=number(arg.substr(10),1,8);
+        else if (arg.starts_with("--lt-workspace-mib=")) o.lt_workspace_mib=number(arg.substr(19),0,32);
+        else if (arg.starts_with("--latency-sms=")) o.latency_sms=number(arg.substr(14),1,INT_MAX);
+        else if (arg.starts_with("--latency-polls=")) o.latency_polls=number(arg.substr(16),0,256);
+        else if (arg.starts_with("--device-bytes=")) o.device_bytes=number(arg.substr(15),1,INT_MAX);
+        else if (arg.starts_with("--pinned-bytes=")) o.pinned_bytes=number(arg.substr(15),1,INT_MAX);
+        else if (arg.starts_with("--arena-bytes=")) o.arena_limit=number(arg.substr(14),0,INT_MAX);
+        else if (arg.starts_with("--payload-sha256=")) {
+            o.expected_payload_sha256=arg.substr(17);
+            if (o.expected_payload_sha256.size()!=64) throw std::invalid_argument("expected a SHA-256 digest");
+        } else throw std::invalid_argument("unknown inference option");
     }
     if (activity && (o.device<0 || o.duplex || o.profile_cuda))
         throw std::invalid_argument("activity requires an isolated CUDA process without duplex or stream timing");
@@ -101,7 +114,7 @@ int main(int argc, char** argv) try {
     std::vector<std::int64_t> samples(repeats);
     for (auto& t : samples) t=run();
     std::ranges::sort(samples);
-    auto percentile=[&](int p){ return samples[(p*repeats+99)/100-1]; };
+    auto percentile=[&](int p){ return samples[(p*repeats+999)/1000-1]; };
     const auto rss=peak_rss_kib();
     std::string capture="null";
 #ifdef AXON_INFERENCE_ACTIVITY
@@ -113,8 +126,9 @@ int main(int argc, char** argv) try {
     if (!out) throw std::runtime_error("cannot write inference output");
     std::cout << std::setprecision(17)
               << R"({"prepare_ns":)" << prepare << R"(,"first_ns":)" << first
-              << R"(,"p50_ns":)" << percentile(50) << R"(,"p95_ns":)" << percentile(95)
-              << R"(,"p99_ns":)" << percentile(99) << R"(,"rss_kib":)" << rss << R"(,"activity":)" << capture
+              << R"(,"p50_ns":)" << percentile(500) << R"(,"p95_ns":)" << percentile(950)
+              << R"(,"p99_ns":)" << percentile(990)
+              << R"(,"p999_ns":)" << percentile(999) << R"(,"max_ns":)" << samples.back() << R"(,"rss_kib":)" << rss << R"(,"activity":)" << capture
               << R"(,"checksum":)" << checksum << R"(,"diagnostics":)" << engine.diagnostics() << "}\n";
 } catch (const std::exception& error) {
     std::cerr << "axon_infer: " << error.what() << '\n';

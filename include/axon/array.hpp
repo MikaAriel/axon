@@ -85,6 +85,8 @@ public:
     void validate(const Array& a,const Array& b,const Array& out) const;
     void execute(const Array& a, const Array& b, Array& out) const;
     [[nodiscard]] int device() const;
+    // True only when all prepared execution slots actually selected cuBLASLt.
+    [[nodiscard]] bool uses_blas_lt() const noexcept;
     [[nodiscard]] bool calibration_reused() const noexcept;
     [[nodiscard]] const char* provider_name() const noexcept;
     [[nodiscard]] const char* kernel_name() const noexcept;
@@ -102,6 +104,9 @@ class OperatorChain {
     explicit OperatorChain(std::shared_ptr<Storage> storage) : storage_(std::move(storage)) {}
 public:
     void execute() const;
+    // After an initial execute(), require a captured graph. Never enqueue
+    // the ordinary chain as a substitute if capture fails.
+    void execute_replay() const;
     // Device buffers for temporary values after reuse. Excludes library workspace.
     [[nodiscard]] std::size_t intermediate_bytes() const noexcept;
     [[nodiscard]] std::string diagnostics() const;

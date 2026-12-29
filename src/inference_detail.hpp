@@ -1,6 +1,7 @@
 #pragma once
 #include <axon/array.hpp>
 #include <axon/inference.hpp>
+#include <stdexcept>
 
 namespace axon::inference::detail {
 inline constexpr unsigned attention = 19;
@@ -12,12 +13,17 @@ struct Model {
     std::string digest;
 };
 
+unsigned lt_flags(const Options&);
+void validate_options(const Model&, const Options&);
 Model parse(std::span<const std::byte>);
 std::vector<std::byte> read_file(const std::filesystem::path&);
 
 struct Backend {
     virtual ~Backend() = default;
     virtual void run(std::span<const float>, std::span<float>) = 0;
+    virtual void background(std::span<const float>, std::span<float>) {
+        throw std::logic_error("background lane not prepared");
+    }
     virtual std::string diagnostics() const = 0;
     virtual std::size_t arena_bytes() const = 0;
 };
