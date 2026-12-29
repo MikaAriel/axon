@@ -5,6 +5,10 @@ FP32 host input to a fully consumed host result. The native subprocess runs
 `axon_infer`. Only fixture generation, conversion and the reference backends
 use Python.
 
+[Recorded CPU results](cpu/) include both latency and setup, plus a separate
+offline CUDA compiler check. Run `python3 -B benchmarks/inference/verify.py`
+to check report consistency and regenerate the table.
+
 ## Reproduce on CPU
 
 Use a C++23 compiler, CMake, OpenSSL development files and a Python environment

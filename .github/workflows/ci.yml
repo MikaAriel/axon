@@ -63,6 +63,7 @@ jobs:
         run: |
           prefix=build/sdk-test/prefix
           python -B benchmarks/inference/test_vram.py
+          python -B benchmarks/inference/verify.py
           PYTHONPATH="$prefix/share/axon" python -B tests/inference_export_test.py "$prefix/bin/axon_infer"
           python -B benchmarks/inference/compare.py --binary "$prefix/bin/axon_infer" --backends axon eager --warmup 2 --repeats 10
       - name: Recompute stored performance comparisons

@@ -1,0 +1,138 @@
+{
+  "schema": "axon.inference.v1",
+  "shape": [
+    8,
+    64
+  ],
+  "device": "cpu",
+  "workload": "gemm",
+  "warmup": 50,
+  "repeats": 1000,
+  "sample_vram": false,
+  "seed": 1976,
+  "threads": 1,
+  "atol": 2e-05,
+  "rtol": 0.0001,
+  "python": "3.12.3",
+  "numpy": "2.5.1",
+  "arch": "x86_64",
+  "harness_sha256": "3f2fd5aae94d4dcc150c090daf03444e18cb1c138bd7d9936c2b79f7bbc26502",
+  "torch": "2.10.0+cu126",
+  "cuda_build": "12.6",
+  "input_sha256": [
+    "398e58a1e8821f4fb9be5be241a7b884c6a3ad68b2c9959796962271764260c0",
+    "8871d460ff94b3c57ebbddb56a6ac8c9a6a15da5d45986d2f53dc7ad056bcdf5"
+  ],
+  "weights_sha256": "892725776f8739322c9e3bec0ab7c95fea582b55c0e10fc12972994a1d976547",
+  "results": {
+    "axon": {
+      "build_ns": 2097571445,
+      "artifact_sha256": "a9b863b3c38f99e337fc551510fcced1f1ed349f31bcdba85c0b4c9fa373e6d3",
+      "binary_sha256": "9ac65f3465f2f27e80c45d20317e8b6257e835bce3bc68e58f59371729fb193e",
+      "options": [],
+      "prepare_ns": 4319646,
+      "first_ns": 31719,
+      "p50_ns": 3584,
+      "p95_ns": 4587,
+      "p99_ns": 5463,
+      "rss_kib": 8588,
+      "activity": null,
+      "checksum": -23.968245438532904,
+      "diagnostics": {
+        "payload_sha256": "8b5567188f6f9eaf29897c206e51c8d7384e8f586df47b8e6dc4aaf84be64ee9",
+        "device": -1,
+        "arena_bytes": 0,
+        "parity_probes": 0,
+        "candidate_selected": false,
+        "pairs": 0,
+        "wins": 0,
+        "base_median_ns": 0,
+        "base_p95_ns": 0,
+        "candidate_median_ns": 0,
+        "candidate_p95_ns": 0,
+        "backend": {
+          "kind": "cpu",
+          "fused_pairs": 0,
+          "tiled_linear": 0,
+          "packed_weight_bytes": 0
+        }
+      },
+      "max_abs_errors": [
+        7.152557373046875e-07,
+        7.152557373046875e-07
+      ],
+      "cold_ns": 4351365,
+      "status": "ok"
+    },
+    "eager": {
+      "prepare_ns": 4778662,
+      "first_ns": 574696,
+      "checksum": -23.96824465552345,
+      "rss_kib": 472468,
+      "p50_ns": 35110,
+      "p95_ns": 53672,
+      "p99_ns": 109471,
+      "max_abs_errors": [
+        0.0,
+        0.0
+      ],
+      "cold_ns": 5353358,
+      "status": "ok"
+    },
+    "compile": {
+      "prepare_ns": 1929335984,
+      "first_ns": 4003750004,
+      "checksum": -23.96824465552345,
+      "rss_kib": 681756,
+      "p50_ns": 143082,
+      "p95_ns": 188852,
+      "p99_ns": 242228,
+      "max_abs_errors": [
+        0.0,
+        0.0
+      ],
+      "cold_ns": 5933085988,
+      "status": "ok"
+    },
+    "aoti": {
+      "build_ns": 19369344512,
+      "artifact_sha256": "79cab675bbaab2c23ec0f4310efe550c45279ca7894fff26da7166fbc1dfdb98",
+      "prepare_ns": 8373584098,
+      "first_ns": 1780951,
+      "checksum": -23.96824465552345,
+      "rss_kib": 592828,
+      "p50_ns": 79207,
+      "p95_ns": 102072,
+      "p99_ns": 114276,
+      "max_abs_errors": [
+        0.0,
+        0.0
+      ],
+      "cold_ns": 8375365049,
+      "status": "ok"
+    },
+    "ort": {
+      "build_ns": 115803870,
+      "onnx": "1.20.1",
+      "artifact_sha256": "dab9b382fb347291ac45ad0af1a65dfbe37d769b0c7138e512c7c36cf920baf8",
+      "prepare_ns": 10132807,
+      "first_ns": 831693,
+      "checksum": -23.968245438532904,
+      "rss_kib": 57184,
+      "p50_ns": 25663,
+      "p95_ns": 35513,
+      "p99_ns": 44118,
+      "onnxruntime": "1.24.4",
+      "max_abs_errors": [
+        7.152557373046875e-07,
+        7.152557373046875e-07
+      ],
+      "cold_ns": 10964500,
+      "status": "ok"
+    },
+    "tensorrt": {
+      "status": "skipped",
+      "reason": "requires CUDA"
+    }
+  }
+}

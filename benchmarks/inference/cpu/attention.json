@@ -1,0 +1,141 @@
+{
+  "schema": "axon.inference.v1",
+  "shape": [
+    8,
+    64
+  ],
+  "device": "cpu",
+  "workload": "attention",
+  "warmup": 50,
+  "repeats": 1000,
+  "sample_vram": false,
+  "seed": 1976,
+  "threads": 1,
+  "atol": 2e-05,
+  "rtol": 0.0001,
+  "python": "3.12.3",
+  "numpy": "2.5.1",
+  "arch": "x86_64",
+  "harness_sha256": "3f2fd5aae94d4dcc150c090daf03444e18cb1c138bd7d9936c2b79f7bbc26502",
+  "torch": "2.10.0+cu126",
+  "cuda_build": "12.6",
+  "input_sha256": [
+    "d0010f92148fa954401b383939c99f4bda92610aeebbe982ad42b52366b79bc0",
+    "eb48ec0a6c2a7cb6f885c587beb164972cafa983badea1a06fbe27d742dca4fe"
+  ],
+  "weights_sha256": "17478c53e3fae9e6d9f80023d9e5dbb618edc06562ea711575adf7f3f021af8f",
+  "results": {
+    "axon": {
+      "build_ns": 2396233999,
+      "artifact_sha256": "f3fd4f6722739026ea44524d1c7a99a50c1cb5fb088e2988e3b4d2ab5246b4c5",
+      "binary_sha256": "9ac65f3465f2f27e80c45d20317e8b6257e835bce3bc68e58f59371729fb193e",
+      "options": [],
+      "prepare_ns": 3373859,
+      "first_ns": 28859,
+      "p50_ns": 27649,
+      "p95_ns": 48065,
+      "p99_ns": 55891,
+      "rss_kib": 7884,
+      "activity": null,
+      "checksum": 1.178080556273926,
+      "diagnostics": {
+        "payload_sha256": "efb12ace850aaf5b7081d8f54c5bf933c5b94f6dae4d578948ec484bec7cb3e5",
+        "device": -1,
+        "arena_bytes": 35656,
+        "parity_probes": 2,
+        "candidate_selected": false,
+        "pairs": 0,
+        "wins": 0,
+        "base_median_ns": 0,
+        "base_p95_ns": 0,
+        "candidate_median_ns": 0,
+        "candidate_p95_ns": 0,
+        "backend": {
+          "kind": "split_attention",
+          "device_bytes": 0,
+          "peak_pinned_bytes": 0,
+          "prepare_h2d_bytes": 0,
+          "h2d_bytes": 0,
+          "d2h_bytes": 0,
+          "last_gpu_ns": 0
+        }
+      },
+      "max_abs_errors": [
+        2.905726432800293e-07,
+        3.5762786865234375e-07
+      ],
+      "cold_ns": 3402718,
+      "status": "ok"
+    },
+    "eager": {
+      "prepare_ns": 7594078,
+      "first_ns": 3829361,
+      "checksum": 1.1780817826511338,
+      "rss_kib": 474552,
+      "p50_ns": 109154,
+      "p95_ns": 149315,
+      "p99_ns": 197142,
+      "max_abs_errors": [
+        0.0,
+        0.0
+      ],
+      "cold_ns": 11423439,
+      "status": "ok"
+    },
+    "compile": {
+      "prepare_ns": 2064098268,
+      "first_ns": 14908347097,
+      "checksum": 1.1780816643731669,
+      "rss_kib": 694060,
+      "p50_ns": 190451,
+      "p95_ns": 256601,
+      "p99_ns": 329466,
+      "max_abs_errors": [
+        5.960464477539063e-08,
+        5.960464477539063e-08
+      ],
+      "cold_ns": 16972445365,
+      "status": "ok"
+    },
+    "aoti": {
+      "build_ns": 23443751406,
+      "artifact_sha256": "1a4d81ae4129de11a64a43cc1487bb91d8e2fbb3a686ccb53f4f336688de99fd",
+      "prepare_ns": 7765644064,
+      "first_ns": 1540717,
+      "checksum": 1.1780816643731669,
+      "rss_kib": 593280,
+      "p50_ns": 96199,
+      "p95_ns": 121475,
+      "p99_ns": 135760,
+      "max_abs_errors": [
+        5.960464477539063e-08,
+        5.960464477539063e-08
+      ],
+      "cold_ns": 7767184781,
+      "status": "ok"
+    },
+    "ort": {
+      "build_ns": 151416261,
+      "onnx": "1.20.1",
+      "artifact_sha256": "6ace2b00684296fa98de5b4706b85709b743f769df48bee1c8cb2f209899cf8d",
+      "prepare_ns": 12475949,
+      "first_ns": 816566,
+      "checksum": 1.1780794754158705,
+      "rss_kib": 57616,
+      "p50_ns": 46775,
+      "p95_ns": 63832,
+      "p99_ns": 73451,
+      "onnxruntime": "1.24.4",
+      "max_abs_errors": [
+        2.980232238769531e-07,
+        1.7881393432617188e-07
+      ],
+      "cold_ns": 13292515,
+      "status": "ok"
+    },
+    "tensorrt": {
+      "status": "skipped",
+      "reason": "requires CUDA"
+    }
+  }
+}
