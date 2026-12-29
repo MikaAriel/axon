@@ -60,66 +60,37 @@ For measured route selection and deadlines, use axon_infer_session --help.
 auto elapsed(Clock::time_point start) {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-start).count();
 }
-} // namespace
 
-int main(int argc, char** argv) try {
-    if (cli::help(argc,argv)) {
-        std::cout << usage;
-        return 0;
-    }
-    if (argc<4 || std::string_view(argv[1]).starts_with("--") ||
-        std::string_view(argv[2]).starts_with("--") || std::string_view(argv[3]).starts_with("--")) {
-        std::cerr << usage;
-        return 2;
-    }
-    axon::inference::Options o;
-    bool activity=false;
+struct Config {
+    axon::inference::Options engine;
     std::filesystem::path references;
     int warmup=0, repeats=1;
-    cli::Arguments args(argc,argv,4);
-    if (args.positional()) {
-        warmup=args.legacy("--warmup",0,1000000);
-        if (!args.positional()) throw std::invalid_argument("WARMUP needs REPEATS, or use --warmup N");
-        repeats=args.legacy("--repeats",1,1000000);
-        if (args.positional()) o.device=args.legacy("--device",-1,INT_MAX);
-    }
-    std::string_view cuda_option;
-    while (args.next()) {
-        const auto key=args.key();
-        if (key=="--device") o.device=args.device();
-        else if (key=="--warmup") warmup=args.number(0,1000000);
-        else if (key=="--repeats") repeats=args.number(1,1000000);
-        else if (args.flag("--activity")) activity=true;
-        else if (args.flag("--fuse-cpu")) o.fuse_cpu=true;
-        else if (key=="--cpu-tile-rows") o.cpu_tile_rows=args.number(1,INT_MAX);
-        else if (key=="--cpu-threads") o.cpu_threads=args.number(1,16);
-        else if (args.flag("--tune")) o.tune=true;
-        else if (key=="--device-bytes") o.device_bytes=args.number(1,INT_MAX);
-        else if (key=="--pinned-bytes") o.pinned_bytes=args.number(1,INT_MAX);
-        else if (key=="--arena-bytes") o.arena_limit=args.number(0,INT_MAX);
-        else if (key=="--cuda-probes") references=args.value();
-        else if (key=="--payload-sha256") o.expected_payload_sha256=args.digest();
-        else {
-            if (args.flag("--replay")) o.replay=true;
-            else if (args.flag("--profile-cuda")) o.profile_cuda=true;
-            else if (args.flag("--duplex")) o.duplex=true;
-            else if (args.flag("--blas-lt")) o.flags|=axon::cuda_options::blas_lt;
-            else if (args.flag("--fuse-linear-bias")) o.flags|=axon::cuda_options::fuse_linear_bias;
-            else if (args.flag("--compact-pointwise")) o.flags|=axon::cuda_options::compact_pointwise;
-            else if (args.flag("--warp-rows")) o.flags|=axon::cuda_options::warp_rows;
-            else if (args.flag("--fp32-moments")) o.flags|=axon::cuda_options::fp32_moments;
-            else if (args.flag("--packed-views")) o.flags|=axon::cuda_options::packed_views;
-            else if (args.flag("--fuse-add-norm")) o.flags|=axon::cuda_options::fuse_add_norm;
-            else if (key=="--host-tokens") o.host_tokens=args.number(0,INT_MAX);
-            else if (args.flag("--lanes")) o.lanes=true;
-            else if (key=="--lt-slot") o.lt_slot=args.number(1,8);
-            else if (key=="--lt-workspace-mib") o.lt_workspace_mib=args.number(0,32);
-            else if (key=="--latency-sms") o.latency_sms=args.number(1,INT_MAX);
-            else if (key=="--latency-polls") o.latency_polls=args.number(0,256);
-            else args.unknown();
-            if (key!="--host-tokens" || o.host_tokens) cuda_option=key;
-        }
-    }
+    bool activity=false;
+};
+
+void cuda_option(cli::Arguments& args, axon::inference::Options& o) {
+    const auto key=args.key();
+    if (args.flag("--replay")) o.replay=true;
+    else if (args.flag("--profile-cuda")) o.profile_cuda=true;
+    else if (args.flag("--duplex")) o.duplex=true;
+    else if (args.flag("--blas-lt")) o.flags|=axon::cuda_options::blas_lt;
+    else if (args.flag("--fuse-linear-bias")) o.flags|=axon::cuda_options::fuse_linear_bias;
+    else if (args.flag("--compact-pointwise")) o.flags|=axon::cuda_options::compact_pointwise;
+    else if (args.flag("--warp-rows")) o.flags|=axon::cuda_options::warp_rows;
+    else if (args.flag("--fp32-moments")) o.flags|=axon::cuda_options::fp32_moments;
+    else if (args.flag("--packed-views")) o.flags|=axon::cuda_options::packed_views;
+    else if (args.flag("--fuse-add-norm")) o.flags|=axon::cuda_options::fuse_add_norm;
+    else if (key=="--host-tokens") o.host_tokens=args.number(0,INT_MAX);
+    else if (args.flag("--lanes")) o.lanes=true;
+    else if (key=="--lt-slot") o.lt_slot=args.number(1,8);
+    else if (key=="--lt-workspace-mib") o.lt_workspace_mib=args.number(0,32);
+    else if (key=="--latency-sms") o.latency_sms=args.number(1,INT_MAX);
+    else if (key=="--latency-polls") o.latency_polls=args.number(0,256);
+    else args.unknown();
+}
+
+void validate(const Config& config, std::string_view cuda_option) {
+    const auto& o=config.engine;
     if (o.device<0 && !cuda_option.empty())
         throw std::invalid_argument(std::string(cuda_option)+" requires --device cuda:N");
     if (o.cpu_threads>1 && !o.cpu_tile_rows)
@@ -134,11 +105,64 @@ int main(int argc, char** argv) try {
         throw std::invalid_argument("--lt-slot and --lt-workspace-mib require --blas-lt");
     if (o.replay && (o.lanes || o.latency_sms || o.duplex || (o.flags & axon::cuda_options::blas_lt)))
         throw std::invalid_argument("--replay conflicts with --lanes, --latency-sms, --duplex or --blas-lt");
-    if (activity && (o.device<0 || o.duplex || o.profile_cuda))
+    if (config.activity && (o.device<0 || o.duplex || o.profile_cuda))
         throw std::invalid_argument("--activity requires an isolated CUDA process without --duplex or --profile-cuda");
 #ifndef AXON_INFERENCE_ACTIVITY
-    if (activity) throw std::invalid_argument("CUPTI inference support not built");
+    if (config.activity) throw std::invalid_argument("CUPTI inference support not built");
 #endif
+}
+
+Config parse(int argc, char** argv) {
+    Config config;
+    auto& o=config.engine;
+    cli::Arguments args(argc,argv,4);
+    if (args.positional()) {
+        config.warmup=args.legacy("--warmup",0,1000000);
+        if (!args.positional()) throw std::invalid_argument("WARMUP needs REPEATS, or use --warmup N");
+        config.repeats=args.legacy("--repeats",1,1000000);
+        if (args.positional()) o.device=args.legacy("--device",-1,INT_MAX);
+    }
+    std::string_view cuda_key;
+    while (args.next()) {
+        const auto key=args.key();
+        if (key=="--device") o.device=args.device();
+        else if (key=="--warmup") config.warmup=args.number(0,1000000);
+        else if (key=="--repeats") config.repeats=args.number(1,1000000);
+        else if (args.flag("--activity")) config.activity=true;
+        else if (args.flag("--fuse-cpu")) o.fuse_cpu=true;
+        else if (key=="--cpu-tile-rows") o.cpu_tile_rows=args.number(1,INT_MAX);
+        else if (key=="--cpu-threads") o.cpu_threads=args.number(1,16);
+        else if (args.flag("--tune")) o.tune=true;
+        else if (key=="--device-bytes") o.device_bytes=args.number(1,INT_MAX);
+        else if (key=="--pinned-bytes") o.pinned_bytes=args.number(1,INT_MAX);
+        else if (key=="--arena-bytes") o.arena_limit=args.number(0,INT_MAX);
+        else if (key=="--cuda-probes") config.references=args.value();
+        else if (key=="--payload-sha256") o.expected_payload_sha256=args.digest();
+        else {
+            cuda_option(args,o);
+            // A zero host prefix keeps the ordinary CPU path valid.
+            if (key!="--host-tokens" || o.host_tokens) cuda_key=key;
+        }
+    }
+    validate(config,cuda_key);
+    return config;
+}
+} // namespace
+
+int main(int argc, char** argv) try {
+    if (cli::help(argc,argv)) {
+        std::cout << usage;
+        return 0;
+    }
+    if (argc<4 || std::string_view(argv[1]).starts_with("--") ||
+        std::string_view(argv[2]).starts_with("--") || std::string_view(argv[3]).starts_with("--")) {
+        std::cerr << usage;
+        return 2;
+    }
+    const auto config=parse(argc,argv);
+    const auto& o=config.engine;
+    const auto& references=config.references;
+    const auto repeats=config.repeats;
     if (std::filesystem::exists(argv[3]) && (std::filesystem::equivalent(argv[1],argv[3]) ||
                                             std::filesystem::equivalent(argv[2],argv[3])))
         throw std::invalid_argument("output must be a separate file");
@@ -159,7 +183,8 @@ int main(int argc, char** argv) try {
             throw std::invalid_argument("invalid reference file");
         return Engine::load_cuda_checked(argv[1],o,refs);
     }();
-    std::vector<float> input(engine.input().size()), output(engine.output().size());
+    std::vector<float> input(engine.input().size());
+    auto output=engine.make_output();
     const auto prepare=elapsed(start);
     std::ifstream in(argv[2],std::ios::binary);
     if (!in.read(reinterpret_cast<char*>(input.data()),input.size()*sizeof(float)) || in.peek()!=EOF)
@@ -175,7 +200,7 @@ int main(int argc, char** argv) try {
         return elapsed(begin);
     };
     const auto first=run();
-    for (int j=0; j<warmup; ++j) run();
+    for (int j=0; j<config.warmup; ++j) run();
     std::vector<std::int64_t> samples(repeats);
     for (auto& t : samples) t=run();
     std::ranges::sort(samples);
@@ -183,7 +208,7 @@ int main(int argc, char** argv) try {
     const auto rss=peak_rss_kib();
     std::string capture="null";
 #ifdef AXON_INFERENCE_ACTIVITY
-    if (activity) capture=profile_activity(engine,input,output);
+    if (config.activity) capture=profile_activity(engine,input,output);
 #endif
     std::ofstream out(argv[3],std::ios::binary);
     out.write(reinterpret_cast<const char*>(output.data()),output.size()*sizeof(float));

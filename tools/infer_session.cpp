@@ -81,6 +81,92 @@ bool one_gpu() {
     return true;
 }
 
+Mode parse_mode(std::string_view mode) {
+    if (mode=="throughput") return Mode::throughput;
+    if (mode=="latency") return Mode::latency;
+    if (mode=="strict") return Mode::strict;
+    throw std::invalid_argument("--mode expects throughput, latency or strict");
+}
+
+Shape parse_shape(std::string_view text) {
+    const auto pos=text.find('x');
+    if (pos==text.npos) throw std::invalid_argument("--shape expects ROWSxCOLS");
+    constexpr std::size_t limit=1u<<28;
+    const auto rows=cli::integer<std::size_t>("--shape",text.substr(0,pos),1,limit);
+    const auto cols=cli::integer<std::size_t>("--shape",text.substr(pos+1),1,limit);
+    if (rows>limit/cols) throw std::invalid_argument("--shape exceeds 2^28 elements");
+    return {rows,cols};
+}
+
+bool schedule_option(cli::Arguments& args, Goal& g) {
+    const auto key=args.key();
+    if (key=="--latency-us") g.latency_ns=nanos(args);
+    else if (key=="--deadline-us") g.deadline_ns=nanos(args);
+    else if (key=="--period-us") g.period_ns=nanos(args);
+    else if (key=="--burst") g.burst=args.number(1,256);
+    else if (key=="--repeats") g.repeats=args.number(2,16);
+    else if (key=="--background-period-us") g.background_period_ns=nanos(args);
+    else if (key=="--min-background-per-second") g.min_background_per_second=args.number<U64>(1);
+    else if (key=="--concurrency") g.concurrency=args.number(1,256);
+    else if (key=="--samples") g.samples=args.number(2,4096);
+    else if (key=="--warmup") g.warmup=args.number(1,4096);
+    else return false;
+    return true;
+}
+
+bool resource_option(cli::Arguments& args, Goal& g) {
+    const auto key=args.key();
+    if (key=="--max-work") g.max_work=args.number<U64>(1);
+    else if (key=="--max-dma-bytes") g.max_dma_bytes=args.number<U64>(1);
+    else if (key=="--device-bytes") g.device_bytes=args.number<std::size_t>(1);
+    else if (key=="--pinned-bytes") g.pinned_bytes=args.number<std::size_t>(1);
+    else if (key=="--arena-bytes") g.arena_bytes=args.number<std::size_t>(1);
+    else if (key=="--slot-bytes") g.slot_bytes=args.number<std::size_t>(1);
+    else if (args.flag("--affinity")) g.affinity=true;
+    else if (args.flag("--async")) g.async=true;
+    else if (args.flag("--cuda-idle")) g.cuda_idle=true;
+    else if (args.flag("--require-split")) g.require_split=true;
+    else if (args.flag("--background")) g.background=true;
+    else if (args.flag("--require-rt-kernel")) g.require_rt_kernel=true;
+    else return false;
+    return true;
+}
+
+void validate_goal(Goal& g) {
+    if (g.mode==Mode::strict && !g.deadline_ns)
+        throw std::invalid_argument("--mode strict requires --deadline-us");
+    if (g.cpu_threads>1 && !g.cpu_tiles)
+        throw std::invalid_argument("--cpu-threads above 1 conflicts with --no-cpu-tiles");
+    if (g.require_key.empty()!=g.require_route.empty())
+        throw std::invalid_argument("supply --require-key and --require-route together");
+    if (!g.fixed_arrivals() && (g.burst!=1 || g.repeats!=2 || g.background_period_ns || g.min_background_per_second))
+        throw std::invalid_argument("--burst, --repeats and background rate options need both --deadline-us and --period-us");
+    if (g.background_period_ns || g.min_background_per_second) g.background=true;
+}
+
+void validate_cuda(const Args& a, bool device_specified) {
+    const auto& g=a.goal;
+    if (a.probes.empty()!=a.digest.empty() || (!a.probes.empty() && (!g.cuda_idle || g.auto_device || g.background)))
+        throw std::invalid_argument("external CUDA probes require --cuda-probes, --payload-sha256, --cuda-idle and no --device auto or background work");
+    if (device_specified && !g.auto_device && g.cuda_idle)
+        throw std::invalid_argument("--device cpu conflicts with --cuda-idle");
+    if (g.require_split && !g.cuda_idle)
+        throw std::invalid_argument("--require-split requires --cuda-idle");
+    const auto gpu=std::getenv("CUDA_VISIBLE_DEVICES");
+    if (g.cuda_idle && !one_gpu() && (!g.auto_device || g.require_split || (gpu && *gpu)))
+        throw std::invalid_argument("--cuda-idle requires CUDA_VISIBLE_DEVICES set to one full idle GPU UUID");
+}
+
+void validate_outputs(const Args& a) {
+    auto destination=[](const Path& p) {
+        return std::filesystem::weakly_canonical(std::filesystem::absolute(p));
+    };
+    if ((!a.output.empty() && std::filesystem::exists(a.output)) ||
+        (!a.trace.empty() && std::filesystem::exists(a.trace)) ||
+        (!a.output.empty() && !a.trace.empty() && destination(a.output)==destination(a.trace)))
+        throw std::invalid_argument("choose distinct new OUTPUT.f32 and --trace files");
+}
+
 Args parse(int argc, char** argv) {
     if (argc<2) throw std::invalid_argument(std::string(usage));
     if (std::string_view(argv[1]).starts_with("--"))
@@ -105,29 +191,8 @@ Args parse(int argc, char** argv) {
             else if (device!="cpu") throw std::invalid_argument("--device expects cpu or auto, CUDA requires --cuda-idle");
         } else if (key=="--cpu-threads") g.cpu_threads=args.number(1,16);
         else if (args.flag("--no-cpu-tiles")) g.cpu_tiles=false;
-        else if (key=="--mode") {
-            auto mode=args.value();
-            if (mode=="throughput") g.mode=Mode::throughput;
-            else if (mode=="latency") g.mode=Mode::latency;
-            else if (mode=="strict") g.mode=Mode::strict;
-            else throw std::invalid_argument("--mode expects throughput, latency or strict");
-        } else if (key=="--shape") {
-            auto shape=args.value();
-            auto pos=shape.find('x');
-            if (pos==shape.npos) throw std::invalid_argument("--shape expects ROWSxCOLS");
-            g.input={cli::integer<std::size_t>(key,shape.substr(0,pos),1,1u<<28),
-                     cli::integer<std::size_t>(key,shape.substr(pos+1),1,1u<<28)};
-            if (g.input.rows>(1u<<28)/g.input.cols) throw std::invalid_argument("--shape exceeds 2^28 elements");
-        } else if (key=="--latency-us") g.latency_ns=nanos(args);
-        else if (key=="--deadline-us") g.deadline_ns=nanos(args);
-        else if (key=="--period-us") g.period_ns=nanos(args);
-        else if (key=="--burst") g.burst=args.number(1,256);
-        else if (key=="--repeats") g.repeats=args.number(2,16);
-        else if (key=="--background-period-us") g.background_period_ns=nanos(args);
-        else if (key=="--min-background-per-second") g.min_background_per_second=args.number<U64>(1);
-        else if (key=="--concurrency") g.concurrency=args.number(1,256);
-        else if (key=="--samples") g.samples=args.number(2,4096);
-        else if (key=="--warmup") g.warmup=args.number(1,4096);
+        else if (key=="--mode") g.mode=parse_mode(args.value());
+        else if (key=="--shape") g.input=parse_shape(args.value());
         else if (key=="--require-key") g.require_key=args.digest();
         else if (key=="--require-route") g.require_route=args.value();
         else if (key=="--payload-sha256") a.digest=args.digest();
@@ -136,45 +201,11 @@ Args parse(int argc, char** argv) {
         else if (key=="--ttl-seconds") g.ttl_seconds=args.number(1,604800);
         else if (key=="--trace") a.trace=args.value();
         else if (key=="--contention") g.contention=args.value();
-        else if (key=="--max-work") g.max_work=args.number<U64>(1);
-        else if (key=="--max-dma-bytes") g.max_dma_bytes=args.number<U64>(1);
-        else if (key=="--device-bytes") g.device_bytes=args.number<std::size_t>(1);
-        else if (key=="--pinned-bytes") g.pinned_bytes=args.number<std::size_t>(1);
-        else if (key=="--arena-bytes") g.arena_bytes=args.number<std::size_t>(1);
-        else if (key=="--slot-bytes") g.slot_bytes=args.number<std::size_t>(1);
-        else if (args.flag("--affinity")) g.affinity=true;
-        else if (args.flag("--async")) g.async=true;
-        else if (args.flag("--cuda-idle")) g.cuda_idle=true;
-        else if (args.flag("--require-split")) g.require_split=true;
-        else if (args.flag("--background")) g.background=true;
-        else if (args.flag("--require-rt-kernel")) g.require_rt_kernel=true;
-        else args.unknown();
+        else if (!schedule_option(args,g) && !resource_option(args,g)) args.unknown();
     }
-    if (g.mode==Mode::strict && !g.deadline_ns)
-        throw std::invalid_argument("--mode strict requires --deadline-us");
-    if (g.cpu_threads>1 && !g.cpu_tiles)
-        throw std::invalid_argument("--cpu-threads above 1 conflicts with --no-cpu-tiles");
-    if (g.require_key.empty()!=g.require_route.empty())
-        throw std::invalid_argument("supply --require-key and --require-route together");
-    if (!g.fixed_arrivals() && (g.burst!=1 || g.repeats!=2 || g.background_period_ns || g.min_background_per_second))
-        throw std::invalid_argument("--burst, --repeats and background rate options need both --deadline-us and --period-us");
-    if (g.background_period_ns || g.min_background_per_second) g.background=true;
-    if (a.probes.empty()!=a.digest.empty() || (!a.probes.empty() && (!g.cuda_idle || g.auto_device || g.background)))
-        throw std::invalid_argument("external CUDA probes require --cuda-probes, --payload-sha256, --cuda-idle and no --device auto or background work");
-    if (args.seen("--device") && !g.auto_device && g.cuda_idle)
-        throw std::invalid_argument("--device cpu conflicts with --cuda-idle");
-    if (g.require_split && !g.cuda_idle)
-        throw std::invalid_argument("--require-split requires --cuda-idle");
-    const auto gpu=std::getenv("CUDA_VISIBLE_DEVICES");
-    if (g.cuda_idle && !one_gpu() && (!g.auto_device || g.require_split || (gpu && *gpu)))
-        throw std::invalid_argument("--cuda-idle requires CUDA_VISIBLE_DEVICES set to one full idle GPU UUID");
-    auto destination=[](const Path& p) {
-        return std::filesystem::weakly_canonical(std::filesystem::absolute(p));
-    };
-    if ((!a.output.empty() && std::filesystem::exists(a.output)) ||
-        (!a.trace.empty() && std::filesystem::exists(a.trace)) ||
-        (!a.output.empty() && !a.trace.empty() && destination(a.output)==destination(a.trace)))
-        throw std::invalid_argument("choose distinct new OUTPUT.f32 and --trace files");
+    validate_goal(g);
+    validate_cuda(a,args.seen("--device"));
+    validate_outputs(a);
     return a;
 }
 
