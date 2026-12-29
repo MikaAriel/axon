@@ -45,6 +45,7 @@
 |---|---|---|
 | Evaluate the same expression on new NumPy arrays | [`rt.prepare(lambda x, w: x @ w, …)`](#python-and-numpy) | Operation order, workspace and selected constants |
 | Update values in fixed arrays | [`rt.prepare_matmul`](#fixed-buffers-and-fft), `rt.prepare_chain` | Input and output bindings, intermediate buffers |
+| Run a static FP32 model in C++ | [`inference::Engine` and AXIR export](docs/inference.md) · [Benchmarks](benchmarks/inference/) | Resident weights and buffers shared across disjoint lifetimes |
 | Process frames at regular intervals in C++ | [`Runtime::prepare_gemv`](#cpp-sdk), [`SlotWorker`](docs/rt-slots.ko.md) | Numerical plans, fixed slots and memory pools |
 | Keep weights on the GPU while changing inputs | [`rt.prepare_cuda_slots`](#cuda-data-transfers) | GPU arrays, transfer buffers and execution streams |
 | Send requests between processes or servers | [`Peer`, `Server`](#transport) | Request slots and channels |

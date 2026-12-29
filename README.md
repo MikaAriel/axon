@@ -45,6 +45,7 @@
 |---|---|---|
 | 매번 새 NumPy 배열로 같은 식 계산 | [`rt.prepare(lambda x, w: x @ w, …)`](#python과-numpy-연동) | 연산 순서, 작업 공간, 선택한 상수 |
 | 고정된 배열에 입력값만 갱신 | [`rt.prepare_matmul`](#고정-버퍼와-fft), `rt.prepare_chain` | 입력·출력 바인딩과 중간 버퍼 |
+| 정적 FP32 모델을 C++로 추론 | [`inference::Engine`과 AXIR 변환](docs/inference.md) · [재현 벤치마크](benchmarks/inference/) | 상주 가중치, 마지막 사용 시점에 맞춰 재사용하는 버퍼 |
 | C++에서 주기적으로 프레임 처리 | [`Runtime::prepare_gemv`](#cpp-sdk), [`SlotWorker`](docs/rt-slots.ko.md) | 수치 연산 계획, 고정 슬롯, 메모리 풀 |
 | GPU에 가중치를 유지하며 입력 교체 | [`rt.prepare_cuda_slots`](#cuda-데이터-이동) | GPU 배열, 전송 버퍼, 실행 스트림 |
 | 프로세스나 서버 사이에 요청 전달 | [`Peer`, `Server`](#전송-경로) | 요청 슬롯과 통신 채널 |

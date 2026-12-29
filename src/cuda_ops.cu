@@ -131,8 +131,12 @@ __device__ void rows(int op, const T *a, const T *b, const T *c, T *out,
     for (int j=tid; j<n; j+=threads) {
         T x = a[j];
         if (op==AXON_OP_ADD) y[j] = x+b[at+j];
+        else if (op==AXON_OP_MUL) y[j] = x*b[at+j];
         else if (op==AXON_OP_ADD_BIAS) y[j] = x+b[j];
         else if (op==AXON_OP_RELU) y[j] = x < 0 ? T(0) : x;
+        else if (op==AXON_OP_TANH) y[j] = tanh(x);
+        else if (op==AXON_OP_SIGMOID) y[j] = T(1)/(T(1)+exp(-x));
+        else if (op==AXON_OP_SOFTPLUS) y[j] = x>T(20) ? x : log1p(exp(x));
         else if (op==AXON_OP_SILU) y[j] = x/(1+exp(-x));
         else y[j] = T(0.5)*x*(1+erf(x*T(0.7071067811865475244)));
     }

@@ -105,7 +105,13 @@ int main() try {
         std::vector<float> b(15, 1), a(9, 2), c(15, -1), patch(12, 3);
         uploaded = 0;
         Pipeline p(0, 1, 3, 5, b, mode == Mode::duplex ? 2 : 1, 1 << 24, 10000, host);
+        rejected<std::logic_error>([&] { (void)p.transfer_mode(); });
+        if (mode == Mode::duplex) {
+            p.reserve_async(3, 124, mode); // enough for startup, too small for the pinned batch
+            check(p.transfer_mode() == Mode::staged);
+        }
         p.reserve_async(3, 10000, mode);
+        check(p.transfer_mode() == mode);
         auto used = host->stats().reserved_bytes;
         auto t = p.submit(a);
         rejected<std::logic_error>([&] { (void)p.update_weights(1, 0, b); });

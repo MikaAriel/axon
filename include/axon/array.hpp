@@ -102,6 +102,8 @@ class OperatorChain {
     explicit OperatorChain(std::shared_ptr<Storage> storage) : storage_(std::move(storage)) {}
 public:
     void execute() const;
+    // Device buffers for temporary values after reuse. Excludes library workspace.
+    [[nodiscard]] std::size_t intermediate_bytes() const noexcept;
     [[nodiscard]] std::string diagnostics() const;
 };
 

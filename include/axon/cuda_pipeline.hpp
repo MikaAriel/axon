@@ -70,6 +70,8 @@ public:
     // streams. It adds no batch payload. Actual overlap depends on the GPU.
     void reserve_async(std::size_t batch, std::size_t pinned_budget = SIZE_MAX,
                        TransferMode mode = TransferMode::events);
+    // Effective mode after reservation, including any pin-budget fallback.
+    [[nodiscard]] TransferMode transfer_mode();
     [[nodiscard]] std::string diagnostics();
 
     // One outstanding batch per pipeline. Snapshot inputs on submission.

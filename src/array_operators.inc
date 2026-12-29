@@ -14,7 +14,8 @@ void check_operator_layout(const Desc& x, const Desc& v) {
 // An empty descriptor (zero rows) denotes an absent operand.
 Desc operator_shape(const OperatorNode& node, const Desc& x, const Desc& b, const Desc& c) {
     const auto [op,batches,ai,bi,ci,eps,scale] = node;
-    require(op>=AXON_OP_SUM && op<=AXON_OP_ADD_BIAS, "invalid CUDA operator");
+    require((op>=AXON_OP_SUM && op<=AXON_OP_ADD_BIAS) ||
+            (op>=AXON_OP_TANH && op<=AXON_OP_SOFTPLUS), "invalid CUDA operator");
     const auto rows=x.rows, cols=x.columns;
     auto shape = [](const Desc& v, std::uint64_t r, std::uint64_t n) {
         return v.rows==r && v.columns==n;
@@ -38,7 +39,7 @@ Desc operator_shape(const OperatorNode& node, const Desc& x, const Desc& b, cons
         y.columns=c.columns;
     } else {
         if (op<=AXON_OP_MIN) y.columns=1;
-        if (op==AXON_OP_ADD || op==AXON_OP_MASKED_SOFTMAX || op==AXON_OP_ADD_LAYER_NORM)
+        if (op==AXON_OP_ADD || op==AXON_OP_MUL || op==AXON_OP_MASKED_SOFTMAX || op==AXON_OP_ADD_LAYER_NORM)
             require(shape(b,rows,cols) && !c.rows, "expected matching second operand");
         else if (op==AXON_OP_ADD_BIAS)
             require(shape(b,1,cols) && !c.rows, "expected one bias per output column");
@@ -368,6 +369,14 @@ void OperatorChain::execute() const {
     storage_->execute();
 #else
     throw NumericError(AXON_NUMERIC_UNAVAILABLE,"operators disabled");
+#endif
+}
+
+std::size_t OperatorChain::intermediate_bytes() const noexcept {
+#ifdef AXON_HAS_CUDA_OPS
+    return storage_ ? storage_->bytes : 0;
+#else
+    return 0;
 #endif
 }
 

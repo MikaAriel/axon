@@ -41,13 +41,16 @@ jobs:
           python-version: "3.12"
       - name: Install NumPy for the extension
         if: matrix.python == 'ON'
-        run: python -m pip install 'numpy>=2,<3' threadpoolctl
+        run: |
+          python -m pip install 'numpy>=2,<3' threadpoolctl
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0'
       - name: Configure portable CPU runtime
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON \
             -DAXON_WITH_BULK=OFF -DAXON_WITH_TBB=OFF -DAXON_WITH_CUDA=OFF \
             -DAXON_WITH_OPENBLAS=OFF -DAXON_WITH_ONEMKL=OFF \
             -DAXON_WITH_HETEROGENEOUS=${{ matrix.python }} -DAXON_WITH_FABRIC=${{ matrix.python }} \
+            -DAXON_WITH_INFERENCE=ON -DAXON_TEST_TORCH_EXPORT=${{ matrix.python }} \
             -DAXON_WITH_ADAPTIVE=${{ matrix.python }} \
             -DAXON_WITH_LOCAL=${{ matrix.local }} -DAXON_WITH_PYTHON=${{ matrix.python }} \
             -DPython3_EXECUTABLE="$(command -v python)"
@@ -55,6 +58,13 @@ jobs:
         run: cmake --build build --parallel 2
       - name: Run CTest including regression tests and installed SDK consumers
         run: ctest --test-dir build --output-on-failure --no-tests=error
+      - name: Smoke test the relocated inference CLI and exporter
+        if: matrix.python == 'ON'
+        run: |
+          prefix=build/sdk-test/prefix
+          python -B benchmarks/inference/test_vram.py
+          PYTHONPATH="$prefix/share/axon" python -B tests/inference_export_test.py "$prefix/bin/axon_infer"
+          python -B benchmarks/inference/compare.py --binary "$prefix/bin/axon_infer" --backends axon eager --warmup 2 --repeats 10
       - name: Recompute stored performance comparisons
         if: matrix.python == 'ON'
         run: |
@@ -232,7 +242,7 @@ jobs:
           build=$(mktemp -d "$RUNNER_TEMP/axon-accelerators.XXXXXXXX")
           cmake -S . -B "$build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON \
             -DAXON_WITH_BULK=OFF -DAXON_WITH_LOCAL=ON -DAXON_WITH_TBB=OFF \
-            -DAXON_WITH_CUDA=ON -DAXON_WITH_CUDA_OPS=ON -DAXON_WITH_PYTHON=ON \
+            -DAXON_WITH_INFERENCE=ON -DAXON_WITH_CUDA=ON -DAXON_WITH_CUDA_OPS=ON -DAXON_WITH_PYTHON=ON \
             -DAXON_WITH_OPENBLAS=ON -DAXON_WITH_ONEMKL=ON \
             -DAXON_CUDA_ROOT="${AXON_CUDA_ROOT:-}" -DAXON_CUDA_HEADERS="${AXON_CUDA_HEADERS:-}" \
             -DAXON_OPENBLAS_ROOT="$AXON_OPENBLAS_ROOT" -DAXON_ONEMKL_ROOT="${AXON_ONEMKL_ROOT:-$MKLROOT}" \
@@ -240,7 +250,7 @@ jobs:
           cmake --build "$build" --parallel 2
           ctest --test-dir "$build" --output-on-failure --no-tests=error --output-junit "$build/results.xml"
           python3 .github/require_ctest.py "$build/results.xml" cuda_engine array_graph_cuda \
-            cuda_rows cuda_lt cuda_l2 cuda_pipeline python_cuda_batch python_gpu_policy python_gpu_reuse python_execution \
+            inference_cuda cuda_rows cuda_lt cuda_l2 cuda_pipeline python_cuda_batch python_gpu_policy python_gpu_reuse python_execution \
             numeric_loader numeric_runtime python_device sdk_installed
           export PYTHONPATH="$build"
           cpu=$(python3 -c 'import os; print(min(os.sched_getaffinity(0)))')

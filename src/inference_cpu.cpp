@@ -1,0 +1,276 @@
+#include "inference_detail.hpp"
+#include "inference_linear.hpp"
+#include <axon/task/graph.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <numeric>
+#include <sstream>
+
+namespace axon::inference::detail {
+namespace {
+using Input = std::span<const float>;
+using Output = std::span<float>;
+using Index = std::size_t;
+constexpr auto mm = AXON_OP_BATCH_MATMUL, linear = AXON_OP_BATCH_MATMUL_T;
+
+NumericPlan product(Runtime& rt, Shape a, Shape result) {
+    auto spec=numeric_options(AXON_NUMERIC_MATMUL,32,result.cols);
+    spec.m=a.rows;
+    spec.k=a.cols;
+    spec.axon_only=1;
+    return rt.prepare_numeric(spec);
+}
+
+void transpose(Input a, Shape s, Output y) {
+    for (Index i=0; i<s.rows; ++i)
+        for (Index j=0; j<s.cols; ++j) y[j*s.rows+i]=a[i*s.cols+j];
+}
+
+float activate(unsigned op, float x) {
+    switch (op) {
+    case AXON_OP_RELU: return x<0 ? 0 : x;
+    case AXON_OP_SILU: return x/(1+std::exp(-x));
+    case AXON_OP_GELU: return .5f*x*(1+std::erf(x*.7071067811865475f));
+    case AXON_OP_SIGMOID: return 1/(1+std::exp(-x));
+    case AXON_OP_TANH: return std::tanh(x);
+    case AXON_OP_SOFTPLUS: return x>20 ? x : std::log1p(std::exp(x));
+    default: throw std::logic_error("invalid activation");
+    }
+}
+
+void normalize(Input a, Input residual, Input gamma, Input beta, float eps, Output y) {
+    // The residual sum is rounded in FP32 just like a materialized ADD.
+    auto value=[&](Index j) -> double { return residual.empty() ? a[j] : a[j]+residual[j]; };
+    const double anchor=value(0);
+    double mean=0, square=0;
+    for (Index j=0; j<a.size(); ++j) mean+=value(j)-anchor;
+    mean/=a.size();
+    for (Index j=0; j<a.size(); ++j) {
+        const double x=value(j)-anchor-mean;
+        square+=x*x;
+    }
+    const double inv=1/std::sqrt(square/a.size()+eps);
+    for (Index j=0; j<a.size(); ++j) {
+        double x=(value(j)-anchor-mean)*inv;
+        if (!gamma.empty()) x*=gamma[j];
+        if (!beta.empty()) x+=beta[j];
+        y[j]=float(x);
+    }
+}
+
+void reduce(unsigned op, Input x, Output y) {
+    if (op==AXON_OP_SOFTMAX) {
+        const auto high=*std::ranges::max_element(x);
+        // A float accumulator can lose every small term after one large
+        // logit. Keep the denominator wide, then round each probability.
+        double sum=0;
+        for (Index j=0; j<x.size(); ++j) sum+=(y[j]=std::exp(x[j]-high));
+        for (auto& v : y) v=float(v/sum);
+    } else if (op==AXON_OP_MAX || op==AXON_OP_MIN) {
+        float v=x.front();
+        for (float a : x) if (std::isnan(a) || (op==AXON_OP_MAX ? a>v : a<v)) v=a;
+        y[0]=v;
+    } else {
+        const double sum=std::accumulate(x.begin(),x.end(),0.);
+        y[0]=float(op==AXON_OP_MEAN ? sum/x.size() : sum);
+    }
+}
+
+// Pure matrix DAGs can delegate planning, compact storage and execution
+// directly to AXON. Mixed DAGs use the same prepared numeric plans per GEMM.
+struct Cpu final : Backend {
+    struct Step {
+        OperatorNode node;
+        Index result;
+        Index offset{};
+        std::optional<NumericPlan> gemm;
+        std::optional<OperatorNode> tail;
+        bool relu{};
+    };
+    const Model& model;
+    std::vector<Input> values;
+    std::vector<Step> steps;
+    std::vector<std::vector<float>> packed;
+    std::vector<float> arena, scratch;
+    std::optional<task::GraphPlan> graph;
+    Index fused{}, packed_bytes{}, tiled{};
+
+    Cpu(const Model& m, const Options& options) : model(m), values(m.shapes.size()),
+                                                packed(m.weights.size()+1) {
+        for (Index i=0; i<m.weights.size(); ++i) values[i+1]=m.weights[i];
+        const auto first=m.weights.size()+1;
+        std::optional<Runtime> rt;
+        if (std::ranges::any_of(m.nodes, [](auto& n){ return n.op==mm || n.op==linear; })) {
+            RuntimeOptions config;
+            config.optimization=Optimization::manual;
+            config.backend=Parallel::serial;
+            config.max_threads=1;
+            config.numeric_only=true;
+            rt.emplace(config);
+            rt->initialize();
+        }
+        if (m.nodes.size()>1 && std::ranges::all_of(m.nodes, [](auto& n){return n.op==mm;})) {
+            std::vector<task::GraphNode> nodes;
+            auto ref=[&](Index id) { return id<first ? task::GraphValue::input(id) :
+                                                      task::GraphValue::node(id-first); };
+            for (const auto& n : m.nodes)
+                nodes.push_back({product(*rt,m.shapes[n.a],m.shapes[first+nodes.size()]),ref(n.a),ref(n.b)});
+            auto budget=std::make_shared<memory::MemoryBudget>(options.arena_limit);
+            graph.emplace(nodes,1,budget,task::GraphLayout::compact);
+            return;
+        }
+
+        struct Slot { Index offset, capacity, last; };
+        std::vector<Slot> slots;
+        std::vector<unsigned> uses(m.shapes.size());
+        for (const auto& n : m.nodes)
+            for (auto id : {n.a,n.b,n.c}) if (id!=UINT64_MAX) ++uses[id];
+        Index size=0, work=0;
+        const Index limit=options.arena_limit/sizeof(float);
+        for (Index i=0; i<m.nodes.size(); ++i) {
+            const auto birth=first+i;
+            const auto& n=m.nodes[i];
+            Step step{n,birth,0,{},{}};
+            if (options.fuse_cpu && uses[birth]==1 && i+1<m.nodes.size()) {
+                const auto& next=m.nodes[i+1];
+                const bool act=next.op==AXON_OP_RELU || next.op==AXON_OP_SILU || next.op==AXON_OP_GELU;
+                if (next.a==birth && ((n.op==AXON_OP_ADD && next.op==AXON_OP_LAYER_NORM) ||
+                                      (n.op==AXON_OP_ADD_BIAS && act))) {
+                    step.tail=next;
+                    ++step.result;
+                    ++i;
+                    ++fused;
+                }
+            }
+            if (n.op==mm || n.op==linear) {
+                step.gemm=product(*rt,m.shapes[n.a],m.shapes[birth]);
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+                const auto dst=m.shapes[birth];
+                if (options.fuse_cpu && uses[birth]==1 && i+1<m.nodes.size() &&
+                    m.nodes[i+1].op==AXON_OP_ADD_BIAS && m.nodes[i+1].a==birth &&
+                    dst.rows%4==0 && dst.cols%16==0 &&
+                    __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma")) {
+                    step.tail=m.nodes[++i];
+                    ++step.result;
+                    ++tiled;
+                    if (uses[step.result]==1 && i+1<m.nodes.size() &&
+                        m.nodes[i+1].op==AXON_OP_RELU && m.nodes[i+1].a==step.result) {
+                        step.relu=true;
+                        ++step.result;
+                        ++i;
+                        ++fused;
+                    }
+                }
+#endif
+                if (n.op==linear) {
+                    const auto shape=m.shapes[n.b];
+                    if (n.b && n.b<first) {
+                        auto& b=packed[n.b];
+                        if (b.empty()) {
+                            b.resize(shape.size());
+                            transpose(values[n.b],shape,b);
+                            packed_bytes+=b.size()*sizeof(float);
+                        }
+                    } else work=std::max(work,shape.size());
+                }
+            }
+            if (step.result+1<m.shapes.size()) {
+                // Inclusive last-use. Never recycle an operand of this step,
+                // including an operand read only by the fused second operator.
+                const auto need=m.shapes[step.result].size();
+                Slot* best=nullptr;
+                for (auto& s : slots)
+                    if (s.last<birth && s.capacity>=need && (!best || best->capacity>s.capacity)) best=&s;
+                if (!best) {
+                    if (need>limit-size) throw std::length_error("CPU arena limit");
+                    best=&slots.emplace_back(Slot{size,need,0});
+                    size+=need;
+                }
+                best->last=m.last_use[step.result];
+                step.offset=best->offset;
+            }
+            steps.push_back(std::move(step));
+        }
+        if (work>limit-size) throw std::length_error("CPU transpose scratch limit");
+        arena.resize(size);
+        scratch.resize(work);
+        for (auto& s : steps) if (s.result+1<m.shapes.size())
+            values[s.result]=Input(arena).subspan(s.offset,m.shapes[s.result].size());
+    }
+
+    void run(Input input, Output output) override {
+        values[0]=input;
+        if (graph) {
+            if (!graph->execute<float>({clock::time_point::max()},
+                    std::span(values).first(model.weights.size()+1),output))
+                throw std::runtime_error("inference GraphPlan failed");
+            return;
+        }
+        auto get=[&](std::uint64_t id){ return id==UINT64_MAX ? Input{} : values[id]; };
+        for (const auto& s : steps) {
+            const auto& n=s.node;
+            const auto shape=model.shapes[n.a], result=model.shapes[s.result];
+            const auto a=get(n.a), b=get(n.b);
+            auto out=s.result+1==values.size() ? output : Output(arena).subspan(s.offset,result.size());
+            if (s.gemm) {
+                auto rhs=b;
+                if (n.op==linear) {
+                    if (n.b && n.b<packed.size()) rhs=packed[n.b];
+                    else {
+                        transpose(b,model.shapes[n.b],scratch);
+                        rhs=Input(scratch).first(b.size());
+                    }
+                }
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+                if (s.tail) {
+                    linear_tiles(a.data(),rhs.data(),get(s.tail->b).data(),out.data(),
+                                 shape.rows,shape.cols,result.cols,s.relu);
+                    continue;
+                }
+#endif
+                const int status=s.gemm->execute(a.data(),a.size(),rhs.data(),rhs.size(),out.data(),out.size());
+                if (status!=AXON_OK) throw NumericError(status,"inference matrix product failed");
+            } else if (n.op==AXON_OP_TRANSPOSE) {
+                transpose(a,shape,out);
+            } else if (n.op==AXON_OP_LAYER_NORM || (s.tail && n.op==AXON_OP_ADD)) {
+                const auto& norm=s.tail ? *s.tail : n;
+                for (Index i=0; i<a.size(); i+=shape.cols)
+                    normalize(a.subspan(i,shape.cols),s.tail ? b.subspan(i,shape.cols) : Input{},
+                              get(norm.b),get(norm.c),float(norm.epsilon),out.subspan(i,shape.cols));
+            } else if (n.op==AXON_OP_ADD_BIAS) {
+                for (Index i=0; i<a.size(); i+=shape.cols)
+                    for (Index j=0; j<shape.cols; ++j) {
+                        const float x=a[i+j]+b[j];
+                        out[i+j]=s.tail ? activate(s.tail->op,x) : x;
+                    }
+            } else if (n.op==AXON_OP_ADD) {
+                for (Index i=0; i<a.size(); ++i) out[i]=a[i]+b[i];
+            } else if (n.op==AXON_OP_MUL) {
+                for (Index i=0; i<a.size(); ++i) out[i]=a[i]*b[i];
+            } else if (n.op<=AXON_OP_SOFTMAX) {
+                for (Index i=0; i<shape.rows; ++i)
+                    reduce(n.op,a.subspan(i*shape.cols,shape.cols),out.subspan(i*result.cols,result.cols));
+            } else {
+                for (Index i=0; i<a.size(); ++i) out[i]=activate(n.op,a[i]);
+            }
+        }
+    }
+
+    std::size_t arena_bytes() const override {
+        return graph ? graph->workspace_bytes_per_slot() : (arena.size()+scratch.size())*sizeof(float);
+    }
+    std::string diagnostics() const override {
+        std::ostringstream out;
+        out << R"({"kind":")" << (graph ? "graph_plan" : "cpu") << R"(","fused_pairs":)" << fused
+            << R"(,"tiled_linear":)" << tiled
+            << R"(,"packed_weight_bytes":)" << packed_bytes << "}";
+        return out.str();
+    }
+};
+} // namespace
+
+std::unique_ptr<Backend> make_cpu(const Model& m, const Options& o) {
+    return std::make_unique<Cpu>(m,o);
+}
+} // namespace axon::inference::detail

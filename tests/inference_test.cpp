@@ -1,0 +1,201 @@
+// Standalone consumer. The same source also builds against the relocated SDK.
+#include <axon/inference.hpp>
+#include <axon/array.h>
+#include <openssl/sha.h>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstring>
+#include <limits>
+#include <source_location>
+#include <stdexcept>
+#include <vector>
+
+namespace {
+using namespace axon::inference;
+using Bytes=std::vector<std::byte>;
+using Floats=std::vector<float>;
+constexpr auto none=UINT64_MAX;
+void require(bool ok, std::source_location line=std::source_location::current()) {
+    if (!ok) throw std::runtime_error("inference test line "+std::to_string(line.line()));
+}
+void rejects(auto f) {
+    try { f(); }
+    catch (const std::invalid_argument&) { return; }
+    catch (const std::length_error&) { return; }
+    throw std::runtime_error("expected validation failure");
+}
+
+void put(Bytes& bytes, std::size_t offset, auto value) {
+    require(offset+sizeof(value)<=bytes.size());
+    std::memcpy(bytes.data()+offset,&value,sizeof(value));
+}
+void sign(Bytes& bytes) {
+    require(SHA256(reinterpret_cast<unsigned char*>(bytes.data()+64),bytes.size()-64,
+                   reinterpret_cast<unsigned char*>(bytes.data()+32)));
+}
+Bytes fixture(std::vector<Shape> shapes, std::vector<axon_operator_node> nodes, Floats weights={}) {
+    const auto count=shapes.size()-nodes.size()-1;
+    Bytes data(64+shapes.size()*12+nodes.size()*48+weights.size()*4);
+    std::memcpy(data.data(),"AXONIR1",8);
+    put(data,8,1u);
+    put(data,12,32u);
+    put(data,16,std::uint32_t(count));
+    put(data,20,std::uint32_t(nodes.size()));
+    put(data,24,std::uint64_t(weights.size()*4));
+    std::size_t off=64;
+    auto add=[&](auto x){ put(data,off,x); off+=sizeof(x); };
+    for (auto [r,c] : shapes) { add(std::uint32_t(r)); add(std::uint32_t(c)); add(std::uint32_t(c)); }
+    for (const auto& n : nodes) {
+        add(n.op); add(n.batches); add(n.a); add(n.b); add(n.c); add(n.epsilon); add(n.scale);
+    }
+    for (float x : weights) add(x);
+    sign(data);
+    return data;
+}
+axon_operator_node op(unsigned code, std::uint64_t a, std::uint64_t b=none, std::uint64_t c=none) {
+    return {code,1,a,b,c,1e-5,1};
+}
+
+void malformed() {
+    auto data=fixture({{2,3},{1,3},{2,3}}, {op(AXON_OP_ADD_BIAS,0,1)}, {1,2,3});
+    for (std::size_t n=0; n<data.size(); ++n)
+        rejects([&]{ (void)Engine::from_bytes(std::span(data).first(n)); });
+    auto invalid=[&](auto mutate, bool resign=true) {
+        auto copy=data;
+        mutate(copy);
+        if (resign) sign(copy);
+        rejects([&]{ (void)Engine::from_bytes(copy); });
+    };
+    invalid([](auto& d){ d.back()^=std::byte{1}; },false);
+    invalid([](auto& d){ d.push_back(std::byte{}); });
+    for (auto at : {0,8,12,16,20,24,64,68,72,76,80,88,92,96,100,104,108,116})
+        invalid([&](auto& d){ put(d,at,UINT32_MAX); });
+    invalid([](auto& d){ put(d,100,19u); }); // invalid attention
+    invalid([](auto& d){ put(d,108,std::uint64_t(2)); }); // self edge
+    invalid([](auto& d){ put(d,124,std::uint64_t(1)); });
+    invalid([](auto& d){ put(d,132,std::numeric_limits<double>::quiet_NaN()); });
+    invalid([](auto& d){ put(d,140,2.0); });
+    invalid([](auto& d){ put(d,148,std::numeric_limits<float>::infinity()); });
+    invalid([](auto& d){ put(d,64,0u); });
+    invalid([](auto& d){ put(d,100,unsigned(AXON_OP_SOFTMAX)); }); // extra b
+    invalid([](auto& d){ put(d,100,unsigned(AXON_OP_BATCH_MATMUL)); });
+    rejects([&]{ (void)Engine::from_bytes(data,{.device=-2}); });
+    rejects([&]{ (void)Engine::from_bytes(data,{.replay=true}); });
+    rejects([&]{ (void)Engine::from_bytes(data,{.tune=true}); });
+    rejects([&]{ (void)Engine::from_bytes(fixture({{1,3},{1,3},{1,3}},
+        {op(AXON_OP_RELU,0),op(AXON_OP_RELU,0)})); });
+}
+
+void lifetime() {
+    // A residual stays live across three unrelated results. Dropping
+    // that reader or recycling the current operand changes the answer.
+    const Shape shape{2,3};
+    auto data=fixture(std::vector<Shape>(6,shape),
+        {op(AXON_OP_RELU,0),op(AXON_OP_ADD,1,0),op(AXON_OP_MUL,2,2),
+         op(AXON_OP_ADD,3,0),op(AXON_OP_ADD,1,4)});
+    auto engine=Engine::from_bytes(data);
+    require(engine.input()==shape && engine.output()==shape);
+    require(engine.arena_bytes()==3*shape.size()*sizeof(float));
+    rejects([&]{ (void)Engine::from_bytes(data,{.arena_limit=engine.arena_bytes()-1}); });
+    Floats input{-2,1,3,-4,2,3}, output(6,-1);
+    rejects([&]{ engine.run(input,input); });
+    Floats overlap(7);
+    rejects([&]{ engine.run(std::span(overlap).first(6),std::span(overlap).last(6)); });
+    rejects([&]{ engine.run(std::span(overlap).last(6),std::span(overlap).first(6)); });
+    rejects([&]{ engine.run(std::span(input).first(5),output); });
+    rejects([&]{ engine.run(input,overlap); });
+    require(output==Floats(6,-1));
+    for (int pass=0; pass<3; ++pass) {
+        engine.run(input,output);
+        for (std::size_t i=0; i<input.size(); ++i) {
+            const float x=input[i], r=std::max(0.f,x);
+            require(output[i]==r+(r+x)*(r+x)+x);
+            input[i]-=2;
+        }
+    }
+}
+
+void tiled() {
+    const Shape shape{8,32};
+    Floats weights(32*32+32), x(shape.size()), y(x.size()), z(x.size());
+    for (std::size_t i=0; i<weights.size(); ++i) weights[i]=float(int(i*31%127)-63)/64;
+    auto data=fixture({shape,{32,32},{1,32},shape,shape,shape,shape,shape},
+        {op(AXON_OP_BATCH_MATMUL_T,0,1),op(AXON_OP_ADD_BIAS,3,2),op(AXON_OP_RELU,4),
+         op(AXON_OP_BATCH_MATMUL,5,1),op(AXON_OP_ADD_BIAS,6,2)},weights);
+    auto base=Engine::from_bytes(data);
+    auto fused=Engine::from_bytes(data,{.fuse_cpu=true});
+    for (int pass=0; pass<4; ++pass) {
+        for (std::size_t i=0; i<x.size(); ++i) x[i]=float(int((i+pass)*23%47)-20)/32;
+        base.run(x,y);
+        fused.run(x,z);
+        require(y==z);
+    }
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+    if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma")) {
+        require(fused.diagnostics().contains("\"tiled_linear\":2"));
+        require(fused.arena_bytes()==shape.size()*sizeof(float));
+    }
+#endif
+}
+
+void long_rows() {
+    const Shape s{1,65536};
+    auto softmax=Engine::from_bytes(fixture({s,s},{op(AXON_OP_SOFTMAX,0)}));
+    Floats x(s.size(),-17.f), y(s.size());
+    x[0]=0;
+    softmax.run(x,y);
+    require(std::abs(y[0]-1/(1+65535*std::exp(-17.)))<1e-6);
+    auto mean=Engine::from_bytes(fixture({s,{1,1}},{op(AXON_OP_MEAN,0)}));
+    std::ranges::fill(x,1.f);
+    x[0]=16777216.f;
+    mean.run(x,std::span(y).first(1));
+    require(y[0]==float((16777216.+65535.)/65536.));
+}
+
+void prepared() {
+    auto data=fixture({{2,2},{2,2},{1,2},{2,2},{2,2},{2,2},{2,2},{2,2}},
+        {op(AXON_OP_BATCH_MATMUL_T,0,1),op(AXON_OP_ADD_BIAS,3,2),op(AXON_OP_RELU,4),
+         op(AXON_OP_ADD,5,0),op(AXON_OP_LAYER_NORM,6)}, {1,2,3,4,5,-6});
+    auto base=Engine::from_bytes(data);
+    auto fast=Engine::from_bytes(data,{.fuse_cpu=true});
+    auto tuned=Engine::from_bytes(data,{.fuse_cpu=true,.tune=true});
+    require(fast.diagnostics().contains("\"fused_pairs\":2"));
+    require(tuned.diagnostics().contains("\"pairs\":20"));
+    std::ranges::fill(data,std::byte{}); // no reads from caller's model storage
+    Floats a{1,3,-7,2}, b(4), c(4);
+    for (int pass=0; pass<3; ++pass) {
+        base.run(a,b);
+        fast.run(a,c);
+        require(b==c);
+        tuned.run(a,c);
+        require(b==c);
+        for (unsigned i : {0,2}) {
+            const float x=a[i]+std::max(0.f,a[i]+2*a[i+1]+5);
+            const float y=a[i+1]+std::max(0.f,3*a[i]+4*a[i+1]-6);
+            const float d=(x-y)/2;
+            require(std::abs(b[i]-d/std::sqrt(d*d+1e-5f))<1e-6 && b[i]==-b[i+1]);
+        }
+        for (auto& x : a) x-=1;
+    }
+    auto dynamic=Engine::from_bytes(fixture({{2,2},{2,2}}, {op(AXON_OP_BATCH_MATMUL_T,0,0)}));
+    dynamic.run(Floats{1,2,3,4},b);
+    require(b==Floats({5,11,11,25}));
+    auto graph=Engine::from_bytes(fixture(std::vector<Shape>(3,{2,2}),
+        {op(AXON_OP_BATCH_MATMUL,0,0),op(AXON_OP_BATCH_MATMUL,1,0)}));
+    graph.run(Floats{1,2,3,4},b);
+    require(b==Floats({37,54,81,118}) && graph.diagnostics().contains("graph_plan"));
+    auto attention=Engine::from_bytes(fixture(std::vector<Shape>(4,{2,2}),
+        {op(19,0,1,2)}, {1,0,0,1,2,3,0,1}));
+    attention.run(Floats(4),b);
+    require(b==Floats({1,2,1,2}));
+}
+} // namespace
+int main() {
+    malformed();
+    lifetime();
+    tiled();
+    long_rows();
+    prepared();
+}

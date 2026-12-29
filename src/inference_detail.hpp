@@ -1,0 +1,27 @@
+#pragma once
+#include <axon/array.hpp>
+#include <axon/inference.hpp>
+
+namespace axon::inference::detail {
+inline constexpr unsigned attention = 19;
+struct Model {
+    std::vector<Shape> shapes;
+    std::vector<std::vector<float>> weights;
+    std::vector<OperatorNode> nodes;
+    std::vector<std::size_t> last_use;
+    std::string digest;
+};
+
+Model parse(std::span<const std::byte>);
+std::vector<std::byte> read_file(const std::filesystem::path&);
+
+struct Backend {
+    virtual ~Backend() = default;
+    virtual void run(std::span<const float>, std::span<float>) = 0;
+    virtual std::string diagnostics() const = 0;
+    virtual std::size_t arena_bytes() const = 0;
+};
+
+std::unique_ptr<Backend> make_cpu(const Model&, const Options&);
+std::unique_ptr<Backend> make_cuda(const Model&, const Options&);
+} // namespace axon::inference::detail

@@ -3,6 +3,9 @@
 include(CMakeFindDependencyMacro)
 find_dependency(Threads)
 @db_dependencies@
+if(@AXON_WITH_INFERENCE@)
+    find_dependency(OpenSSL COMPONENTS Crypto)
+endif()
 
 # Static SDK archives record target names. Resolve the consuming machine's
 # libraries here so installations can move between compatible systems.
