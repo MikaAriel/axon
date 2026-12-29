@@ -1,5 +1,6 @@
 #include "inference_session_detail.hpp"
 #include "cuda_engine.hpp"
+#include "cuda_row_layout.hpp"
 #include <axon/device.hpp>
 #include <axon/math.h>
 #include <axon/split_attention.hpp>
@@ -39,7 +40,7 @@ std::string fingerprint(std::string_view value) {
 
 bool product(const Model& m) {
     const auto& n=m.nodes.front();
-    return m.nodes.size()==1 && m.weights.size()==1 && n.op==mm && n.a==0 && n.b==1;
+    return m.nodes.size()==1 && m.weights.size()==1 && n.op==mm && n.batches==1 && n.a==0 && n.b==1;
 }
 bool queued(const Goal& g) {
     return g.fixed_arrivals() || g.async || g.concurrency>1 || g.mode==Mode::strict || g.affinity;
@@ -195,7 +196,7 @@ void probe(const Goal& g, Machine& h) {
 
 } // namespace
 
-Machine detect_machine(const Model& model, const Goal& goal) {
+Machine detect_machine(const Model& model, const Goal& goal,bool cuda_only) {
     Machine h;
     auto status=task::inspect_isolation(); // includes hardware::detect(), affinity and effective capabilities
     h.host=std::move(status.hardware);
@@ -223,7 +224,7 @@ Machine detect_machine(const Model& model, const Goal& goal) {
     }
     h.topology=fingerprint(topology.view());
     if (h.hardware_key.empty()) h.hardware_key="generic-"+h.topology;
-    h.recommendation=recommend(model,goal,h);
+    h.recommendation=cuda_only ? "cuda_only" : recommend(model,goal,h);
     // Compare a different physical core when permitted by the caller's mask.
     if (goal.affinity && !h.host.cpus.empty()) {
         const int last=h.host.cpus.back();
@@ -253,6 +254,7 @@ Machine detect_machine(const Model& model, const Goal& goal) {
 namespace {
 struct Patterns {
     bool cpu{}, add_norm{}, matrix{}, linear_bias{};
+    unsigned packed_flags{};
     explicit Patterns(const Model& m,const Machine& h) {
         std::vector<unsigned> uses(m.shapes.size());
         for (const auto& n:m.nodes)
@@ -261,10 +263,16 @@ struct Patterns {
             const auto id=m.weights.size()+1+i;
             const auto op=m.nodes[i].op;
             matrix|=op==mm || op==linear;
+            if (op==AXON_OP_RESHAPE && i+1<m.nodes.size())
+                packed_flags|=cuda_options::packed_views;
+            if (axon::detail::compact_kernel(cuda_options::compact_pointwise,32,op))
+                packed_flags|=cuda_options::compact_pointwise;
+            if (axon::detail::warp_kernel(cuda_options::warp_rows,32,op,m.shapes[m.nodes[i].a].cols))
+                packed_flags|=cuda_options::warp_rows;
             if (uses[id]!=1 || i+1==m.nodes.size()) continue;
             const auto& next=m.nodes[i+1];
             if (next.a!=id) continue;
-            if (op==linear && next.op==AXON_OP_ADD_BIAS && next.b && next.b<=m.weights.size())
+            if (op==linear && m.nodes[i].batches==1 && next.op==AXON_OP_ADD_BIAS && next.b && next.b<=m.weights.size())
                 linear_bias=true;
             if (op==AXON_OP_ADD && next.op==AXON_OP_LAYER_NORM) {
                 cpu=true;
@@ -273,7 +281,7 @@ struct Patterns {
             if (op==AXON_OP_ADD_BIAS && (next.op==AXON_OP_RELU || next.op==AXON_OP_GELU ||
                                          next.op==AXON_OP_SILU)) cpu=true;
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
-            if ((op==mm || op==linear) && next.op==AXON_OP_ADD_BIAS && h.host.avx2 && h.host.fma &&
+            if ((op==mm || op==linear) && m.nodes[i].batches==1 && next.op==AXON_OP_ADD_BIAS && h.host.avx2 && h.host.fma &&
                 m.shapes[id].rows%4==0 && m.shapes[id].cols%16==0) cpu=true;
 #else
             (void)h;
@@ -323,13 +331,16 @@ void check_storage(const Model& m,const Goal& g,const Options& o,bool matrix) {
         pinned=std::max(pinned,rounded(weight));
         vram+=weight;
     }
-    if (matrix && o.flags!=cuda_options::blas_lt) vram+=lanes*axon::detail::operator_workspace_bytes;
+    // Lt may require zero workspace. Mixed chains still charge actual
+    // scratch and intermediate allocations against the context budget.
+    if (matrix && o.flags!=cuda_options::blas_lt && !o.require_linear_bias)
+        vram+=lanes*axon::detail::operator_workspace_bytes;
     if (pinned>o.pinned_bytes) throw std::length_error("pinned memory budget exceeded");
     if (vram>o.device_bytes) throw std::length_error("device memory budget exceeded");
 }
 } // namespace
 
-Menu enumerate(const Model& m,const Goal& g,const Machine& h) {
+Menu enumerate(const Model& m,const Goal& g,const Machine& h,bool cuda_only) {
     Menu menu;
     auto reject=[&](std::string reason) {
         menu.rejected.push_back(std::move(reason));
@@ -382,7 +393,7 @@ Menu enumerate(const Model& m,const Goal& g,const Machine& h) {
     base.device_bytes=g.device_bytes;
     base.expected_payload_sha256=m.digest;
     base.background=g.background;
-    if (!g.require_split) {
+    if (!g.require_split && !cuda_only) {
         offer("cpu",base);
         if (pattern.cpu) {
             auto fused=base;
@@ -410,6 +421,33 @@ Menu enumerate(const Model& m,const Goal& g,const Machine& h) {
             fused.flags=cuda_options::fuse_linear_bias;
             fused.require_linear_bias=true;
             offer("cuda-linear-bias",fused);
+            if (!queue) {
+                fused.replay=true;
+                offer("cuda-linear-replay",fused);
+                if (g.mode!=Mode::throughput) {
+                    fused.latency_polls=64;
+                    offer("cuda-linear-replay-poll",fused);
+                }
+            }
+        }
+        if (pattern.packed_flags) {
+            auto packed=base;
+            packed.flags=pattern.packed_flags;
+            // The same Lt epilogue can win on one device and regress on
+            // another. Always let a plain packed chain compete independently.
+            auto compare=[&](std::string name, Options choice) {
+                offer(name,choice);
+                if (!queue) {
+                    choice.replay=true;
+                    offer(name+"-replay",choice);
+                }
+            };
+            compare("cuda-packed",packed);
+            if (pattern.linear_bias) {
+                packed.flags|=cuda_options::fuse_linear_bias;
+                packed.require_linear_bias=true;
+                compare("cuda-packed-linear",packed);
+            }
         }
         if (pattern.add_norm) {
             auto fused=base;

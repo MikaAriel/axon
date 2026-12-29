@@ -1,5 +1,6 @@
 #include "inference_detail.hpp"
 #include "inference_linear.hpp"
+#include "packed_shape.hpp"
 #include <axon/task/graph.hpp>
 
 #include <algorithm>
@@ -25,6 +26,69 @@ NumericPlan product(Runtime& rt, Shape a, Shape result) {
 void transpose(Input a, Shape s, Output y) {
     for (Index i=0; i<s.rows; ++i)
         for (Index j=0; j<s.cols; ++j) y[j*s.rows+i]=a[i*s.cols+j];
+}
+
+void batch_transpose(Input a, Shape s, Index groups, Output y) {
+    const Shape panel{s.rows/groups,s.cols};
+    for (Index i=0; i<a.size(); i+=panel.size())
+        transpose(a.subspan(i,panel.size()),panel,y.subspan(i,panel.size()));
+}
+
+// The loader checked all extents and offsets. Packed transforms materialize
+// into their assigned live-range slot, with no implicit aliases or views.
+void packed_transform(const OperatorNode& n, Shape x, Shape rhs, Input a, Input b, Input c, Output y) {
+    const Index k=n.batches;
+    switch (n.op) {
+    case AXON_OP_RESHAPE:
+        std::ranges::copy(a,y.begin());
+        break;
+    case AXON_OP_SLICE_COLS:
+        for (Index i=0; i<x.rows; ++i)
+            std::copy_n(a.data()+i*x.cols+Index(n.scale),k,y.data()+i*k);
+        break;
+    case AXON_OP_SLICE_ROWS:
+        std::copy_n(a.data()+Index(n.scale)*x.cols,y.size(),y.data());
+        break;
+    case AXON_OP_REPEAT_ROWS:
+        for (Index i=0; i<k; ++i) std::ranges::copy(a,y.data()+i*a.size());
+        break;
+    case AXON_OP_BATCH_TRANSPOSE:
+        batch_transpose(a,x,k,y);
+        break;
+    case AXON_OP_SWAP_GROUPS: {
+        const Index rows=x.rows/k;
+        for (Index i=0; i<k; ++i)
+            for (Index j=0; j<rows; ++j)
+                std::copy_n(a.data()+(i*rows+j)*x.cols,x.cols,y.data()+(j*k+i)*x.cols);
+        break;
+    }
+    case AXON_OP_BROADCAST_MUL: case AXON_OP_BROADCAST_ADD:
+        for (Index i=0; i<x.rows; ++i) {
+            const auto* row=b.data()+(i/k%rhs.rows)*rhs.cols;
+            for (Index j=0; j<x.cols; ++j) {
+                const Index at=i*x.cols+j;
+                const float v=row[rhs.cols==1 ? 0 : j];
+                y[at]=n.op==AXON_OP_BROADCAST_MUL ? a[at]*v : a[at]+v;
+            }
+        }
+        break;
+    case AXON_OP_WHERE_COLS:
+        for (Index i=0; i<x.rows; ++i)
+            for (Index j=0; j<x.cols; ++j) {
+                const Index at=i*x.cols+j;
+                y[at]=c[j]!=0 ? a[at] : b[at];
+            }
+        break;
+    case AXON_OP_GROUP_SUM:
+        for (Index i=0; i<x.rows; i+=k)
+            for (Index j=0; j<x.cols; ++j) {
+                double sum=0;
+                for (Index t=0; t<k; ++t) sum+=a[(i+t)*x.cols+j];
+                y[i/k*x.cols+j]=float(sum);
+            }
+        break;
+    default: throw std::logic_error("invalid packed operator");
+    }
 }
 
 float activate(unsigned op, float x) {
@@ -87,6 +151,7 @@ struct Cpu final : Backend {
         std::optional<NumericPlan> gemm;
         std::optional<OperatorNode> tail;
         bool relu{};
+        Input packed_rhs{};
     };
     const Model& model;
     std::vector<Input> values;
@@ -110,7 +175,7 @@ struct Cpu final : Backend {
             rt.emplace(config);
             rt->initialize();
         }
-        if (m.nodes.size()>1 && std::ranges::all_of(m.nodes, [](auto& n){return n.op==mm;})) {
+        if (m.nodes.size()>1 && std::ranges::all_of(m.nodes, [](auto& n){return n.op==mm && n.batches==1;})) {
             std::vector<task::GraphNode> nodes;
             auto ref=[&](Index id) { return id<first ? task::GraphValue::input(id) :
                                                       task::GraphValue::node(id-first); };
@@ -124,6 +189,7 @@ struct Cpu final : Backend {
         struct Slot { Index offset, capacity, last; };
         std::vector<Slot> slots;
         std::vector<unsigned> uses(m.shapes.size());
+        std::vector<unsigned> packed_groups(first);
         for (const auto& n : m.nodes)
             for (auto id : {n.a,n.b,n.c}) if (id!=UINT64_MAX) ++uses[id];
         Index size=0, work=0;
@@ -144,10 +210,12 @@ struct Cpu final : Backend {
                 }
             }
             if (n.op==mm || n.op==linear) {
-                step.gemm=product(*rt,m.shapes[n.a],m.shapes[birth]);
+                auto panel=m.shapes[n.a];
+                panel.rows/=n.batches;
+                step.gemm=product(*rt,panel,m.shapes[birth]);
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
                 const auto dst=m.shapes[birth];
-                if (options.fuse_cpu && uses[birth]==1 && i+1<m.nodes.size() &&
+                if (n.batches==1 && options.fuse_cpu && uses[birth]==1 && i+1<m.nodes.size() &&
                     m.nodes[i+1].op==AXON_OP_ADD_BIAS && m.nodes[i+1].a==birth &&
                     dst.rows%4==0 && dst.cols%16==0 &&
                     __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma")) {
@@ -165,14 +233,19 @@ struct Cpu final : Backend {
 #endif
                 if (n.op==linear) {
                     const auto shape=m.shapes[n.b];
-                    if (n.b && n.b<first) {
+                    // The same constant may be interpreted with different
+                    // batch counts. Cache one layout and use a single panel
+                    // of bounded scratch for other layouts and dynamic RHS.
+                    if (n.b && n.b<first && (!packed_groups[n.b] || packed_groups[n.b]==n.batches)) {
                         auto& b=packed[n.b];
                         if (b.empty()) {
                             b.resize(shape.size());
-                            transpose(values[n.b],shape,b);
+                            batch_transpose(values[n.b],shape,n.batches,b);
+                            packed_groups[n.b]=n.batches;
                             packed_bytes+=b.size()*sizeof(float);
                         }
-                    } else work=std::max(work,shape.size());
+                        step.packed_rhs=b;
+                    } else work=std::max(work,shape.size()/n.batches);
                 }
             }
             if (step.result+1<m.shapes.size()) {
@@ -214,23 +287,25 @@ struct Cpu final : Backend {
             const auto a=get(n.a), b=get(n.b);
             auto out=s.result+1==values.size() ? output : Output(arena).subspan(s.offset,result.size());
             if (s.gemm) {
-                auto rhs=b;
-                if (n.op==linear) {
-                    if (n.b && n.b<packed.size()) rhs=packed[n.b];
-                    else {
-                        transpose(b,model.shapes[n.b],scratch);
-                        rhs=Input(scratch).first(b.size());
+                const Index left=a.size()/n.batches, right=b.size()/n.batches, dst=out.size()/n.batches;
+                for (Index g=0; g<n.batches; ++g) {
+                    auto rhs=(s.packed_rhs.empty() ? b : s.packed_rhs).subspan(g*right,right);
+                    if (n.op==linear && s.packed_rhs.empty()) {
+                        transpose(rhs,{result.cols,shape.cols},scratch);
+                        rhs=Input(scratch).first(right);
                     }
-                }
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
-                if (s.tail) {
-                    linear_tiles(a.data(),rhs.data(),get(s.tail->b).data(),out.data(),
-                                 shape.rows,shape.cols,result.cols,s.relu);
-                    continue;
-                }
+                    if (s.tail) {
+                        linear_tiles(a.data(),rhs.data(),get(s.tail->b).data(),out.data(),
+                                     shape.rows,shape.cols,result.cols,s.relu);
+                        continue;
+                    }
 #endif
-                const int status=s.gemm->execute(a.data(),a.size(),rhs.data(),rhs.size(),out.data(),out.size());
-                if (status!=AXON_OK) throw NumericError(status,"inference matrix product failed");
+                    const int status=s.gemm->execute(a.data()+g*left,left,rhs.data(),right,out.data()+g*dst,dst);
+                    if (status!=AXON_OK) throw NumericError(status,"inference matrix product failed");
+                }
+            } else if (axon::detail::packed_op(n.op)) {
+                packed_transform(n,shape,b.empty() ? Shape{} : model.shapes[n.b],a,b,get(n.c),out);
             } else if (n.op==AXON_OP_TRANSPOSE) {
                 transpose(a,shape,out);
             } else if (n.op==AXON_OP_LAYER_NORM || (s.tail && n.op==AXON_OP_ADD)) {

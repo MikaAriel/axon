@@ -48,6 +48,13 @@ class SessionCLI(unittest.TestCase):
         return subprocess.run([BINARY, *args], cwd=self.root, env=env,
                               capture_output=True, text=True, timeout=60)
 
+    def test_external_probes_require_explicit_device_and_digest(self):
+        for args in (["--cuda-probes", "x0"], ["--payload-sha256", "0"*64],
+                     ["--payload-sha256", "0"*64, "--cuda-probes", "x0"]):
+            result = self.invoke("model.axir", *args)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("external CUDA probes require", result.stderr)
+
     def infer(self, *options, model="model", index=0, samples=16):
         output = self.root / f"output{next(self.outputs)}"
         p = self.invoke(model+".axir", f"x{index}", output, "--samples", str(samples), "--warmup", "2",

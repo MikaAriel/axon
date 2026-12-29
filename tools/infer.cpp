@@ -43,14 +43,15 @@ auto elapsed(Clock::time_point start) {
 int main(int argc, char** argv) try {
     if (argc<4) {
         std::cerr << "usage: axon_infer MODEL INPUT.f32 OUTPUT.f32 [WARMUP REPEATS [DEVICE]] [options]\n"
-                  << "  --fuse-cpu [--tune] | --replay --fuse-linear-bias --fuse-add-norm\n"
+                  << "  --fuse-cpu [--tune] | --replay --fuse-linear-bias --fuse-add-norm --compact-pointwise --warp-rows [--fp32-moments] --packed-views\n"
                   << "  --blas-lt [--lt-slot=N --lt-workspace-mib=N] | --duplex | --host-tokens=N\n"
                   << "  --profile-cuda | --activity | --lanes [--latency-sms=N] | --latency-polls=N\n"
-                  << "  --device-bytes=N --pinned-bytes=N --arena-bytes=N --payload-sha256=HEX\n";
+                  << "  --device-bytes=N --pinned-bytes=N --arena-bytes=N --payload-sha256=HEX [--cuda-probes=FILE]\n";
         return 2;
     }
     axon::inference::Options o;
     bool activity=false;
+    std::filesystem::path references;
     int warmup=0, repeats=1, i=4;
     auto positional=[&]{ return i<argc && !std::string_view(argv[i]).starts_with("--"); };
     if (positional()) {
@@ -69,6 +70,10 @@ int main(int argc, char** argv) try {
         else if (arg=="--duplex") o.duplex=true;
         else if (arg=="--blas-lt") o.flags|=axon::cuda_options::blas_lt;
         else if (arg=="--fuse-linear-bias") o.flags|=axon::cuda_options::fuse_linear_bias;
+        else if (arg=="--compact-pointwise") o.flags|=axon::cuda_options::compact_pointwise;
+        else if (arg=="--warp-rows") o.flags|=axon::cuda_options::warp_rows;
+        else if (arg=="--fp32-moments") o.flags|=axon::cuda_options::fp32_moments;
+        else if (arg=="--packed-views") o.flags|=axon::cuda_options::packed_views;
         else if (arg=="--fuse-add-norm") o.flags|=axon::cuda_options::fuse_add_norm;
         else if (arg.starts_with("--host-tokens=")) o.host_tokens=number(arg.substr(14),0,INT_MAX);
         else if (arg=="--lanes") o.lanes=true;
@@ -79,7 +84,10 @@ int main(int argc, char** argv) try {
         else if (arg.starts_with("--device-bytes=")) o.device_bytes=number(arg.substr(15),1,INT_MAX);
         else if (arg.starts_with("--pinned-bytes=")) o.pinned_bytes=number(arg.substr(15),1,INT_MAX);
         else if (arg.starts_with("--arena-bytes=")) o.arena_limit=number(arg.substr(14),0,INT_MAX);
-        else if (arg.starts_with("--payload-sha256=")) {
+        else if (arg.starts_with("--cuda-probes=")) {
+            if (!references.empty() || arg.size()==14) throw std::invalid_argument("expected one CUDA probe file");
+            references=arg.substr(14);
+        } else if (arg.starts_with("--payload-sha256=")) {
             o.expected_payload_sha256=arg.substr(17);
             if (o.expected_payload_sha256.size()!=64) throw std::invalid_argument("expected a SHA-256 digest");
         } else throw std::invalid_argument("unknown inference option");
@@ -94,7 +102,21 @@ int main(int argc, char** argv) try {
         throw std::invalid_argument("output must be a separate file");
 
     const auto start=Clock::now();
-    auto engine=axon::inference::Engine::load(argv[1],o);
+    auto engine=[&]{
+        using axon::inference::Engine;
+        if (references.empty()) return Engine::load(argv[1],o);
+        if (o.device<0 || o.expected_payload_sha256.empty() ||
+            (std::filesystem::exists(argv[3]) && std::filesystem::equivalent(references,argv[3])))
+            throw std::invalid_argument("CUDA probes require a device, payload digest and separate output");
+        const auto bytes=std::filesystem::file_size(references);
+        if (!bytes || bytes%(2*sizeof(float)) || bytes>(1ull<<31))
+            throw std::invalid_argument("invalid reference extent");
+        std::vector<float> refs(bytes/sizeof(float));
+        std::ifstream file(references,std::ios::binary);
+        if (!file.read(reinterpret_cast<char*>(refs.data()),bytes) || file.peek()!=EOF)
+            throw std::invalid_argument("invalid reference file");
+        return Engine::load_cuda_checked(argv[1],o,refs);
+    }();
     std::vector<float> input(engine.input().size()), output(engine.output().size());
     const auto prepare=elapsed(start);
     std::ifstream in(argv[2],std::ios::binary);

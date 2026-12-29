@@ -8,10 +8,17 @@
 #include <cstdlib>
 #include <future>
 #include <iostream>
+#include <limits>
 #include <source_location>
 #include <stdexcept>
 #include <string_view>
 #include <unistd.h>
+#ifdef AXON_INFERENCE_MOCK
+#include "inference_session_detail.hpp"
+#include <openssl/sha.h>
+#include <cstring>
+#include <fstream>
+#endif
 
 namespace {
 using namespace axon::inference;
@@ -23,7 +30,7 @@ void check(bool ok, std::source_location where=std::source_location::current()) 
     if (!ok) throw std::runtime_error("CUDA inference check failed at line "+std::to_string(where.line()));
 }
 
-void pointwise() {
+void pointwise(unsigned flags) {
     Model m;
     m.shapes.assign(6,{3,5});
     m.nodes={{AXON_OP_TANH,1,0,none,none,1e-5,1},
@@ -31,7 +38,7 @@ void pointwise() {
              {AXON_OP_MUL,1,1,2,none,1e-5,1},
              {AXON_OP_SOFTPLUS,1,0,none,none,1e-5,1},
              {AXON_OP_ADD,1,3,4,none,1e-5,1}};
-    auto plan=make_cuda(m,{.device=0,.replay=true,.profile_cuda=true});
+    auto plan=make_cuda(m,{.device=0,.replay=true,.profile_cuda=true,.flags=flags});
     std::vector<float> x(15),y(15);
     check(plan->arena_bytes()==3*x.size()*sizeof(float));
     for (int r=0; r<3; ++r) {
@@ -46,6 +53,8 @@ void pointwise() {
         }
     }
     const auto diag=plan->diagnostics();
+    if (flags) check(diag.contains(R"("compact_tanh","compact_sigmoid","compact_mul","compact_softplus","compact_add")"));
+    else check(!diag.contains("compact_"));
     check(diag.contains("\"replay_calls\":2,"));
     check(diag.contains("\"last_stream_intervals_ns\":{\"h2d\":"));
     check(diag.contains("\"h2d_bytes\":180,") && diag.contains("\"d2h_bytes\":180,"));
@@ -53,6 +62,39 @@ void pointwise() {
         (void)make_cuda(m,{.device=0,.arena_limit=0});
         check(false);
     } catch (const std::length_error&) {}
+}
+
+void compact_rows() {
+    constexpr Shape s{17,19}; // cross row and block boundaries with a partial final block
+    Model m;
+    m.shapes={s,{1,s.cols},s,s};
+    m.weights={std::vector<float>(s.cols)};
+    for (std::size_t i=0; i<s.cols; ++i) m.weights[0][i]=float(i)*.125f;
+    m.nodes={{AXON_OP_ADD_BIAS,1,0,1,none,1e-5,1},
+             {AXON_OP_SILU,1,2,none,none,1e-5,1}};
+    const Options options{.device=0,.replay=true,.flags=compact_pointwise};
+    auto compact=make_cuda(m,options);
+    auto baseline=make_cuda(m,{.device=0});
+    std::vector<float> x(s.size()),y(s.size()),z(s.size());
+    for (int pass=0; pass<3; ++pass) {
+        for (std::size_t i=0; i<x.size(); ++i) x[i]=float(int(i%47)-23+pass)*.25f;
+        baseline->run(x,z);
+        compact->run(x,y);
+        for (std::size_t i=0; i<x.size(); ++i) {
+            const double v=x[i]+m.weights[0][i%s.cols];
+            check(std::abs(y[i]-v/(1+std::exp(-v)))<1e-5 && std::abs(y[i]-z[i])<1e-5);
+        }
+    }
+    check(compact->diagnostics().contains(R"("compact_add_bias","compact_silu")"));
+    Model r;
+    r.shapes={{1,5},{1,5}};
+    r.nodes={{AXON_OP_RELU,1,0,none,none,1e-5,1}};
+    auto relu=make_cuda(r,options);
+    check(relu->diagnostics().contains("\"compact_relu\""));
+    std::array<float,5> a{-0.f,0.f,-1.f,2.f,std::numeric_limits<float>::quiet_NaN()},b{};
+    relu->run(a,b);
+    check(b[0]==0 && std::signbit(b[0]) && b[1]==0 && !std::signbit(b[1]));
+    check(b[2]==0 && b[3]==2 && std::isnan(b[4]));
 }
 
 void linear() {
@@ -63,7 +105,13 @@ void linear() {
              {AXON_OP_ADD_BIAS,1,3,2,none,1e-5,1},
              {AXON_OP_ADD,1,4,0,none,1e-5,1},
              {AXON_OP_LAYER_NORM,1,5,none,none,0.25,1}};
-    auto plan=make_cuda(m,{.device=0,.replay=true,.flags=fuse_add_norm | fuse_linear_bias});
+    Options options{.device=0,.replay=true,.flags=fuse_add_norm | fuse_linear_bias};
+#ifdef AXON_INFERENCE_MOCK
+    // Input, output, one live intermediate and two weights. A speculative
+    // BLAS reservation would exceed this exact scratch-free budget.
+    options.device_bytes=3*16+16+8;
+#endif
+    auto plan=make_cuda(m,options);
     m.weights.clear(); // snapshots must be self-contained
     std::vector<float> x{1,4,2,5}, y(4);
     for (int r=0; r<3; ++r) {
@@ -78,6 +126,321 @@ void linear() {
     const auto diag=plan->diagnostics();
     check(diag.contains("\"add_layer_norm_rounded\""));
     check(diag.contains("\"h2d_bytes\":72,") && diag.contains("\"d2h_bytes\":48,"));
+#ifdef AXON_INFERENCE_MOCK
+    check(diag.contains("\"fused_biases\":1,") && diag.contains("\"shared_blas_bytes\":0,"));
+    check(diag.contains("\"device_reserved_bytes\":72,"));
+#endif
+}
+
+#ifdef AXON_INFERENCE_MOCK
+// A second shape has the same element count and probe answers, but a
+// different payload. The loader must check both the digest and data.
+std::string write_relu(const std::filesystem::path& path, unsigned rows, unsigned cols) {
+    std::array<unsigned char,64+2*12+48> bytes{};
+    std::memcpy(bytes.data(),"AXONIR1",8);
+    std::size_t off=8;
+    auto put=[&](auto v) {
+        check(off+sizeof(v)<=bytes.size());
+        std::memcpy(bytes.data()+off,&v,sizeof(v));
+        off+=sizeof(v);
+    };
+    put(1u); put(32u); put(0u); put(1u); put(std::uint64_t(0));
+    off=64;
+    for (int i=0; i<2; ++i) { put(rows); put(cols); put(cols); }
+    put(unsigned(AXON_OP_RELU)); put(1u); put(std::uint64_t(0));
+    put(none); put(none); put(1e-5); put(1.);
+    check(off==bytes.size() && SHA256(bytes.data()+64,off-64,bytes.data()+32));
+    std::ofstream file(path,std::ios::binary);
+    file.write(reinterpret_cast<const char*>(bytes.data()),bytes.size());
+    file.close();
+    check(bool(file));
+    std::string digest;
+    for (unsigned i=32; i<64; ++i) {
+        constexpr char hex[]="0123456789abcdef";
+        digest+=hex[bytes[i]>>4];
+        digest+=hex[bytes[i]&15];
+    }
+    return digest;
+}
+
+template<class Error> void rejects(auto run) {
+    try { run(); }
+    catch (const Error&) { return; }
+    throw std::runtime_error("missing CUDA reference check");
+}
+
+void checked_session(const std::filesystem::path& path,const std::string& digest,
+                     std::span<const float> expected) {
+    auto reject=[&](Goal goal,std::string binding,std::span<const float> probes) {
+        rejects<std::invalid_argument>([&] {
+            (void)Session::prepare_cuda_checked(path,goal,binding,probes);
+        });
+    };
+    reject({},digest,expected);
+    Goal goal{.warmup=1,.samples=4,.cuda_idle=true};
+    reject(goal,"",expected);
+    reject(goal,std::string(64,'0'),expected);
+    reject(goal,digest,expected.first(4));
+    auto invalid=goal;
+    invalid.background=true;
+    reject(invalid,digest,expected);
+    invalid.background=false;
+    invalid.background_period_ns=1000;
+    reject(invalid,digest,expected);
+
+    // Exercise both candidate modes with a synthetic capability record. No
+    // physical device discovery or CPU reference engine is needed here.
+    const auto bytes=read_file(path);
+    const auto model=parse(bytes);
+    Machine h{};
+    h.cuda=true;
+    h.major=8; h.minor=6; h.sms=48; h.free_bytes=2u<<30;
+    for (bool queued : {false,true}) {
+        goal.async=queued;
+        const auto menu=enumerate(model,goal,h,true);
+        check(!menu.candidates.empty());
+        for (const auto& candidate:menu.candidates) {
+            check(candidate.options.device==0 && !candidate.options.background);
+            check(bool(candidate.slots)==queued);
+        }
+        auto& route=menu.candidates.front();
+        Prepared engine(bytes,route,goal,0,expected);
+        check(engine.diagnostics().contains("\"external_cuda_probes\":true"));
+        for (unsigned r=0;r<2;++r) {
+            std::array<float,4> x;
+            fill_probe(x,r);
+            check(measure(engine,route,goal,x,expected.subspan(4*r,4),false).seen==goal.samples);
+        }
+        auto bad=std::vector<float>(expected.begin(),expected.end());
+        bad.back()+=1;
+        rejects<std::runtime_error>([&]{ Prepared rejected(bytes,route,goal,0,std::span<const float>(bad)); });
+    }
+
+    // No visible device means fixed arrivals cannot qualify. Inspect the
+    // actual public failure report and ensure even probe 2 affects the key.
+    const char* visible=std::getenv("CUDA_VISIBLE_DEVICES");
+    if (visible && *visible) return;
+    goal.period_ns=1000000;
+    goal.deadline_ns=1000000;
+    auto key=[&](std::span<const float> probes) {
+        try { (void)Session::prepare_cuda_checked(path,goal,digest,probes); }
+        catch (const NotQualified& e) {
+            const auto& report=e.explain();
+            check(report.contains("\"external_cuda_probes\":true,\"reference_sha256\":\""));
+            check(report.contains("\"selected\":null") && report.contains("\"candidates\":[]"));
+            auto at=report.find("\"key\":\"");
+            check(at!=std::string::npos);
+            return report.substr(at+7,64);
+        }
+        throw std::runtime_error("missing rejection for unavailable CUDA device");
+    };
+    auto changed=std::vector<float>(expected.begin(),expected.end());
+    changed.back()+=1;
+    const auto previous=key(expected);
+    check(previous!=key(changed));
+    goal.require_key=previous;
+    goal.require_route="cuda-chain-q1";
+    reject(goal,digest,changed);
+}
+
+void external_references() {
+    auto name=(std::filesystem::temp_directory_path()/"axon-probes-XXXXXX").string();
+    check(mkdtemp(name.data()));
+    struct Scratch {
+        std::filesystem::path root;
+        ~Scratch() { std::error_code ec; std::filesystem::remove_all(root,ec); }
+    } scratch{name};
+    const auto path=scratch.root/"model.axir", other=scratch.root/"other.axir";
+    const auto digest=write_relu(path,2,2);
+    check(write_relu(other,1,4)!=digest);
+    // ReLU of the two deterministic four-element preparation inputs.
+    constexpr std::array<float,8> expected{0,0,24.f/64,0,0,0,37.f/64,0};
+    checked_session(path,digest,expected);
+    const Options o{.device=0,.replay=true,.expected_payload_sha256=digest};
+    auto invalid=[&](Options options,std::span<const float> values) {
+        rejects<std::invalid_argument>([&]{ (void)Engine::load_cuda_checked(path,options,values); });
+    };
+    invalid({.expected_payload_sha256=digest},expected);
+    invalid({.device=0},expected);
+    invalid({.device=0,.expected_payload_sha256=std::string(64,'0')},expected);
+    invalid(o,{});
+    invalid(o,std::span(expected).first(7));
+    invalid(o,std::array<float,9>{});
+    for (auto v : {std::numeric_limits<float>::quiet_NaN(),std::numeric_limits<float>::infinity()}) {
+        auto bad=expected;
+        bad.back()=v;
+        invalid(o,bad);
+    }
+    rejects<std::invalid_argument>([&]{ (void)Engine::load_cuda_checked(other,o,expected); });
+    rejects<std::runtime_error>([&]{
+        (void)Engine::load_cuda_checked(scratch.root/"missing.axir",o,expected);
+    });
+    auto limited=o;
+    limited.pool=std::make_shared<ResourcePool>(0,1,o.device_bytes,o.pinned_bytes);
+    for (int i : {2,6}) {
+        auto bad=expected;
+        bad[i]+=1;
+        rejects<std::runtime_error>([&]{ (void)Engine::load_cuda_checked(path,limited,bad); });
+        check(limited.pool->usage().instance_credits==0);
+    }
+    auto reference=expected;
+    auto engine=Engine::load_cuda_checked(path,limited,reference);
+    reference.fill(-1);
+    check(engine.input()==Shape{2,2} && engine.output()==engine.input());
+    const auto diag=engine.diagnostics();
+    check(diag.contains(digest) && diag.contains("\"external_cuda_probes\":true"));
+    check(diag.contains("\"parity_probes\":2,") && diag.contains("\"replay_calls\":1,"));
+    std::array<float,4> y{};
+    engine.run(std::array<float,4>{1,-2,-3,4},y);
+    check(y==std::array<float,4>{1,0,0,4});
+    check(Engine::load(path,o).diagnostics().contains("\"external_cuda_probes\":false"));
+}
+
+void linear_workspace() {
+    // The mock Lt selection for width 2 requires no scratch. Keep the
+    // reservation if a later plain product or a width-3 Lt plan needs it.
+    for (bool mixed : {false,true}) {
+        const std::size_t n=mixed ? 2 : 3;
+        Model m;
+        m.shapes={{1,2},{n,2},{1,n},{1,n},{1,n}};
+        m.weights={std::vector<float>(2*n,1),std::vector<float>(n,2)};
+        m.nodes={{AXON_OP_BATCH_MATMUL_T,1,0,1,none,1e-5,1},
+                 {AXON_OP_ADD_BIAS,1,3,2,none,1e-5,1}};
+        if (mixed) {
+            m.shapes.push_back({1,2});
+            m.nodes.push_back({AXON_OP_BATCH_MATMUL,1,4,1,none,1e-5,1});
+        }
+        const Options o{.device=0,.flags=fuse_linear_bias,.require_linear_bias=true};
+        const auto plan=make_cuda(m,o);
+        std::vector<float> x{1,3},y(n);
+        plan->run(x,y);
+        check(y==std::vector<float>(n,mixed ? 12.f : 6.f));
+        check(plan->diagnostics().contains("\"shared_blas_bytes\":4194304,"));
+    }
+}
+#endif
+
+void packed() {
+    Model m;
+    m.shapes={{3,3},{3,1},{2,3},{1,3},{12,3},{12,3},{12,3},{12,3},
+              {12,3},{6,6},{6,5},{4,5},{2,10},{1,10}};
+    m.weights={{1,2,3},{1,2,3,10,20,30},{1,0,-1}};
+    m.nodes={{AXON_OP_REPEAT_ROWS,4,0,none,none,1e-5,1},
+             {AXON_OP_BROADCAST_MUL,2,4,1,none,1e-5,1},
+             {AXON_OP_BROADCAST_ADD,3,5,2,none,1e-5,1},
+             {AXON_OP_WHERE_COLS,1,6,4,3,1e-5,1},
+             {AXON_OP_SWAP_GROUPS,3,7,none,none,1e-5,1},
+             {AXON_OP_BATCH_TRANSPOSE,2,8,none,none,1e-5,1},
+             {AXON_OP_SLICE_COLS,5,9,none,none,1e-5,1},
+             {AXON_OP_SLICE_ROWS,4,10,none,none,1e-5,1},
+             {AXON_OP_RESHAPE,10,11,none,none,1e-5,1},
+             {AXON_OP_GROUP_SUM,2,12,none,none,1e-5,1}};
+    auto plan=make_cuda(m,{.device=0,.replay=true});
+    // Tabulated dense reference after [3,4,3] -> [4,3,3], [2,6,3]
+    // -> [2,3,6], cropping rows [1,5) and columns [1,6), then summing.
+    const std::array<float,10> expected[]{{7,30,17,13,33,50,26,11,62,44},
+                                           {9,34,20,15,37,54,29,13,66,47},
+                                           {11,38,23,17,41,58,32,15,70,50}};
+    std::array<float,9> x{};
+    std::array<float,10> y{};
+    for (int t=0; t<3; ++t) {
+        for (int i=0; i<9; ++i) x[i]=float(i+t+1);
+        plan->run(x,y);
+        check(y==expected[t]);
+    }
+    const auto diag=plan->diagnostics();
+    check(diag.contains("\"replay_calls\":2,") && diag.contains("\"shared_blas_bytes\":0,"));
+    check(diag.contains("\"swap_groups\",\"batch_transpose\""));
+    m.nodes[6].scale=2; // [2,7) exceeds the input width of 6.
+    try {
+        (void)make_cuda(m,{.device=0});
+        check(false);
+    } catch (const axon::NumericError& e) { check(e.status==AXON_BAD_LAYOUT); }
+}
+
+void reshape_lifetimes() {
+    const Shape s{2,3}, t{3,2};
+    const Options views{.device=0,.replay=true,.flags=packed_views};
+    Model m;
+    m.shapes={s,s,t,s,s,s,s,t};
+    // The ReLU storage has two readers. Its second reader is reached
+    // through two views, after a product could have recycled the slot.
+    m.nodes={{AXON_OP_RELU,1,0,none,none,1e-5,1},
+             {AXON_OP_RESHAPE,2,1,none,none,1e-5,1},
+             {AXON_OP_RESHAPE,3,2,none,none,1e-5,1},
+             {AXON_OP_MUL,1,1,0,none,1e-5,1},
+             {AXON_OP_MUL,1,4,4,none,1e-5,1},
+             {AXON_OP_ADD,1,3,5,none,1e-5,1},
+             {AXON_OP_RESHAPE,2,6,none,none,1e-5,1}};
+    auto plan=make_cuda(m,views);
+    auto baseline=make_cuda(m,{.device=0});
+    std::array<float,6> x{-3,2,4,0,-2,1},y{},z{};
+    for (int pass=0; pass<3; ++pass) {
+        baseline->run(x,z);
+        plan->run(x,y);
+        check(y==z);
+        for (std::size_t i=0; i<x.size(); ++i) {
+            const float v=std::max(0.f,x[i]);
+            check(y[i]==v+v*v*v*v);
+            x[i]+=1;
+        }
+    }
+    const auto diag=plan->diagnostics();
+    check(diag.contains("\"reshape_views\":2,") && diag.contains("\"operators\":5,"));
+    check(diag.contains("\"replay_calls\":2,") && diag.contains("\"reshape\"]"));
+    check(baseline->diagnostics().contains("\"reshape_views\":0,"));
+
+    // An external view requires no arena, even with a materialized result.
+    Model pair;
+    pair.shapes={s,t,s};
+    pair.nodes={{AXON_OP_RESHAPE,2,0,none,none,1e-5,1},
+                {AXON_OP_RESHAPE,3,1,none,none,1e-5,1}};
+    auto copy=make_cuda(pair,views);
+    copy->run(x,y);
+    check(x==y && copy->arena_bytes()==0);
+    check(copy->diagnostics().contains("\"operator_kernels\":[\"reshape\"]"));
+    check(make_cuda(pair,{.device=0})->arena_bytes()==x.size()*sizeof(float));
+    pair.nodes[0].batches=4;
+    try {
+        (void)make_cuda(pair,views);
+        check(false);
+    } catch (const axon::NumericError& e) { check(e.status==AXON_BAD_LAYOUT); }
+
+    // Folding extends the RHS lifetime to the GEMM. Propagate this extension
+    // through the view before the elementwise product takes a scratch slot.
+    Model product;
+    product.shapes={s,s,t,s,t,t,{3,3}};
+    product.nodes={{AXON_OP_RELU,1,0,none,none,1e-5,1},
+                   {AXON_OP_RESHAPE,2,1,none,none,1e-5,1},
+                   {AXON_OP_TRANSPOSE,1,2,none,none,1e-5,1},
+                   {AXON_OP_RESHAPE,2,0,none,none,1e-5,1},
+                   {AXON_OP_MUL,1,4,4,none,1e-5,1},
+                   {AXON_OP_BATCH_MATMUL,1,5,3,none,1e-5,1}};
+    auto folded=make_cuda(product,{.device=0,.flags=packed_views | fold_transpose});
+    std::array<float,9> result{};
+    folded->run(x,result);
+    check(folded->diagnostics().contains("\"removed_transposes\":1,"));
+    for (int i=0; i<3; ++i)
+        for (int j=0; j<3; ++j) {
+            float value=0;
+            for (int k=0; k<2; ++k)
+                value+=x[2*i+k]*x[2*i+k]*std::max(0.f,x[2*j+k]);
+            check(result[3*i+j]==value);
+        }
+}
+
+void batched() {
+    for (unsigned op : {AXON_OP_BATCH_MATMUL,AXON_OP_BATCH_MATMUL_T}) {
+        Model m;
+        m.shapes={{4,2},{4,2},{4,2}};
+        m.weights={{1,2,3,4,5,6,7,8}};
+        m.nodes={{op,2,0,1,none,1e-5,1}};
+        const auto plan=make_cuda(m,{.device=0});
+        std::vector<float> x{1,0,0,1,2,0,0,2},y(8);
+        plan->run(x,y);
+        check(y==(op==AXON_OP_BATCH_MATMUL ? std::vector<float>{1,2,3,4,10,12,14,16}
+                                           : std::vector<float>{1,3,2,4,10,14,12,16}));
+    }
 }
 
 Model product_model() {
@@ -240,8 +603,17 @@ int main() try {
     const auto* enabled=std::getenv("AXON_TEST_CUDA");
     if (!enabled || std::string_view(enabled)!="1") return 77;
 #endif
-    pointwise();
+    pointwise(0);
+    pointwise(compact_pointwise);
+    compact_rows();
     linear();
+#ifdef AXON_INFERENCE_MOCK
+    external_references();
+    linear_workspace();
+#endif
+    packed();
+    reshape_lifetimes();
+    batched();
     product();
     strict_replay();
     shared_lanes(0);

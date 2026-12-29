@@ -1,4 +1,5 @@
 #include "cuda_engine.hpp"
+#include "packed_shape.hpp"
 #include <axon/abi/operators.h>
 #include "numeric_validation.hpp"
 

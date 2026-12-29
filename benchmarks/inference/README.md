@@ -1,5 +1,6 @@
 # Synthetic FP32 inference benchmark
 
+See the [packed tensor experiment](packed.md) for an independent synthetic oracle, CUDA kernel options and fixed arrivals.
 Run from the repository root on Linux. The target is one request from a packed
 FP32 host input to a fully consumed host result. The native subprocess runs
 `axon_infer`. Only fixture generation, conversion and the reference backends

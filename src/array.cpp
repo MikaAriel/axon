@@ -1,6 +1,7 @@
 #include <axon/array.hpp>
 #include "array_batch.hpp"
 #include "array_region.hpp"
+#include "packed_shape.hpp"
 #include <axon/abi/operators.h>
 #include "array_selection.hpp"
 #include "numeric_reuse.hpp"

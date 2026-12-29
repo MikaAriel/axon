@@ -41,6 +41,7 @@ inline std::string summarize(const Report& report, std::span<const Record> event
             })) tagged.push_back(api);
     }
     Total kernel,up,down,local;
+    std::vector<Record> kernels;
     std::uint64_t begin=UINT64_MAX,end=0;
     std::uint32_t device{};
     for (const auto& e : events) {
@@ -51,7 +52,7 @@ inline std::string summarize(const Report& report, std::span<const Record> event
         device=e.device;
         begin=std::min(begin,e.begin_ns);
         end=std::max(end,e.end_ns);
-        if (e.kind==Kind::kernel) kernel.add(e);
+        if (e.kind==Kind::kernel) { kernel.add(e); kernels.push_back(e); }
         else if (!e.bytes) throw std::runtime_error("empty CUPTI copy");
         else if (e.direction==1) up.add(e);     // CUPTI_ACTIVITY_MEMCPY_KIND_HTOD
         else if (e.direction==2) down.add(e);   // CUPTI_ACTIVITY_MEMCPY_KIND_DTOH
@@ -62,13 +63,21 @@ inline std::string summarize(const Report& report, std::span<const Record> event
     // also carries a maximum and denominator per output row.
     if (!kernel.count || !up.count || !down.count || up.bytes!=input_bytes || down.bytes<output_bytes)
         throw std::runtime_error("missing CUPTI kernel or inconsistent host transfers");
+    std::ranges::stable_sort(kernels,{},&Record::begin_ns);
     std::ostringstream out;
     out.imbue(std::locale::classic());
     out << R"({"source":"cupti","calls":1,"api_version":)" << report.loaded_version
         << R"(,"captured":)" << events.size() << R"(,"vendor_dropped":)" << report.vendor_dropped
         << R"(,"gpu_span_ns":)" << end-begin
         << R"(,"kernel_count":)" << kernel.count << R"(,"kernel_ns":)" << kernel.ns
-        << R"(,"h2d_bytes":)" << up.bytes << R"(,"h2d_ns":)" << up.ns
+        << R"(,"kernel_intervals_ns":[)";
+    // GPU offsets only. A library operation can launch multiple kernels.
+    for (std::size_t i=0;i<kernels.size();++i) {
+        const auto& k=kernels[i];
+        if (i) out << ',';
+        out << '[' << k.begin_ns-begin << ',' << k.end_ns-k.begin_ns << ']';
+    }
+    out << ']' << R"(,"h2d_bytes":)" << up.bytes << R"(,"h2d_ns":)" << up.ns
         << R"(,"d2h_bytes":)" << down.bytes << R"(,"d2h_ns":)" << down.ns
         << R"(,"d2d_bytes":)" << local.bytes << R"(,"d2d_ns":)" << local.ns << '}';
     return out.str();

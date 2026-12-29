@@ -31,6 +31,10 @@ int main() {
     validate_options(p,{.background=true});
     const Options indexed{.device=0,.flags=blas_lt,.lt_slot=8,.lt_workspace_mib=32};
     validate_options(p,indexed);
+    validate_options(p,{.device=0,.flags=warp_rows|fp32_moments});
+    rejected(p,{.device=0,.flags=fp32_moments});
+    rejected(p,{.device=0,.flags=16384});
+    rejected(p,{.flags=compact_pointwise|packed_views|warp_rows});
     check(lt_flags(indexed)==(blas_lt|(8u<<8)|(5u<<16)));
     check(lt_flags({.flags=blas_lt,.lt_workspace_mib=0})==(blas_lt|(1u<<16)));
     rejected(p,{.device=0,.replay=true,.latency_sms=2});
@@ -58,6 +62,16 @@ int main() {
     rejected(p,{.device=0,.flags=blas_lt,.lt_workspace_mib=3});
     rejected(p,{.device=0,.flags=blas_lt | fold_transpose});
     rejected(p,{.device=0,.lt_slot=1});
+    p.nodes[0].batches=2;
+    p.shapes[1].rows=4;
+    validate_options(p,{.device=0,.replay=true});
+    rejected(p,{.device=0,.duplex=true});
+    rejected(p,{.device=0,.flags=blas_lt});
+    rejected(p,{.device=0,.lanes=true});
+    rejected(p,{.device=0,.latency_sms=4});
+    rejected(p,{.background=true});
+    p.nodes[0].batches=1;
+    p.shapes[1].rows=2;
     p.nodes[0].op=AXON_OP_BATCH_MATMUL_T;
     rejected(p,{.background=true});
     rejected(p,{.device=0,.latency_sms=1});

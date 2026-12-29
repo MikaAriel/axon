@@ -15,6 +15,14 @@ inline constexpr unsigned parallel_pool = 1, tiled_transpose = 2, blas_lt = 4, l
 inline constexpr unsigned fused_pool_64 = 16, fused_pool_128 = 32, fused_pool_256 = 64, fuse_add_norm = 128;
 // The optional Lt epilogue can change rounding relative to separate addition.
 inline constexpr unsigned fold_transpose = 256, fuse_linear_bias = 512;
+// One thread per packed FP32 element for supported pointwise operators.
+inline constexpr unsigned compact_pointwise = 1024;
+// One warp per short FP32 row for sum, softmax and layer norm.
+inline constexpr unsigned warp_rows = 2048;
+// Keep nonterminal packed reshapes as read-only views of their input.
+inline constexpr unsigned packed_views = 4096;
+// Opt in to scaled FP32 moments for short warp layer norm only.
+inline constexpr unsigned fp32_moments = 8192;
 }
 struct ArrayOptions {
     static constexpr int automatic = -2, cpu = -1;

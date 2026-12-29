@@ -6,17 +6,10 @@ exporter neither runs the model nor records Python code, names or source paths.
 Loading a .pt2 file with PyTorch requires trusting its producer.
 """
 import argparse
-import hashlib
 import math
-import os
 from pathlib import Path
-import struct
-import tempfile
 
 
-_HEADER = struct.Struct("<8sIIIIQ32s")
-_SHAPE = struct.Struct("<III")
-_OP = struct.Struct("<IIQQQdd")
 _NONE = 2**64 - 1
 
 
@@ -235,34 +228,27 @@ class _Graph:
 def export(program, path):
     """Write a validated ExportedProgram as a packed little-endian inference file."""
     graph = _Graph(program)
-    shapes = [_SHAPE.pack(s[0] if len(s) == 2 else 1, s[-1], s[-1]) for s in graph.shapes]
-    payload = shapes + [_OP.pack(*op) for op in graph.ops] + graph.weights
-    digest = hashlib.sha256()
-    for section in payload:
-        digest.update(section)
-    header = _HEADER.pack(b"AXONIR1\0", 1, 32, len(graph.weights), len(graph.ops),
-                          sum(map(len, graph.weights)), digest.digest())
-    path = Path(path)
-    tmp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
-    try:
-        with tmp:
-            tmp.write(header)
-            tmp.writelines(payload)
-        os.replace(tmp.name, path)
-    except BaseException:
-        Path(tmp.name).unlink(missing_ok=True)
-        raise
+    from axon_packed import _write
+    _write(path, graph.shapes, graph.ops, graph.weights)
+
+
+def export_packed(program, path):
+    """Lower static tensor operations to packed AXIR. Requires one rank-2 input and output."""
+    from axon_tensor import lower
+    lower(program, path)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("program", help="trusted torch.export.save archive (.pt2)")
     parser.add_argument("output", help="destination .axir file")
+    parser.add_argument("--packed", action="store_true", help="allow packed static tensor operators")
     args = parser.parse_args()
     if Path(args.program).resolve() == Path(args.output).resolve():
         parser.error("the output would overwrite the source program")
     import torch
     try:
-        export(torch.export.load(args.program), args.output)
+        convert = export_packed if args.packed else export
+        convert(torch.export.load(args.program), args.output)
     except ValueError as exc:
         parser.error(str(exc))

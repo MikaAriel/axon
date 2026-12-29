@@ -46,6 +46,13 @@ public:
     static Session prepare(const std::filesystem::path& model, std::span<const float> example,
                            Goal goal = {});
     static Session prepare(const std::filesystem::path& model, Goal goal = {});
+    // CUDA only. Requires cuda_idle and two trusted outputs bound to the
+    // AXIR payload. For sample 0, then 1, use the elementwise input
+    // (int((i*37+sample*13)%101)-50)/64.f. The outputs are borrowed for
+    // preparation only. No CPU reference, CPU route or background lane.
+    static Session prepare_cuda_checked(const std::filesystem::path& model, Goal goal,
+                                        std::string expected_payload_sha256,
+                                        std::span<const float> references);
     ~Session();
     Session(Session&&) noexcept;
     Session& operator=(Session&&) noexcept;

@@ -5,7 +5,7 @@ endif()
 
 find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter Development.Module NumPy)
 Python3_add_library(axon_python MODULE WITH_SOABI src/python.cpp src/python_pool.cpp src/python_fft.cpp src/workload_trace.cpp)
-set(axon_python_helpers python/_axon_runtime.py python/axon_frames.py python/_axon_streaming.py python/_axon_transfer.py python/_axon_policy.py python/_axon_planner.py python/_axon_panels.py python/_axon_resident.py python/_axon_gpu.py python/_axon_environment.py python/axon_execution.py python/axon_adaptive.py python/axon_duplex.py python/axon_export.py)
+set(axon_python_helpers python/_axon_runtime.py python/axon_frames.py python/_axon_streaming.py python/_axon_transfer.py python/_axon_policy.py python/_axon_planner.py python/_axon_panels.py python/_axon_resident.py python/_axon_gpu.py python/_axon_environment.py python/axon_execution.py python/axon_adaptive.py python/axon_duplex.py python/axon_export.py python/axon_packed.py python/axon_tensor.py)
 # Regenerate staged modules when a Python helper changes between builds.
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${axon_python_helpers})
 foreach(helper IN LISTS axon_python_helpers)

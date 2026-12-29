@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cmath>
 #include <mutex>
+#include <optional>
 #include <sstream>
 
 namespace axon::inference {
@@ -50,11 +51,21 @@ void compare(Input result, auto const& expected) {
     }
 }
 
-void probe(Output input, unsigned sample) {
+} // namespace
+
+void detail::fill_probe(Output input, unsigned sample) {
     for (std::size_t i=0; i<input.size(); ++i)
         input[i]=float(int((i*37+sample*13)%101)-50)*.015625f;
 }
-} // namespace
+
+void detail::validate_cuda_reference(const Model& model,std::string_view digest,Input reference) {
+    const auto address=reinterpret_cast<std::uintptr_t>(reference.data());
+    if (digest.empty() || digest!=model.digest || model.nodes.front().op==attention ||
+        reference.size()!=2*model.shapes.back().size() || !address ||
+        address%alignof(float) || address>UINTPTR_MAX-reference.size_bytes() ||
+        !std::ranges::all_of(reference,[](float x){return std::isfinite(x);}))
+        throw std::invalid_argument("expected two finite CUDA reference outputs bound to the model digest");
+}
 
 ResourcePool::ResourcePool(int device, std::size_t instances, std::size_t device_bytes, std::size_t pinned_bytes)
     : device_(device), instances_(instances), device_budget_(device_bytes), pinned_budget_(pinned_bytes) {
@@ -75,12 +86,18 @@ struct Engine::State {
     std::unique_ptr<detail::Backend> backend, cpu_bulk;
     mutable std::mutex slot, bulk_slot;
     std::atomic_bool failed{};
-    bool selected{};
+    bool selected{}, external_cuda_probes{};
     unsigned probes{};
     benchmark::Samples times{};
 
-    State(detail::Model m, Options o) : model(std::move(m)), options(o) {
+    State(detail::Model m, Options o, std::optional<Input> reference=std::nullopt)
+        : model(std::move(m)), options(o), external_cuda_probes(reference.has_value()) {
         detail::validate_options(model,o);
+        if (reference) {
+            if (o.device<0 || o.tune || o.background)
+                throw std::invalid_argument("external references require a foreground CUDA engine");
+            detail::validate_cuda_reference(model,o.expected_payload_sha256,*reference);
+        }
         if (const auto& pool=o.pool) {
             if (pool->device_!=o.device) throw std::invalid_argument("inference pool device mismatch");
             instances=pool->instances_.reserve(o.latency_sms ? pool->instances_.stats().limit_bytes : 1);
@@ -101,7 +118,7 @@ struct Engine::State {
             backend=std::make_unique<Attention>(shape,keys,values,o);
             std::vector<float> x(input.size()), y(output.size());
             for (; probes<2; ++probes) {
-                probe(x,probes);
+                detail::fill_probe(x,probes);
                 backend->run(x,y);
                 compare(y,attention_reference(shape,x,keys,values));
             }
@@ -114,17 +131,20 @@ struct Engine::State {
             return;
         }
 
-        // Explicit candidates are checked against an independent unfused
-        // execution before the caller can use them. No cross-model decisions.
-        auto base=detail::make_cpu(model,Options{.arena_limit=o.arena_limit});
+        // External references are explicit and payload-bound. Otherwise
+        // compare against the independent unfused CPU implementation.
+        std::unique_ptr<detail::Backend> base;
+        if (!reference) base=detail::make_cpu(model,Options{.arena_limit=o.arena_limit});
         if (o.device<0) backend=detail::make_cpu(model,o);
 #ifdef AXON_HAS_CUDA_OPS
         else backend=detail::make_cuda(model,o);
 #endif
         std::vector<float> x(input.size()), ref(output.size()), y(output.size());
         for (; probes<2; ++probes) {
-            probe(x,probes);
-            base->run(x,ref);
+            detail::fill_probe(x,probes);
+            if (reference)
+                std::ranges::copy(reference->subspan(probes*ref.size(),ref.size()),ref.begin());
+            else base->run(x,ref);
             backend->run(x,y);
             compare(y,ref);
             if (o.background) {
@@ -157,6 +177,13 @@ Engine& Engine::operator=(Engine&&) noexcept=default;
 Engine Engine::load(const std::filesystem::path& path, Options o) {
     auto model=detail::parse(detail::read_file(path));
     return Engine(std::make_unique<State>(std::move(model),o));
+}
+Engine Engine::load_cuda_checked(const std::filesystem::path& path, Options o, Input reference) {
+    auto model=detail::parse(detail::read_file(path));
+    return Engine(std::make_unique<State>(std::move(model),std::move(o),reference));
+}
+Engine Engine::from_bytes_cuda_checked(std::span<const std::byte> bytes, Options o, Input reference) {
+    return Engine(std::make_unique<State>(detail::parse(bytes),std::move(o),reference));
 }
 Engine Engine::from_bytes(std::span<const std::byte> bytes, Options o) {
     return Engine(std::make_unique<State>(detail::parse(bytes),o));
@@ -200,7 +227,8 @@ std::string Engine::diagnostics() const {
     std::ostringstream out;
     out << R"({"payload_sha256":")" << s.model.digest << R"(","device":)" << s.options.device
         << R"(,"arena_bytes":)" << arena_bytes() << R"(,"parity_probes":)" << s.probes
-        << R"(,"candidate_selected":)" << std::boolalpha << s.selected
+        << R"(,"external_cuda_probes":)" << std::boolalpha << s.external_cuda_probes
+        << R"(,"candidate_selected":)" << s.selected
         << R"(,"pairs":)" << s.times.pairs << R"(,"wins":)" << s.times.wins
         << R"(,"base_median_ns":)" << s.times.base_median_ns
         << R"(,"base_p95_ns":)" << s.times.base_p95_ns

@@ -1,4 +1,5 @@
 #include "inference_detail.hpp"
+#include "packed_shape.hpp"
 #include <openssl/sha.h>
 
 #include <algorithm>
@@ -53,7 +54,16 @@ void validate(Model& m) {
         const bool has_b = n.b!=UINT64_MAX, has_c = n.c!=UINT64_MAX;
         const auto b = has_b ? operand(n.b) : Shape{};
         const auto c = has_c ? operand(n.c) : Shape{};
-        check(n.batches==1 && n.scale==1 && (n.op==AXON_OP_LAYER_NORM || n.epsilon==1e-5) &&
+        if (axon::detail::packed_op(n.op)) {
+            const auto out=axon::detail::packed_shape(n,{a.rows,a.cols},{b.rows,b.cols},{c.rows,c.cols});
+            check(out.rows && out.cols, "invalid packed AXIR operands or parameters");
+            check(out.rows==m.shapes[index].rows && out.cols==m.shapes[index].cols,
+                  "declared AXIR result shape mismatch");
+            continue;
+        }
+        const bool product=n.op==AXON_OP_BATCH_MATMUL || n.op==AXON_OP_BATCH_MATMUL_T;
+        check((product ? n.batches && a.rows%n.batches==0 : n.batches==1) &&
+              n.scale==1 && (n.op==AXON_OP_LAYER_NORM || n.epsilon==1e-5) &&
               n.epsilon<=std::numeric_limits<float>::max() && n.epsilon>0 && float(n.epsilon)>0,
               "unsupported AXIR batch, scale or epsilon");
         const Shape bias{1,a.cols};
@@ -81,8 +91,9 @@ void validate(Model& m) {
             break;
         case AXON_OP_BATCH_MATMUL: case AXON_OP_BATCH_MATMUL_T: {
             const bool transpose = n.op==AXON_OP_BATCH_MATMUL_T;
-            check(!has_c && a.cols==(transpose ? b.cols : b.rows), "invalid matrix product");
-            out.cols=transpose ? b.rows : b.cols;
+            check(has_b && !has_c && b.rows%n.batches==0 &&
+                  a.cols==(transpose ? b.cols : b.rows/n.batches), "invalid matrix product");
+            out.cols=transpose ? b.rows/n.batches : b.cols;
             break;
         }
         case attention:

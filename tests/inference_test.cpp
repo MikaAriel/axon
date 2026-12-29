@@ -54,8 +54,9 @@ Bytes fixture(std::vector<Shape> shapes, std::vector<axon_operator_node> nodes, 
     sign(data);
     return data;
 }
-axon_operator_node op(unsigned code, std::uint64_t a, std::uint64_t b=none, std::uint64_t c=none) {
-    return {code,1,a,b,c,1e-5,1};
+axon_operator_node op(unsigned code, std::uint64_t a, std::uint64_t b=none, std::uint64_t c=none,
+                      unsigned batches=1, double scale=1) {
+    return {code,batches,a,b,c,1e-5,scale};
 }
 
 void malformed() {
@@ -86,6 +87,85 @@ void malformed() {
     rejects([&]{ (void)Engine::from_bytes(data,{.tune=true}); });
     rejects([&]{ (void)Engine::from_bytes(fixture({{1,3},{1,3},{1,3}},
         {op(AXON_OP_RELU,0),op(AXON_OP_RELU,0)})); });
+}
+
+void packed() {
+    // Reshape, slice and repeat must respect the original matrix order.
+    auto data=fixture({{4,2},{2,4},{2,2},{4,2},{4,2},{4,2},{2,2},{1,2}},
+        {op(AXON_OP_RESHAPE,0,none,none,4),op(AXON_OP_SLICE_COLS,1,none,none,2,1),
+         op(AXON_OP_REPEAT_ROWS,2,none,none,2),op(AXON_OP_BATCH_TRANSPOSE,3,none,none,2),
+         op(AXON_OP_SWAP_GROUPS,4,none,none,2),op(AXON_OP_SLICE_ROWS,5,none,none,2,1),
+         op(AXON_OP_GROUP_SUM,6,none,none,2)});
+    auto engine=Engine::from_bytes(data);
+    Floats y(2);
+    engine.run(Floats{1,2,3,4,5,6,7,8},y);
+    require(y==Floats{5,13});
+    auto sum=Engine::from_bytes(fixture({{3,2},{1,2}},{op(AXON_OP_GROUP_SUM,0,none,none,3)}));
+    sum.run(Floats{16777216,1,1,2,-16777216,3},y);
+    require(y==Floats{1,6});
+
+    // Hold the product live until WHERE. Each pair of rows shares an RHS
+    // and the pattern repeats after two such pairs.
+    auto select=Engine::from_bytes(fixture({{8,2},{2,1},{2,2},{1,2},{8,2},{8,2},{8,2}},
+        {op(AXON_OP_BROADCAST_MUL,0,1,none,2),op(AXON_OP_BROADCAST_ADD,4,2,none,2),
+         op(AXON_OP_WHERE_COLS,5,4,3)}, {2,3,4,5,6,7,0,-1}));
+    y.resize(16);
+    select.run(Floats(16,1),y);
+    require(y==Floats{2,7,2,7,3,10,3,10,2,7,2,7,3,10,3,10});
+
+    auto invalid=[](axon_operator_node node, Shape result) {
+        rejects([&]{ (void)Engine::from_bytes(fixture({{6,4},result},{node})); });
+    };
+    for (double offset : {-1.,.5,3.,std::numeric_limits<double>::quiet_NaN(),
+                          std::numeric_limits<double>::infinity()}) {
+        invalid(op(AXON_OP_SLICE_COLS,0,none,none,2,offset),{6,2});
+        invalid(op(AXON_OP_SLICE_ROWS,0,none,none,4,offset),{4,4});
+    }
+    for (auto code : {AXON_OP_BATCH_TRANSPOSE,AXON_OP_SWAP_GROUPS,AXON_OP_GROUP_SUM}) {
+        invalid(op(code,0,none,none,0),{6,4});
+        invalid(op(code,0,none,none,4),{6,4});
+    }
+    invalid(op(AXON_OP_RESHAPE,0,none,none,5),{4,5});
+    invalid(op(AXON_OP_RESHAPE,0,none,none,6),{6,4});
+    invalid(op(AXON_OP_REPEAT_ROWS,0,none,none,UINT32_MAX),{6,4});
+    invalid(op(AXON_OP_BROADCAST_ADD,0,0,none,2),{6,4});
+    invalid(op(AXON_OP_WHERE_COLS,0,0,0),{6,4});
+    invalid(op(AXON_OP_BATCH_MATMUL_T,0,0,none,0),{6,4});
+    invalid(op(AXON_OP_BATCH_MATMUL_T,0,0,none,4),{6,4});
+    invalid(op(AXON_OP_BATCH_MATMUL,0,0,none,2),{6,4});
+}
+
+void batched_products() {
+    const Shape s{4,2};
+    const Floats x{1,2,3,4,1,1,1,-1};
+    Floats y(8);
+    // A single unbatched GraphPlan would mix the two independent products.
+    auto cubes=Engine::from_bytes(fixture({s,s,s},
+        {op(AXON_OP_BATCH_MATMUL,0,0,none,2),op(AXON_OP_BATCH_MATMUL,1,0,none,2)}));
+    cubes.run(x,y);
+    require(y==Floats{37,54,81,118,2,2,2,-2});
+    auto self=fixture({s,s},{op(AXON_OP_BATCH_MATMUL_T,0,0,none,2)});
+    auto gram=Engine::from_bytes(self,{.arena_limit=16});
+    gram.run(x,y);
+    require(y==Floats{5,11,11,25,2,0,0,2});
+    rejects([&]{ (void)Engine::from_bytes(self,{.arena_limit=15}); });
+
+    // One constant has two different logical transpose layouts.
+    auto shared=Engine::from_bytes(fixture({s,s,{4,4},s,s},
+        {op(AXON_OP_BATCH_MATMUL_T,0,1),op(AXON_OP_SLICE_COLS,2,none,none,2,0),
+         op(AXON_OP_BATCH_MATMUL_T,3,1,none,2)}, {1,0,0,1,0,2,3,0}));
+    shared.run(x,y);
+    require(y==Floats{1,2,3,4,2,3,-2,3});
+
+    // The whole output fits the CPU tile geometry, each panel needs its own RHS.
+    Floats weights(48,1);
+    std::fill_n(weights.begin()+16,16,-1.f);
+    auto fast=Engine::from_bytes(fixture({{4,1},{2,16},{1,16},{4,16},{4,16},{4,16}},
+        {op(AXON_OP_BATCH_MATMUL,0,1,none,2),op(AXON_OP_ADD_BIAS,3,2),op(AXON_OP_RELU,4)},
+        weights),{.fuse_cpu=true});
+    y.resize(64);
+    fast.run(Floats{1,2,3,4},y);
+    for (unsigned i=0; i<64; ++i) require(y[i]==(i<16 ? 2 : i<32 ? 3 : 0));
 }
 
 void resources() {
@@ -239,6 +319,8 @@ void prepared() {
 } // namespace
 int main() {
     malformed();
+    packed();
+    batched_products();
     resources();
     lifetime();
     tiled();

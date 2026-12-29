@@ -104,7 +104,8 @@ std::string identity(const Machine& h) {
     return hash(boot+"|"+h.runtime_build+"|"+h.math_build+"|"+image("/proc/self/exe")+"|"+image(info.dli_fname));
 }
 
-Binding bind_model(const Model& m,const Goal& g,const Machine& h,const Menu& menu,Input x) {
+Binding bind_model(const Model& m,const Goal& g,const Machine& h,const Menu& menu,Input x,
+                   std::string_view reference_sha256) {
     std::ostringstream cfg;
     cfg.imbue(std::locale::classic());
     cfg << h.recommendation << ' ' << h.recommended_depth << ' ' << bool(g.cpu_pool) << bool(g.cuda_pool)
@@ -115,6 +116,8 @@ Binding bind_model(const Model& m,const Goal& g,const Machine& h,const Menu& men
         << ' ' << g.arena_bytes << ' ' << g.slot_bytes << ' ' << hash(g.contention) << ' '
         << hash({reinterpret_cast<const char*>(x.data()),x.size_bytes()}) << ' '
         << getpriority(PRIO_PROCESS,0) << ' ' << sched_getscheduler(0);
+    // Preserve the existing CPU-reference key format byte for byte.
+    if (!reference_sha256.empty()) cfg << " cuda-probes-v1 " << reference_sha256;
     if (g.fixed_arrivals())
         cfg << " fixed-v1 " << g.burst << ' ' << g.repeats << ' ' << g.background_period_ns
             << ' ' << g.min_background_per_second;
@@ -202,16 +205,26 @@ std::string reason(const Menu& menu,const std::vector<Trial>& trials) {
 }
 } // namespace
 
-Decision plan(const std::filesystem::path& path,std::optional<Input> supplied,const Goal& requested) {
+Decision plan(const std::filesystem::path& path,std::optional<Input> supplied,const Goal& requested,
+              std::optional<CudaReferences> external) {
     Goal g=requested;
     if (g.background_period_ns || g.min_background_per_second) g.background=true;
     if (g.fixed_arrivals() && g.background && !g.background_period_ns) g.background_period_ns=g.period_ns;
     validate(g);
+    if (external && (!g.cuda_idle || g.background || supplied))
+        throw std::invalid_argument("external probes require idle CUDA permission and no background or example");
     const Arrivals arrivals(g);
     const bool fixed=g.fixed_arrivals();
     const auto bytes=read_file(path);
     auto model=parse(bytes);
     const auto input=model.shapes.front(), output=model.shapes.back();
+    std::optional<Input> references;
+    std::string reference_sha256;
+    if (external) {
+        validate_cuda_reference(model,external->payload,external->values);
+        references=external->values;
+        reference_sha256=hash({reinterpret_cast<const char*>(references->data()),references->size_bytes()});
+    }
     if ((g.input!=Shape{} && g.input!=input) || (supplied && supplied->size()!=input.size()))
         throw std::invalid_argument("session input does not match AXIR shape");
     if (supplied) {
@@ -222,19 +235,27 @@ Decision plan(const std::filesystem::path& path,std::optional<Input> supplied,co
     const auto largest=work(model);
     if (g.max_work && largest>g.max_work)
         throw std::invalid_argument("AXIR operation exceeds max_work ("+std::to_string(largest)+")");
-    const auto machine=detect_machine(model,g);
-    auto menu=enumerate(model,g,machine);
+    const auto machine=detect_machine(model,g,external.has_value());
+    auto menu=enumerate(model,g,machine,external.has_value());
     if (menu.candidates.empty() && !fixed) throw std::runtime_error(reason(menu,{}));
 
-    std::array<std::vector<float>,2> inputs, expected;
+    std::array<std::vector<float>,2> inputs, generated;
+    std::array<Input,2> expected;
     for (auto& x:inputs) x.resize(input.size());
-    for (std::size_t i=0;i<input.size();++i) {
-        inputs[0][i]=supplied ? (*supplied)[i] : float(int(i%31)-15)/16.f;
-        if (!std::isfinite(inputs[0][i])) throw std::invalid_argument("nonfinite session example");
-        inputs[1][i]=float(int((i*37+11)%101)-50)/64.f;
+    if (references) {
+        for (unsigned r=0;r<2;++r) {
+            fill_probe(inputs[r],r);
+            expected[r]=references->subspan(r*output.size(),output.size());
+        }
+    } else {
+        for (std::size_t i=0;i<input.size();++i) {
+            inputs[0][i]=supplied ? (*supplied)[i] : float(int(i%31)-15)/16.f;
+            if (!std::isfinite(inputs[0][i])) throw std::invalid_argument("nonfinite session example");
+            inputs[1][i]=float(int((i*37+11)%101)-50)/64.f;
+        }
+        if (inputs[0]==inputs[1]) inputs[1].front()+=.25f;
     }
-    if (inputs[0]==inputs[1]) inputs[1].front()+=.25f;
-    const auto binding=bind_model(model,g,machine,menu,inputs[0]);
+    const auto binding=bind_model(model,g,machine,menu,inputs[0],reference_sha256);
     const auto key=workload_key(binding);
     if (!g.require_key.empty() && g.require_key!=key)
         throw std::invalid_argument("required session key mismatch");
@@ -245,12 +266,13 @@ Decision plan(const std::filesystem::path& path,std::optional<Input> supplied,co
         if (cache=="untrusted") throw std::runtime_error("private profile directory or file required");
     }
     model.weights.clear();
-    if (!menu.candidates.empty()) {
+    if (!references && !menu.candidates.empty()) {
         try {
             auto cpu=Engine::from_bytes(bytes,{.arena_limit=g.arena_bytes});
             for (unsigned r=0;r<2;++r) {
-                expected[r].resize(output.size());
-                cpu.run(inputs[r],expected[r]);
+                generated[r].resize(output.size());
+                cpu.run(inputs[r],generated[r]);
+                expected[r]=generated[r];
             }
         } catch (const std::exception& e) {
             if (!fixed) throw;
@@ -272,14 +294,19 @@ Decision plan(const std::filesystem::path& path,std::optional<Input> supplied,co
             cache="stale";
         }
     }
+    // A checked CUDA session has no background lane. Alternate the two
+    // foreground probes by round, identically for every candidate.
+    auto replay=[&](Prepared& engine,const Candidate& route,unsigned round) {
+        const unsigned r=references ? round%2 : 0;
+        return replay_arrivals(engine,route,g,arrivals,inputs[r],expected[r],inputs[1],expected[1]);
+    };
     // Without a fixed trace, a hit shortlists the cached route and control.
     // A scheduled run always tests all candidates, even on a cache hit.
     auto sample=[&](Trial& t,unsigned r) {
         if (!t.rejection.empty() || t.rounds[r].seen) return;
         try {
-            Prepared engine(bytes,t.route,g,0);
-            t.rounds[r]=fixed ? replay_arrivals(engine,t.route,g,arrivals,inputs[0],expected[0],
-                                                 inputs[1],expected[1]) :
+            Prepared engine(bytes,t.route,g,0,references);
+            t.rounds[r]=fixed ? replay(engine,t.route,r) :
                                 measure(engine,t.route,g,inputs[r],expected[r],false);
             if (!fixed && g.mode==Mode::strict && !meets(g,t.rounds[r]))
                 t.rejection="observed latency, period or deadline exceeded";
@@ -317,9 +344,8 @@ Decision plan(const std::filesystem::path& path,std::optional<Input> supplied,co
                 auto& t=trials[r%2 ? trials.size()-1-i : i];
                 if (!t.rejection.empty()) continue;
                 try {
-                    Prepared engine(bytes,t.route,g,t.reservation);
-                    t.checks.push_back(replay_arrivals(engine,t.route,g,arrivals,inputs[0],expected[0],
-                                                       inputs[1],expected[1]));
+                    Prepared engine(bytes,t.route,g,t.reservation,references);
+                    t.checks.push_back(replay(engine,t.route,r));
                 } catch (const std::exception& e) { t.rejection=e.what(); }
             }
         }
@@ -347,10 +373,9 @@ Decision plan(const std::filesystem::path& path,std::optional<Input> supplied,co
         d.admission=fixed ? winner->reservation : g.mode==Mode::strict ?
             std::max(winner->rounds[0].maximum,winner->rounds[1].maximum) : 0;
         try {
-            d.prepared=std::make_unique<Prepared>(bytes,winner->route,g,d.admission);
+            d.prepared=std::make_unique<Prepared>(bytes,winner->route,g,d.admission,references);
             if (fixed) {
-                check=replay_arrivals(*d.prepared,winner->route,g,arrivals,inputs[0],expected[0],
-                                      inputs[1],expected[1]);
+                check=replay(*d.prepared,winner->route,0);
                 winner->confirmation=check;
             } else check=measure(*d.prepared,winner->route,g,inputs[0],expected[0],true);
             if ((fixed || g.mode==Mode::strict) && !meets(g,check))
@@ -379,8 +404,10 @@ Decision plan(const std::filesystem::path& path,std::optional<Input> supplied,co
     }
     std::ostringstream s;
     s.imbue(std::locale::classic());
-    s << std::boolalpha << R"({"schema":"axon.inference.session.v1","hard_rt":false,"wcet_proven":false)"
-      << R"(,"qualified":)" << (fixed ? (winner ? "true" : "false") : "null")
+    s << std::boolalpha << R"({"schema":"axon.inference.session.v1","hard_rt":false,"wcet_proven":false)";
+    if (references)
+        s << R"(,"external_cuda_probes":true,"reference_sha256":)" << quote(reference_sha256);
+    s << R"(,"qualified":)" << (fixed ? (winner ? "true" : "false") : "null")
       << R"(,"schedule":)" << quote(fixed ? "fixed-v1" : "calibration")
       << R"(,"foreground_offsets_sha256":)" << (fixed ? quote(timeline_hash(arrivals.foreground)) : "null")
       << R"(,"background_offsets_sha256":)" << (fixed ? quote(timeline_hash(arrivals.background)) : "null")

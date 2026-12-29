@@ -25,8 +25,8 @@ struct Menu {
     std::vector<Candidate> candidates;
     std::vector<std::string> rejected;
 };
-Machine detect_machine(const Model&,const Goal&);
-Menu enumerate(const Model&,const Goal&,const Machine&);
+Machine detect_machine(const Model&,const Goal&,bool cuda_only=false);
+Menu enumerate(const Model&,const Goal&,const Machine&,bool cuda_only=false);
 struct Binding {
     std::string graph; // 64 lowercase hex AXIR digest
     Shape shape;
@@ -56,7 +56,8 @@ struct Prepared {
     Shape output{};
     std::size_t arena{}, storage{};
     std::uint64_t setup_ns{};
-    Prepared(std::span<const std::byte>,const Candidate&,const Goal&,std::uint64_t admission);
+    Prepared(std::span<const std::byte>,const Candidate&,const Goal&,std::uint64_t admission,
+             std::optional<std::span<const float>> references=std::nullopt);
     void background(std::span<const float>,std::span<float>);
     std::string diagnostics() const;
 };
@@ -86,5 +87,10 @@ struct Decision {
     std::uint64_t admission{};
     std::string json; // setup diagnostics object without closing brace
 };
-Decision plan(const std::filesystem::path&, std::optional<std::span<const float>>, const Goal&);
+struct CudaReferences {
+    std::string_view payload;
+    std::span<const float> values;
+};
+Decision plan(const std::filesystem::path&, std::optional<std::span<const float>>, const Goal&,
+              std::optional<CudaReferences> external=std::nullopt);
 } // namespace axon::inference::detail

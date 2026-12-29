@@ -17,11 +17,13 @@ void detail::validate_options(const Model& model, const Options& o) {
     using namespace cuda_options;
     if (!o.expected_payload_sha256.empty() && o.expected_payload_sha256!=model.digest)
         throw std::invalid_argument("unexpected AXIR payload for resource contract");
+    if ((o.flags & fp32_moments) && !(o.flags & warp_rows))
+        throw std::invalid_argument("FP32 moments require the warp row candidate");
     if (o.require_linear_bias && !(o.flags & fuse_linear_bias))
         throw std::invalid_argument("required linear bias fusion needs a CUDA fusion request");
     if (o.lt_slot || o.lt_workspace_mib!=-1) (void)lt_flags(o);
     const auto& n=model.nodes.front();
-    const bool product=model.nodes.size()==1 && n.op==AXON_OP_BATCH_MATMUL &&
+    const bool product=model.nodes.size()==1 && n.op==AXON_OP_BATCH_MATMUL && n.batches==1 &&
                        n.a==0 && n.b==1 && model.weights.size()==1;
     const bool polling=o.latency_polls!=-1 || o.bulk_polls!=-1;
     if (o.device < -1 || (o.device<0 && (o.flags || o.replay || o.duplex || o.profile_cuda ||
@@ -50,7 +52,8 @@ void detail::validate_options(const Model& model, const Options& o) {
     if (o.flags & blas_lt) {
         if (!product || model.shapes.back().cols==1 || o.replay || o.flags!=blas_lt)
             throw std::invalid_argument("blas_lt requires a standalone multi-column X @ W without replay or other flags");
-    } else if (o.flags & ~(fuse_add_norm | fuse_linear_bias | fold_transpose | tiled_transpose)) {
+    } else if (o.flags & ~(fuse_add_norm | fuse_linear_bias | fold_transpose | tiled_transpose | compact_pointwise |
+                           warp_rows | packed_views | fp32_moments)) {
         throw std::invalid_argument("unsupported CUDA inference flag");
     }
 }

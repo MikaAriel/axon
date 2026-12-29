@@ -76,6 +76,11 @@ Session Session::prepare(const std::filesystem::path& path,Input example,Goal go
 Session Session::prepare(const std::filesystem::path& path,Goal goal) {
     return Session(std::make_unique<State>(detail::plan(path,std::nullopt,goal),goal));
 }
+Session Session::prepare_cuda_checked(const std::filesystem::path& path,Goal goal,
+                                      std::string expected_payload_sha256,Input references) {
+    const detail::CudaReferences external{expected_payload_sha256,references};
+    return Session(std::make_unique<State>(detail::plan(path,std::nullopt,goal,external),goal));
+}
 Shape Session::input() const noexcept { return state_->d.input; }
 Shape Session::output() const noexcept { return state_->d.output; }
 bool Session::queued() const noexcept { return state_->d.slots!=0; }

@@ -83,7 +83,9 @@ local comparisons and actual backend details. No background tuning occurs.
 
 ## What converts
 
-One static packed 2-D FP32 argument and one matrix result. Weights can be
+The default `axon_export.export` accepts one static packed 2-D FP32
+argument and one matrix result. For batched products and higher-rank
+intermediates, see [packed tensor graphs](#packed-tensor-graphs). Weights can be
 packed vectors or matrices. Vectors occupy one row. The converter checks the
 graph signature, tensor metadata and current parameter and buffer storage.
 All results are materialized in row-major layout, including transpose. The
@@ -110,6 +112,136 @@ Use finite, representable activations. Reductions have different orders
 across backends. The CPU row reductions use double accumulators for sums,
 means and softmax denominators. Row normalization uses centered double moments. Do not
 assume bitwise agreement with another FP32 runtime.
+
+## Packed tensor graphs
+
+`axon_export.export_packed(program, path)` accepts a trusted static
+`torch.export.ExportedProgram` with one packed FP32 matrix input and one
+matrix result. Tensor intermediates and constant weights can have one to
+four dimensions. AXON keeps the final dimension as columns and folds
+the other axes into rows in order. Two 3×4 matrices occupy one 6×4 matrix.
+The native engine runs the resulting AXIR v1 file without Python.
+
+### Convert a batch of products
+
+This example multiplies each of two inputs by its own weight matrix and
+sums the three rows of each product. It uses the [CPU SDK above](#run-a-synthetic-model).
+
+```sh
+export PYTHONPATH="$PWD/sdk/share/axon"
+python3 - <<'PY'
+import torch
+from axon_export import export_packed
+
+class Products(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.register_buffer("w", torch.arange(24, dtype=torch.float32).reshape(2, 4, 3))
+
+    def forward(self, x):
+        return torch.bmm(x.reshape(2, 3, 4), self.w).sum(dim=1)
+
+net = Products().eval()
+x = torch.arange(24, dtype=torch.float32).reshape(6, 4)
+export_packed(torch.export.export(net, (x,)), "products.axir")
+x.numpy().tofile("products.f32")
+net(x).numpy().tofile("expected-products.f32")
+PY
+sdk/bin/axon_infer products.axir products.f32 result.f32 1 2 -1
+python3 - <<'PY'
+import numpy as np
+np.testing.assert_allclose(np.fromfile("result.f32", "<f4").reshape(2, 3),
+                           np.fromfile("expected-products.f32", "<f4").reshape(2, 3))
+PY
+```
+
+For a trusted archive, run `python3 -m axon_export --packed model.pt2 products.axir`.
+This selects a separate set of ATen overloads. Use the default converter
+for standalone scaled dot-product attention, mean, maximum and minimum.
+
+A penultimate-axis softmax immediately followed by a single consumer that
+swaps the last two axes skips a pair of inverse transposes.
+
+The [packed converter](../python/axon_tensor.py) supports these cases.
+
+* Static views, reshape, unsqueeze and contiguous layout. Expansion repeats
+  a leading singleton axis of a tensor of rank two or higher. Selection
+  indexes the leading axis. Nontrivial slices use a nonempty final-axis
+  interval with step one. Split accepts explicit positive sizes on the
+  final axis and a static result index.
+* Transpose of the last two axes and swapping the first two axes of a
+  rank-three tensor. `torch.mm` takes rank-two operands and `torch.bmm`
+  takes rank-three operands with matching batch counts. Linear and
+  LayerNorm use the final axis.
+* Add and multiply with equal shapes, a scalar or a supported row pattern.
+  One operand must have the output shape. Among the leading axes of the
+  other operand, every axis between the first and last varying axes must
+  match the output. The final dimension is one or the output width.
+  `torch.where` takes a constant Boolean vector with one entry per column
+  and two equal-shaped FP32 tensors.
+* A single-axis sum or softmax on either of the last two axes. Softmax
+  over the penultimate axis transposes each batch before and after the
+  row operation. Activations include ReLU, SiLU, exact GELU, sigmoid,
+  tanh and default softplus.
+
+Dynamic shapes, runtime masks, arbitrary permutations and broadcasts,
+empty dimensions, mutations and unsupported operator variants are rejected.
+Use packed CPU weights. The exporter checks shape, stride, dtype and finite
+values. A reshape that preserves packed matrix dimensions can be omitted.
+Emitted transforms materialize their outputs and count toward storage.
+
+### Build the same graph directly
+
+The [Graph API](../python/axon_packed.py) accepts packed NumPy FP32 weights
+without importing PyTorch. Each value belongs to its graph and exposes a
+`shape` pair. A weight is copied immediately. A vector becomes one row.
+
+```python
+import numpy as np
+from axon_packed import Graph, Op
+
+g = Graph((6, 4))
+w = g.weight(np.arange(24, dtype=np.float32).reshape(8, 3))
+y = g.emit(Op.BATCH_MATMUL, g.input, w, batches=2)
+out = g.emit(Op.GROUP_SUM, y, batches=3)
+assert out.shape == (2, 3)
+g.save("direct.axir", out)
+```
+
+`g.emit(op, a, b=None, c=None, *, batches=1, epsilon=1e-5, scale=1.0)`
+accepts an `Op` member or its integer ID and infers the result shape.
+Weights may be declared between operations. `g.save(path, output=None)`
+writes the final result and checks that the input, all constants and
+all earlier results are consumed. An explicit output must be the final
+result. Validation failures leave an existing artifact intact.
+
+### Packed operator fields
+
+In the [AXIR record](#axir-v1-byte-layout), `k` below is the positive
+integer `batches` field. Group sizes must divide the row count exactly.
+Set `scale` explicitly for slices, including `scale=0` to start at the
+first row or column. Every other operation requires unit scale. Older
+readers reject unfamiliar opcodes or unsupported batch counts.
+
+| ID | Op | Packed semantics |
+| --- | --- | --- |
+| 16, 17 | BATCH_MATMUL, BATCH_MATMUL_T | Stack `k` products vertically. Each left matrix is M×K. Each right matrix is K×N for 16 or N×K for 17. Output is (k·M)×N. |
+| 24 | RESHAPE | Preserve row-major element order and set the width to `k`, which must divide the element count. |
+| 25, 32 | SLICE_COLS, SLICE_ROWS | Take `k` columns or rows from the nonnegative integer offset in `scale`. The interval must fit. |
+| 26 | REPEAT_ROWS | Stack `k` copies of the entire matrix vertically. |
+| 27 | BATCH_TRANSPOSE | Transpose each matrix independently, from (k·M)×N to (k·N)×M. |
+| 28 | SWAP_GROUPS | Reorder the axes from (k, M, N) to (M, k, N) while keeping N columns. |
+| 29, 30 | BROADCAST_MUL, BROADCAST_ADD | At `a[i,j]` multiply by or add `b[(i // k) % b.rows, j % b.cols]`. The row count of a is divisible by `k * b.rows`. The width of b is one or the width of a. |
+| 31 | WHERE_COLS | For equal-shaped a and b, use a where `c[0,j] != 0` and b elsewhere. The FP32 mask has one row and the same width. Use `k=1`. |
+| 33 | GROUP_SUM | Sum consecutive groups of `k` rows independently for each column. |
+
+For the builder and converter tests, configure with
+`-DAXON_TEST_TORCH_EXPORT=ON`, rebuild and run
+`ctest --test-dir build -R '^inference_(packed|tensor)$' --output-on-failure`.
+For the NumPy builder alone, run
+`PYTHONPATH=python python3 -B tests/test_axon_packed.py build/axon_infer`.
+The tests compare synthetic outputs through the native CPU CLI and check
+invalid shapes, slices, operands, weights and unsupported exports.
 
 ## Storage and execution
 
@@ -150,7 +282,7 @@ assume bitwise agreement with another FP32 runtime.
 
 ### Verification and adaptive profiles
 
-Explicit CPU fusion and CUDA candidates must pass two deterministic
+By default, CPU fusion and CUDA candidates must pass two deterministic
 end-to-end probes against unfused CPU execution before use. Attention uses
 the independent double-precision reference. A mismatch, overflow or
 non-finite probe result raises an error. The componentwise threshold is
@@ -168,6 +300,60 @@ setup and p99. The engine never scans for profiles or switches devices by
 itself. A profile is local to its measured bindings and cannot authorize
 different code, devices or workloads.
 
+### Packed CUDA execution
+
+For a contiguous FP32 OperatorChain, compare the following options under
+the same bindings. Each option names a bit in `axon::cuda_options`.
+
+| Runner option | SDK bit | Effect |
+| --- | --- | --- |
+| `--compact-pointwise` | `compact_pointwise` | One thread per element for bias, add, multiply, SiLU, sigmoid, softplus, ReLU and tanh |
+| `--warp-rows` | `warp_rows` | One warp per row for sum, softmax and LayerNorm at widths 1 through 32. Wider rows use the original block kernel. |
+| `--packed-views` | `packed_views` | Reuse the source of an internal packed reshape through its last reader, including branches. The final output is still materialized. |
+| `--warp-rows --fp32-moments` | `warp_rows \| fp32_moments` | Explicit experimental LayerNorm candidate with centered, power-of-two scaled FP32 moments. An invalid computation retries the entire row in FP64. |
+
+The default LayerNorm uses FP64 moments. The FP32 option changes rounding
+and requires separate accuracy checks. Session keeps that option out of
+automatic selection. It compares eligible packed kernels with and without
+an Lt bias epilogue and considers CUDA Graph variants for direct execution.
+Queued execution always uses the chained route. Check `operator_kernels`,
+`reshape_views`, `captures` and `replay_calls` in the actual plan.
+The device allocator charges live intermediates and the workspace required
+by the prepared products. A chain of zero-workspace Lt products needs no
+ordinary GEMM workspace. A remaining ordinary product keeps that reservation.
+
+An isolated `--activity` run records one extra call after latency sampling.
+Each entry in `activity.kernel_intervals_ns` contains the start relative
+to the first GPU activity and the duration, ordered by start. Library
+calls can issue multiple kernels. These intervals alone cannot identify
+the source operator or tell whether reads hit L2.
+
+### CUDA-only reference checks
+
+The normal loader uses its own CPU oracle. An application with a trusted
+CUDA oracle can instead call `Engine::load_cuda_checked(path, options, refs)`
+or `Engine::from_bytes_cuda_checked(bytes, options, refs)`. Specify
+`options.device` and `options.expected_payload_sha256`. For Session use
+`Session::prepare_cuda_checked(path, goal, payload_digest, refs)` with
+`goal.cuda_idle=true`. These entry points require the exact AXIR payload
+digest, two finite packed FP32 output matrices in order, a CUDA operator
+chain and no background workload. They exclude CPU execution and CPU
+fallback. Supply the digest from a trusted manifest. The payload checksum
+alone does not authenticate a model or reference file.
+
+For each probe number `p` in `0, 1`, the element at zero-based flattened
+input index `i` is `(((37*i + 13*p) % 101) - 50) / 64`. Evaluate those
+two inputs on the independent model in inference mode. Concatenate the
+outputs in row-major order without a header. Session measures the probes,
+binds the hash of both outputs into the adaptive key, and reports
+`external_cuda_probes` and `reference_sha256`. An input file passed to the
+Session CLI supplies the first user request after qualification.
+Validate additional inputs separately. Two probes cannot establish
+equivalence over an input distribution.
+
+See the [synthetic packed experiment](../benchmarks/inference/packed.md)
+for setup, CLI examples, checks and reproducible comparison steps.
+
 ## Prepare a session
 
 `<axon/inference_session.hpp>` adds `inference::Goal` and
@@ -183,7 +369,7 @@ sdk/bin/axon_infer_session demo.axir --shape 4x16 --mode strict \
   --deadline-us 100000 --concurrency 2 --async --trace result.jsonl
 ```
 
-Preparation probes allowed resources, checks candidates against a CPU
+Preparation probes allowed resources, checks candidates against the selected
 reference, runs two paired measurement windows and verifies the selected
 engine. Inspect `session.explain()` for candidate exclusions, settings,
 the exact adaptive workload key and the final validation. Use `run(x,y)`
@@ -251,7 +437,7 @@ All numbers are little-endian. There is no alignment padding.
 | --- | --- | --- |
 | 64-byte header | `<8sIIIIQ32s` | `AXONIR1\0`, version 1, precision 32, weight count W, node count N, total weight bytes, SHA-256 of everything following this header |
 | 1 + W + N tensor records | `<III` | Positive rows, columns, stride equal to columns |
-| N operator records | `<IIQQQdd` | Op ID, batches 1, references a/b/c, epsilon, scale 1. Epsilon defaults to 1e-5 and is adjustable only for LayerNorm |
+| N operator records | `<IIQQQdd` | Op ID, batches, references a/b/c, epsilon, scale. Batches and scale default to 1 with [packed exceptions](#packed-operator-fields). Epsilon defaults to 1e-5 and is adjustable only for LayerNorm |
 | W weights | `<f` per element | Packed FP32 in declaration order |
 
 Input ID 0 precedes weights 1..W, then results W+1..W+N. Omitted b/c use

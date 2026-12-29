@@ -2,6 +2,7 @@
 #include <axon/array.hpp>
 #include <axon/inference.hpp>
 #include <stdexcept>
+#include <string_view>
 
 namespace axon::inference::detail {
 inline constexpr unsigned attention = 19;
@@ -17,6 +18,8 @@ unsigned lt_flags(const Options&);
 void validate_options(const Model&, const Options&);
 Model parse(std::span<const std::byte>);
 std::vector<std::byte> read_file(const std::filesystem::path&);
+void fill_probe(std::span<float> input, unsigned sample);
+void validate_cuda_reference(const Model&, std::string_view payload, std::span<const float>);
 
 struct Backend {
     virtual ~Backend() = default;

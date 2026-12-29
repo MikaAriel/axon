@@ -1,13 +1,46 @@
 #pragma once
+#include <axon/abi/operators.h>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 
 namespace axon::detail {
 
 // Keep the packed operator mask separate from GEMM/GEMV candidates (4, 8).
 inline constexpr unsigned fused_pool_mask = 16u | 32u | 64u;
 inline constexpr unsigned pool_mask = 1u | fused_pool_mask;
-inline constexpr unsigned row_mask = pool_mask | 2u | 128u | 256u | 512u;
+inline constexpr unsigned compact_mask = 1024u;
+inline constexpr unsigned warp_rows_mask = 2048u;
+inline constexpr unsigned fp32_moments_mask = 8192u;
+inline constexpr unsigned row_mask = pool_mask | 2u | 128u | 256u | 512u | compact_mask |
+                                     warp_rows_mask | 4096u | fp32_moments_mask;
+
+inline constexpr const char* warp_kernel(unsigned flags, unsigned precision, unsigned op,
+                                         std::uint64_t cols) noexcept {
+    if (!(flags & warp_rows_mask) || precision!=32 || !cols || cols>32) return nullptr;
+    switch (op) {
+    case AXON_OP_SUM: return "warp_sum";
+    case AXON_OP_SOFTMAX: return "warp_softmax";
+    case AXON_OP_LAYER_NORM: return (flags & fp32_moments_mask) ? "warp_layer_norm_fp32" : "warp_layer_norm";
+    default: return nullptr;
+    }
+}
+
+// Use the same dispatch for the actual module lookup and plan diagnostics.
+inline constexpr const char* compact_kernel(unsigned flags, unsigned precision, unsigned op) noexcept {
+    if (!(flags & compact_mask) || precision!=32) return nullptr;
+    switch (op) {
+    case AXON_OP_ADD_BIAS: return "compact_add_bias";
+    case AXON_OP_ADD: return "compact_add";
+    case AXON_OP_MUL: return "compact_mul";
+    case AXON_OP_SILU: return "compact_silu";
+    case AXON_OP_SIGMOID: return "compact_sigmoid";
+    case AXON_OP_SOFTPLUS: return "compact_softplus";
+    case AXON_OP_RELU: return "compact_relu";
+    case AXON_OP_TANH: return "compact_tanh";
+    default: return nullptr;
+    }
+}
 
 inline constexpr unsigned pool_tile_tokens(unsigned flags) noexcept {
     return (flags & 16u) ? 64u : (flags & 64u) ? 256u : 128u;

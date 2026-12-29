@@ -24,6 +24,13 @@ int main() try {
                        "\"d2h_ns\":12,", "\"d2d_bytes\":16,", "\"d2d_ns\":13}"})
         if (!json.contains(field)) throw std::runtime_error("unexpected CUPTI summary");
 
+    auto extra=events;
+    extra.push_back({.kind=Kind::kernel,.correlation=3,.begin_ns=14,.end_ns=24});
+    auto complete=report;
+    ++complete.captured;
+    if (!summarize(complete,extra,32,64).contains(R"("kernel_intervals_ns":[[4,10],[20,20]])"))
+        throw std::runtime_error("expected ordered GPU-relative kernel intervals");
+
     auto reject=[&](auto change, std::source_location where=std::source_location::current()) {
         auto r=report;
         auto e=events;

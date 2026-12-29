@@ -62,7 +62,7 @@ if(BUILD_TESTING)
         target_compile_definitions(axon_inference_cuda_mock PRIVATE AXON_INFERENCE_MOCK=1)
         target_include_directories(axon_inference_cuda_mock PRIVATE src)
         target_include_directories(axon_inference_cuda_mock SYSTEM PRIVATE "${_axon_cuda_runtime}")
-        target_link_libraries(axon_inference_cuda_mock PRIVATE axon_inference)
+        target_link_libraries(axon_inference_cuda_mock PRIVATE axon_inference OpenSSL::Crypto)
         add_test(NAME inference_cuda_mock COMMAND axon_inference_cuda_mock)
         add_executable(axon_inference_cuda_test tests/inference_cuda_test.cpp)
         target_include_directories(axon_inference_cuda_test PRIVATE src)
@@ -75,13 +75,19 @@ if(BUILD_TESTING)
         find_package(Python3 REQUIRED COMPONENTS Interpreter)
         add_test(NAME inference_export COMMAND "${Python3_EXECUTABLE}" -B
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/inference_export_test.py" $<TARGET_FILE:axon_infer>)
+        add_test(NAME inference_warp COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/inference_warp.py" $<TARGET_FILE:axon_infer>)
+        foreach(test packed tensor)
+            add_test(NAME inference_${test} COMMAND "${Python3_EXECUTABLE}" -B
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_axon_${test}.py" $<TARGET_FILE:axon_infer>)
+        endforeach()
         add_test(NAME inference_profile_key COMMAND "${Python3_EXECUTABLE}" -B
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/inference_profile_key.py" $<TARGET_FILE:axon_inference_profile_test>)
         foreach(script cli profile)
             add_test(NAME inference_session_${script} COMMAND "${Python3_EXECUTABLE}" -B
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/inference_session_${script}.py" $<TARGET_FILE:axon_infer_session>)
         endforeach()
-        set_tests_properties(inference_export inference_profile_key inference_session_cli inference_session_profile PROPERTIES ENVIRONMENT
+        set_tests_properties(inference_export inference_warp inference_packed inference_tensor inference_profile_key inference_session_cli inference_session_profile PROPERTIES ENVIRONMENT
             "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/python;CUDA_VISIBLE_DEVICES=;OMP_NUM_THREADS=1;OPENBLAS_NUM_THREADS=1")
     endif()
 endif()

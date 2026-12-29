@@ -60,6 +60,13 @@ struct Options {
 class Engine {
 public:
     static Engine load(const std::filesystem::path&, Options = {});
+    // For applications with a CUDA-only reference model. Bind the payload
+    // digest and supply both expected FP32 outputs in probe order. The
+    // reference is consumed during preparation and is never retained.
+    static Engine load_cuda_checked(const std::filesystem::path&, Options,
+                                    std::span<const float> reference);
+    static Engine from_bytes_cuda_checked(std::span<const std::byte>, Options,
+                                          std::span<const float> reference);
     static Engine from_bytes(std::span<const std::byte>, Options = {});
     ~Engine();
     Engine(Engine&&) noexcept;

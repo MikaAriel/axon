@@ -28,6 +28,7 @@ constexpr std::string_view usage =
     "  --samples N --warmup N --profiles DIR --ttl-seconds N --trace FILE\n"
     "  --affinity --contention LABEL --background --require-rt-kernel\n"
     "  --cuda-idle --require-split --max-work N --max-dma-bytes N\n"
+    "  --cuda-idle --payload-sha256 HEX --cuda-probes FILE (qualify on two fixed probes)\n"
     "  --require-key SHA256 --require-route NAME\n"
     "  --device-bytes N --pinned-bytes N --arena-bytes N --slot-bytes N\n"
     "Omit both data files for a synthetic request. Output files must be new.\n"
@@ -37,7 +38,8 @@ constexpr std::string_view usage =
 
 struct Args {
     Goal goal;
-    Path model, input, output, trace;
+    Path model, input, output, trace, probes;
+    std::string digest;
 };
 
 template<class T> T number(std::string_view text, bool allow_zero=false) {
@@ -113,6 +115,8 @@ Args parse(int argc, char** argv) {
         else if (key=="--warmup") g.warmup=number<unsigned>(value(),true);
         else if (key=="--require-key") g.require_key=value();
         else if (key=="--require-route") g.require_route=value();
+        else if (key=="--payload-sha256") a.digest=value();
+        else if (key=="--cuda-probes") a.probes=value();
         else if (key=="--profiles") g.profiles=value();
         else if (key=="--ttl-seconds") g.ttl_seconds=number<unsigned>(value());
         else if (key=="--trace") a.trace=value();
@@ -132,6 +136,8 @@ Args parse(int argc, char** argv) {
         else throw std::invalid_argument("unknown session option");
     }
     if (g.background_period_ns || g.min_background_per_second) g.background=true;
+    if (a.probes.empty()!=a.digest.empty() || (!a.probes.empty() && (!g.cuda_idle || g.background)))
+        throw std::invalid_argument("external CUDA probes require a digest, idle CUDA and no background work");
     if (g.cuda_idle && !one_gpu())
         throw std::invalid_argument("set CUDA_VISIBLE_DEVICES to one full idle GPU UUID");
     auto destination=[](const Path& p) {
@@ -203,7 +209,11 @@ int main(int argc, char** argv) try {
     const bool synthetic=a.input.empty();
     auto x=synthetic ? std::vector<float>{} : read_input(a.input);
     const auto begin=Clock::now();
-    auto session=synthetic ? Session::prepare(a.model,a.goal) : Session::prepare(a.model,x,a.goal);
+    // The optional input is the subsequent user request. Calibration in
+    // external-reference mode always uses the deterministic probe pair.
+    auto session=!a.probes.empty() ?
+        Session::prepare_cuda_checked(a.model,a.goal,a.digest,read_input(a.probes)) :
+        synthetic ? Session::prepare(a.model,a.goal) : Session::prepare(a.model,x,a.goal);
     const auto prepare=elapsed(begin);
     if (synthetic) {
         x.resize(session.input().size());

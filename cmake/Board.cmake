@@ -23,7 +23,7 @@ set_target_properties(axon_all PROPERTIES EXPORT_NAME axon)
 set(board_tools axon_profile axon_rt_profile axon_counters)
 if(TARGET axon_infer)
     list(APPEND board_tools axon_infer axon_infer_latency axon_infer_session)
-    install(FILES python/axon_export.py python/axon_adaptive.py python/axon_execution.py
+    install(FILES python/axon_export.py python/axon_packed.py python/axon_tensor.py python/axon_adaptive.py python/axon_execution.py
             python/axon_session_profile.py DESTINATION "${CMAKE_INSTALL_DATADIR}/axon" COMPONENT sdk)
 endif()
 if(TARGET axon_db_profile)

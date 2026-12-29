@@ -109,6 +109,17 @@ int main() {
     linear.weights.resize(2);
     linear.nodes={{AXON_OP_BATCH_MATMUL_T,1,0,1,none,1e-5,1},{AXON_OP_ADD_BIAS,1,3,2,none,1e-5,1}};
     check(any(menu(linear,g,h),[](auto& c){return c.options.require_linear_bias;}));
+    check(any(menu(linear,g,h),[](auto& c){return c.options.require_linear_bias && c.options.replay;}));
+    check(any(menu(linear,g,h),[](auto& c){return c.options.flags==axon::cuda_options::compact_pointwise;}));
+    check(any(menu(linear,g,h),[](auto& c){
+        return (c.options.flags & axon::cuda_options::compact_pointwise) && c.options.require_linear_bias;
+    }));
+    auto batched=m;
+    batched.nodes[0].batches=2;
+    batched.shapes[1].rows*=2;
+    check(!any(menu(batched,g,h),[](auto& c){
+        return c.options.lanes || c.options.latency_sms || c.options.flags==axon::cuda_options::blas_lt;
+    }));
     auto vector=m;
     vector.shapes[1].cols=vector.shapes[2].cols=1;
     check(!any(menu(vector,g,h),[](auto& c){return c.options.flags==axon::cuda_options::blas_lt;}));
@@ -160,7 +171,14 @@ int main() {
     check(!any(fused,[](auto& c){return !c.slots || c.options.replay || c.options.lanes;}));
     residual.shapes.push_back({4,8});
     residual.nodes.push_back({AXON_OP_ADD,1,1,2,none,1e-5,1});
-    check(!any(menu(residual,g,h),[](auto& c){return c.options.fuse_cpu || c.options.flags;}));
+    check(!any(menu(residual,g,h),[](auto& c){return c.options.fuse_cpu || (c.options.flags & axon::cuda_options::fuse_add_norm);}));
+
+    using namespace axon::cuda_options;
+    check(any(menu(residual,g,h),[](auto& c){return c.options.flags==(compact_pointwise|warp_rows);}));
+    Model view;
+    view.shapes={{4,8},{8,4},{8,4}};
+    view.nodes={{AXON_OP_RESHAPE,4,0,none,none,1e-5,1},{AXON_OP_RELU,1,1,none,none,1e-5,1}};
+    check(any(menu(view,g,h),[](auto& c){return c.options.flags==(packed_views|compact_pointwise) && !c.options.replay;}));
 
     Model att;
     att.shapes={{4,8},{8,8},{8,8},{4,8}};

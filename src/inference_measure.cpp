@@ -56,9 +56,11 @@ struct Load {
 };
 } // namespace
 
-Prepared::Prepared(std::span<const std::byte> data,const Candidate& candidate,const Goal& g,Count admission) {
+Prepared::Prepared(std::span<const std::byte> data,const Candidate& candidate,const Goal& g,Count admission,
+                   std::optional<std::span<const float>> references) {
     const auto begin=clock::now();
-    auto engine=Engine::from_bytes(data,candidate.options);
+    auto engine=references ? Engine::from_bytes_cuda_checked(data,candidate.options,*references)
+                           : Engine::from_bytes(data,candidate.options);
     arena=engine.arena_bytes();
     output=engine.output();
     if (candidate.slots) {
