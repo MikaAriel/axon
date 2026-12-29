@@ -1,5 +1,6 @@
 #pragma once
 #include "inference_detail.hpp"
+#include "inference_arrivals.hpp"
 #include <axon/inference_session.hpp>
 
 namespace axon::inference::detail {
@@ -41,6 +42,14 @@ std::optional<Saved> read_profile(const std::filesystem::path& root, const std::
                                   unsigned ttl_seconds, std::string& reason);
 void save_profile(const std::filesystem::path& root, const std::string& key, unsigned ttl_seconds,
                   const Saved&);
+// The same gate is used for serving and for scheduled calibration. A burst
+// spends its credits in its original period. Credits never accumulate.
+struct ReleaseGate {
+    axon::clock::time_point origin{}, last{};
+    unsigned accepted{};
+    result<task::SlotTicket> submit(DeadlineService&,const context&,std::span<const float>,
+                                    clock::time_point arrival,std::uint64_t period,unsigned burst) noexcept;
+};
 struct Prepared {
     std::optional<Engine> direct;
     std::unique_ptr<DeadlineService> worker;
@@ -53,7 +62,20 @@ struct Prepared {
 };
 struct Window {
     std::uint64_t p50{}, p95{}, p99{}, p999{}, maximum{}, misses{}, elapsed{}, setup{}, bulk{}, seen{};
+    std::uint64_t horizon{};
+    ArrivalStats foreground{}, background{};
+    bool passed{};
 };
+bool matches_reference(std::span<const float>,std::span<const float>) noexcept;
+struct Arrivals {
+    std::uint64_t horizon{};
+    // Immutable offsets are shared by every candidate, repeat and confirmation.
+    std::vector<std::uint64_t> foreground, background;
+    explicit Arrivals(const Goal&);
+};
+Window replay_arrivals(Prepared&, const Candidate&, const Goal&, const Arrivals&,
+                       std::span<const float> input, std::span<const float> expected,
+                       std::span<const float> background_input, std::span<const float> background_expected);
 Window measure(Prepared&, const Candidate&,const Goal&,std::span<const float> input,
                std::span<const float> expected,bool enforce);
 struct Decision {

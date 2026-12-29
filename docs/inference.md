@@ -191,6 +191,14 @@ or the single-producer `try_submit(x)` and `try_take()` pair on queued
 sessions. Keep successful results leased until consumption. Profiling,
 printing diagnostics and destruction belong outside the deadline.
 
+Specifying both a deadline and a period enables [fixed-arrival
+qualification](../benchmarks/inference/arrivals.md). The planner replays
+every scheduled request, checks the background delivery floor, validates
+each candidate on freshly prepared engines and confirms the serving
+instance. Catch `inference::NotQualified` and inspect `explain()` when no
+route passes. For a delayed producer, use `try_submit_at(arrival, x)` to
+keep the original absolute deadline.
+
 CPU is the default. CUDA enumeration requires explicit permission, a
 single full UUID and an idle-device check. A required SM split fails
 closed. Strict mode bounds admission from observed latency under stated

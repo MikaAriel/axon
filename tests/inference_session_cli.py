@@ -48,13 +48,16 @@ class SessionCLI(unittest.TestCase):
         return subprocess.run([BINARY, *args], cwd=self.root, env=env,
                               capture_output=True, text=True, timeout=60)
 
-    def infer(self, *options, model="model", index=0):
+    def infer(self, *options, model="model", index=0, samples=16):
         output = self.root / f"output{next(self.outputs)}"
-        p = self.invoke(model+".axir", f"x{index}", output, "--samples", "16", "--warmup", "2",
+        p = self.invoke(model+".axir", f"x{index}", output, "--samples", str(samples), "--warmup", "2",
                         *options)
         self.assertEqual(p.returncode, 0, p.stderr)
         row = json.loads(p.stdout)
         info = row["explain"]
+        expected = True if "--deadline-us" in options and "--period-us" in options else None
+        self.assertIs(row["qualified"], expected)
+        self.assertIs(info["qualified"], expected)
         self.assertEqual(info["schema"], "axon.inference.session.v1")
         self.assertRegex(info["key"], r"^[0-9a-f]{64}$")
         self.assertEqual(axon_adaptive.workload_key(**info["binding"]), info["key"])
@@ -63,10 +66,10 @@ class SessionCLI(unittest.TestCase):
         self.assertFalse(info["wcet_proven"])
         self.assertFalse(info["machine"]["cuda"])
         self.assertFalse(info["machine"]["scheduler_changed"])
-        self.assertEqual(info["validation"]["n"], 16)
+        self.assertEqual(info["validation"]["n"], samples)
         chosen, = [c for c in info["candidates"] if c["name"] == info["selected"]]
         self.assertEqual(chosen["reason"], "selected")
-        self.assertEqual([r["n"] for r in chosen["rounds"]], [16, 16])
+        self.assertEqual([r["n"] for r in chosen["rounds"]], [samples, samples])
         self.assertEqual(info["queued"], row["queued"])
         self.assertEqual(info["trace"]["recorded"], 1)
         self.assertEqual(info["trace"]["dropped"], 0)
@@ -145,6 +148,97 @@ class SessionCLI(unittest.TestCase):
         self.assertGreater(p.returncode, 0)
         self.assertFalse((self.root / "untrusted").exists())
 
+    def test_fixed_arrivals(self):
+        profiles = self.root / "fixed"
+        profiles.mkdir(mode=0o700)
+        opts = ("--mode", "latency", "--period-us", "50000", "--profiles", profiles)
+        period_only = self.infer(*opts, samples=4)
+        self.assertIsNone(period_only["qualified"])
+        self.assertFalse(period_only["queued"])
+        fixed = (*opts, "--deadline-us", "500000")
+        first = self.infer(*fixed, samples=4)["explain"]
+        hit = self.infer(*fixed, samples=4)["explain"]
+        self.assertEqual(hit["cache"], "hit")
+        self.assertEqual(hit["key"], first["key"])
+        self.assertEqual(len(hit["candidates"][0]["checks"]), 2)
+        self.assertEqual([w["n"] for w in hit["candidates"][0]["rounds"]], [4, 4])
+        changed = self.infer(*fixed, "--repeats", "3", samples=4)["explain"]
+        self.assertEqual(len({period_only["explain"]["key"], first["key"], changed["key"]}), 3)
+        for info, repeats in ((first, 2), (changed, 3)):
+            self.assertTrue(info["queued"])
+            self.assertNotEqual(info["cache"], "hit")
+            chosen, = [c for c in info["candidates"] if c["name"] == info["selected"]]
+            self.assertEqual(len(chosen["checks"]), repeats)
+            for w in (*chosen["checks"], info["validation"]):
+                self.assertTrue(w["passed"])
+                self.assertEqual(w["horizon_ns"], 200_000_000)
+                self.assertEqual(w["misses"], 0)
+                self.assertEqual(w["foreground"]["offered"], 4)
+                self.assertEqual(w["foreground"]["on_time"], 4)
+                self.assertEqual(w["background"]["offered"], 0)
+        partial = self.infer(*fixed, "--concurrency", "2", "--burst", "2", samples=3)["explain"]
+        self.assertEqual(partial["slots"], 2)
+        self.assertEqual(partial["validation"]["horizon_ns"], 100_000_000)
+        self.assertEqual(partial["validation"]["foreground"]["on_time"], 3)
+        p = self.invoke("model.axir", "x0", "stale.f32", *fixed, "--samples", "4", "--warmup", "2",
+                        "--burst", "2", "--require-key", first["key"], "--require-route", first["selected"])
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("required session key mismatch", p.stderr)
+        self.assertFalse((self.root / "stale.f32").exists())
+
+    def test_unqualified(self):
+        profiles = self.root / "failed"
+        profiles.mkdir(mode=0o700)
+        opts = ("--samples", "16", "--warmup", "2", "--deadline-us", "500000",
+                "--period-us", "10000", "--profiles", profiles, "--trace", "failed.trace")
+        for mode, flags in (("strict", ("--async", "--concurrency", "1", "--burst", "2")),
+                            ("throughput", ("--background-period-us", "1000",
+                                            "--min-background-per-second", "1000000"))):
+            with self.subTest(mode=mode):
+                p = self.invoke("model.axir", "x0", "failed.f32", "--mode", mode, *opts, *flags)
+                self.assertEqual(p.returncode, 2, p.stderr)
+                self.assertTrue(p.stderr)
+                self.assertFalse((self.root / "failed.f32").exists())
+                self.assertFalse((self.root / "failed.trace").exists())
+                self.assertEqual(list(profiles.glob("*.inference")), [])
+                row = json.loads(p.stdout)
+                self.assertIs(row["qualified"], False)
+                info = row["explain"]
+                self.assertIs(info["qualified"], False)
+                self.assertIsNone(info["selected"])
+                self.assertIsNone(info["validation"])
+                self.assertTrue(info["candidates"])
+                for candidate in info["candidates"]:
+                    self.assertEqual(len(candidate["rounds"]), 2)
+                    self.assertEqual(len(candidate["checks"]), 2)
+                    for w in (*candidate["rounds"], *candidate["checks"]):
+                        self.assertFalse(w["passed"])
+                        fg, bg = w["foreground"], w["background"]
+                        for stream in (fg, bg):
+                            states = ("busy", "denied", "skipped", "delivered", "expired", "uncertain", "errors")
+                            self.assertEqual(stream["offered"], sum(stream[s] for s in states))
+                            self.assertEqual(stream["delivered"], stream["on_time"] + stream["late"])
+                        self.assertEqual(fg["offered"], 16)
+                        self.assertEqual(w["misses"], 16 - fg["on_time"])
+                        if mode == "strict":
+                            self.assertEqual(candidate["slots"], 1)
+                            self.assertGreaterEqual(w["misses"], 8)
+                            self.assertEqual(bg["offered"], 0)
+                        else:
+                            self.assertEqual(bg["offered"], 160)
+                            self.assertLess(bg["delivered_per_second"], 1_000_000)
+
+    def test_no_schedulable_candidate(self):
+        # Resource constraints leave no candidate, even before warmup.
+        p = self.invoke("model.axir", "--mode", "strict", "--period-us", "2000",
+                        "--deadline-us", "1000", "--slot-bytes", "1")
+        self.assertEqual(p.returncode, 2, p.stderr)
+        info = json.loads(p.stdout)["explain"]
+        self.assertIs(info["qualified"], False)
+        self.assertIsNone(info["selected"])
+        self.assertTrue(info["excluded"])
+        self.assertFalse(info["candidates"])
+
     def test_shape_only(self):
         p = self.invoke("model.axir", "--shape", "8x64", "--samples", "8")
         self.assertEqual(p.returncode, 0, p.stderr)
@@ -156,6 +250,9 @@ class SessionCLI(unittest.TestCase):
     def test_rejected(self):
         original = (self.root / "x0").read_bytes()
         for flags in (("--mode", "strict"), ("--mode", "unknown"), ("--max-work", "1"),
+                      ("--burst", "0"), ("--burst", "257"), ("--repeats", "1"), ("--repeats", "17"),
+                      ("--background-period-us", "18446744073709552"),
+                      ("--min-background-per-second", "18446744073709551616"),
                       ("--shape", "16x32"), ("--shape", "8x64x1"), ("--warmup", "0"),
                       ("--samples", "1"), ("--concurrency", "0"), ("--cuda-idle",),
                       ("--samples", "4097"), ("--require-split",), ("--ttl-seconds", "604801"),
@@ -164,7 +261,7 @@ class SessionCLI(unittest.TestCase):
                       ("--trace", "./bad"), ("--unknown",)):
             with self.subTest(flags=flags):
                 p = self.invoke("model.axir", "x0", "bad", *flags)
-                self.assertGreater(p.returncode, 0)
+                self.assertEqual(p.returncode, 1)
                 self.assertTrue(p.stderr)
                 self.assertFalse((self.root / "bad").exists())
         self.assertGreater(self.invoke("model.axir", "x0", "x0").returncode, 0)

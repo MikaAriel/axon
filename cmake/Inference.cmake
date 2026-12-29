@@ -8,7 +8,7 @@ target_link_libraries(axon_attention PUBLIC axon_runtime)
 add_library(axon_inference STATIC src/inference.cpp src/inference_options.cpp
     src/inference_rt.cpp src/inference_ir.cpp src/inference_cpu.cpp
     src/inference_session.cpp src/inference_candidates.cpp src/inference_planner.cpp
-    src/inference_measure.cpp src/inference_profile.cpp src/workload_trace.cpp)
+    src/inference_measure.cpp src/inference_replay.cpp src/inference_profile.cpp src/workload_trace.cpp)
 add_library(axon::inference ALIAS axon_inference)
 target_link_libraries(axon_inference PUBLIC axon_runtime PRIVATE axon_attention OpenSSL::Crypto ${CMAKE_DL_LIBS})
 foreach(target axon_attention axon_inference)
@@ -48,7 +48,7 @@ if(BUILD_TESTING)
     target_include_directories(axon_inference_options_test PRIVATE src)
     target_link_libraries(axon_inference_options_test PRIVATE axon_inference)
     add_test(NAME inference_options COMMAND axon_inference_options_test)
-    foreach(test profile candidates session)
+    foreach(test profile candidates session arrivals)
         add_executable(axon_inference_${test}_test tests/inference_${test}_test.cpp)
         target_include_directories(axon_inference_${test}_test PRIVATE src)
         target_link_libraries(axon_inference_${test}_test PRIVATE axon_inference OpenSSL::Crypto)

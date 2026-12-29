@@ -7,17 +7,21 @@
 #include <future>
 
 namespace axon::inference::detail {
+bool matches_reference(std::span<const float> output,std::span<const float> expected) noexcept {
+    if (output.size()!=expected.size()) return false;
+    for (std::size_t i=0;i<output.size();++i)
+        if (!std::isfinite(output[i]) || !std::isfinite(expected[i]) ||
+            std::abs(double(output[i])-expected[i])>1e-5+1e-4*std::abs(double(expected[i]))) return false;
+    return true;
+}
+
 namespace {
 using Ns=std::chrono::nanoseconds;
 using Count=std::uint64_t;
 Count ns(clock::duration d) { return std::chrono::duration_cast<Ns>(d).count(); }
 
 void verify(std::span<const float> output,std::span<const float> expected) {
-    if (output.size()!=expected.size()) throw std::runtime_error("output shape mismatch");
-    for (std::size_t i=0;i<output.size();++i)
-        if (!std::isfinite(output[i]) || !std::isfinite(expected[i]) ||
-            std::abs(double(output[i])-expected[i])>1e-5+1e-4*std::abs(double(expected[i])))
-            throw std::runtime_error("candidate differs from reference");
+    if (!matches_reference(output,expected)) throw std::runtime_error("candidate differs from reference");
 }
 
 // Only the setup path starts a competing caller. It must make progress on

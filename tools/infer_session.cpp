@@ -24,12 +24,16 @@ constexpr std::string_view usage =
     "usage: axon_infer_session MODEL.axir [INPUT.f32 OUTPUT.f32] [options]\n"
     "  --shape ROWSxCOLS --mode throughput|latency|strict\n"
     "  --latency-us N --deadline-us N --period-us N --concurrency N --async\n"
+    "  --burst N --repeats N --background-period-us N --min-background-per-second N\n"
     "  --samples N --warmup N --profiles DIR --ttl-seconds N --trace FILE\n"
     "  --affinity --contention LABEL --background --require-rt-kernel\n"
     "  --cuda-idle --require-split --max-work N --max-dma-bytes N\n"
     "  --require-key SHA256 --require-route NAME\n"
     "  --device-bytes N --pinned-bytes N --arena-bytes N --slot-bytes N\n"
-    "Omit both data files for a synthetic request. Output files must be new.\n";
+    "Omit both data files for a synthetic request. Output files must be new.\n"
+    "Specify both deadline and period to qualify fixed arrivals. Each period starts\n"
+    "a burst (default 1 request). Qualification defaults to 2 repeats. Either\n"
+    "background rate option enables background work. Exit 2 means unqualified.\n";
 
 struct Args {
     Goal goal;
@@ -100,6 +104,10 @@ Args parse(int argc, char** argv) {
         } else if (key=="--latency-us") g.latency_ns=nanos(value());
         else if (key=="--deadline-us") g.deadline_ns=nanos(value());
         else if (key=="--period-us") g.period_ns=nanos(value());
+        else if (key=="--burst") g.burst=number<unsigned>(value());
+        else if (key=="--repeats") g.repeats=number<unsigned>(value());
+        else if (key=="--background-period-us") g.background_period_ns=nanos(value());
+        else if (key=="--min-background-per-second") g.min_background_per_second=number<U64>(value());
         else if (key=="--concurrency") g.concurrency=number<unsigned>(value());
         else if (key=="--samples") g.samples=number<unsigned>(value());
         else if (key=="--warmup") g.warmup=number<unsigned>(value(),true);
@@ -123,6 +131,7 @@ Args parse(int argc, char** argv) {
         else if (key=="--require-rt-kernel") g.require_rt_kernel=true;
         else throw std::invalid_argument("unknown session option");
     }
+    if (g.background_period_ns || g.min_background_per_second) g.background=true;
     if (g.cuda_idle && !one_gpu())
         throw std::invalid_argument("set CUDA_VISIBLE_DEVICES to one full idle GPU UUID");
     auto destination=[](const Path& p) {
@@ -237,12 +246,17 @@ int main(int argc, char** argv) try {
               << R"(,"rss_kib":)" << peak_rss_kib()
               << R"(,"checksum":)" << sum << R"(,"synthetic":)" << synthetic
               << R"(,"async":)" << a.goal.async << R"(,"queued":)" << session.queued()
+              << R"(,"qualified":)" << (a.goal.fixed_arrivals() ? "true" : "null")
               << R"(,"deadline_miss":)" << (a.goal.deadline_ns && ns>=a.goal.deadline_ns)
               << R"(,"trace_written":)" << !a.trace.empty();
     if (a.goal.async)
         std::cout << R"(,"queue_ns":)" << queue << R"(,"service_ns":)" << service
                   << R"(,"worker_late":)" << late;
     std::cout << R"(,"explain":)" << session.explain() << "}\n";
+} catch (const axon::inference::NotQualified& e) {
+    std::cout << R"({"qualified":false,"explain":)" << e.explain() << "}\n";
+    std::cerr << "axon_infer_session: " << e.what() << '\n';
+    return 2;
 } catch (const std::exception& e) {
     std::cerr << "axon_infer_session: " << e.what() << '\n';
     return 1;

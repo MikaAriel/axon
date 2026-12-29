@@ -11,6 +11,11 @@ float64 sum. The runner checks the AXIR payload hash, the requested
 execution path, output checksums and both final output arrays against the
 eager CPU reference with `atol=2e-5` and `rtol=1e-4`.
 
+This microbenchmark is closed loop. It offers new foreground work as
+capacity returns. For deadlines measured from every scheduled arrival,
+including offers made while all slots are occupied, use the separate
+[fixed-arrival Session qualification](arrivals.md).
+
 ## Reproduce
 
 Use the [CPU build and Python dependencies](README.md). Select three idle

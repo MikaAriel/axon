@@ -65,6 +65,7 @@ jobs:
           python -B benchmarks/inference/test_vram.py
           python -B benchmarks/inference/test_latency.py --binary "$prefix/bin/axon_infer_latency"
           python -B benchmarks/inference/session.py --binary "$prefix/bin/axon_infer_session" --samples 1000
+          python -B benchmarks/inference/arrivals.py --binary "$prefix/bin/axon_infer_session" --samples 16 > arrivals.json
           python -B benchmarks/inference/verify.py
           python -B benchmarks/inference/audit_latency.py
           PYTHONPATH="$prefix/share/axon" python -B tests/inference_export_test.py "$prefix/bin/axon_infer"

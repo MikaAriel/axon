@@ -1,0 +1,230 @@
+#include "inference_session_detail.hpp"
+#include <axon/workload_trace.hpp>
+#include <algorithm>
+#include <bit>
+#include <cmath>
+#include <latch>
+#include <numeric>
+#include <thread>
+
+namespace axon::inference::detail {
+namespace {
+using Time=clock::time_point;
+using Ns=std::chrono::nanoseconds;
+using Count=std::uint64_t;
+using Input=std::span<const float>;
+Count ns(clock::duration d) { return std::chrono::duration_cast<Ns>(d).count(); }
+} // namespace
+
+result<task::SlotTicket> ReleaseGate::submit(DeadlineService& worker,const context& ctx,Input x,
+                                              Time arrival,Count period,unsigned burst) noexcept {
+    if (!period) return worker.try_submit(ctx,x);
+    if (accepted && arrival<last) return std::unexpected(failure{status::invalid,delivery::not_sent});
+    // A new burst opens only after a full period from the prior burst's
+    // first accepted release. A late wakeup cannot spend future credits.
+    const unsigned used=accepted && ns(arrival-origin)<period ? accepted : 0;
+    if (used>=burst && clock::now()<ctx.deadline && !ctx.stop.stop_requested())
+        return std::unexpected(failure{status::denied,delivery::not_sent});
+    auto ticket=worker.try_submit(ctx,x);
+    if (ticket) {
+        if (!used) origin=arrival;
+        accepted=used+1;
+        last=arrival;
+    }
+    return ticket;
+}
+
+Arrivals::Arrivals(const Goal& g) {
+    if (!g.burst || g.burst>256 || g.repeats<2 || g.repeats>16)
+        throw std::invalid_argument("burst must be 1..256 and repeats 2..16");
+    if (!g.fixed_arrivals()) {
+        if (g.burst!=1 || g.repeats!=2 || g.background_period_ns || g.min_background_per_second)
+            throw std::invalid_argument("arrival settings require both deadline and period");
+        return;
+    }
+    // plan() bounds samples and intervals before constructing the timeline.
+    horizon=((g.samples-1)/g.burst+1)*g.period_ns;
+    if (g.background) {
+        if (!g.background_period_ns) throw std::invalid_argument("missing background interval");
+        const Count background_count=1+(horizon-1)/g.background_period_ns;
+        if (background_count>65536)
+            throw std::invalid_argument("more than 65536 scheduled background arrivals");
+        background.reserve(background_count);
+        for (Count i=0;i<background_count;++i) background.push_back(i*g.background_period_ns);
+    }
+    foreground.reserve(g.samples);
+    for (unsigned i=0;i<g.samples;++i) foreground.push_back((i/g.burst)*g.period_ns);
+}
+
+namespace {
+void warm(Prepared& engine,const Goal& g,Input x,Input expected) {
+    for (unsigned i=0;i<g.warmup;++i) {
+        auto ticket=engine.worker->try_submit({Time::max()},x);
+        if (!ticket) throw std::runtime_error("arrival warmup refused");
+        for (;;) {
+            auto done=engine.worker->try_take();
+            if (done) {
+                if (done->ticket!=*ticket || !done->outcome || done->uncertain ||
+                    !matches_reference(done->outcome->values(),expected))
+                    throw std::runtime_error("arrival warmup failed");
+                break;
+            }
+            if (done.error()!=status::busy) throw std::runtime_error("arrival worker unavailable");
+            std::this_thread::yield();
+        }
+    }
+}
+
+// The bulk lane is synchronous. Never shift future arrivals to accommodate it.
+// A missed service opportunity expires at the next release or the window end.
+void replay_background(Prepared& engine,const Goal& g,const Arrivals& a,Time epoch,Input x,
+                       Input expected,std::span<float> output,ArrivalStats& stats) {
+    const auto end=epoch+Ns(a.horizon);
+    for (auto offset:a.background) {
+        const auto release=epoch+Ns(offset);
+        const auto due=std::min(end,release+Ns(g.background_period_ns));
+        std::this_thread::sleep_until(release);
+        const auto start=clock::now();
+        stats.observe(ns(start-release));
+        if (start>=due || stats.errors || stats.uncertain) { ++stats.skipped; continue; }
+        ++stats.submitted;
+        try {
+            engine.background(x,output);
+            const double sum=std::accumulate(output.begin(),output.end(),0.);
+            const auto consumed=clock::now();
+            const bool ok=std::isfinite(sum) && matches_reference(output,expected);
+            stats.complete(ok,status::internal,false,false,consumed>=due,consumed<end);
+        } catch (...) {
+            stats.complete(false,status::internal,true,false,false,false);
+        }
+    }
+}
+} // namespace
+
+Window replay_arrivals(Prepared& engine,const Candidate& plan,const Goal& g,const Arrivals& a,
+                       Input x,Input expected,Input bulk_input,Input bulk_expected) {
+    if (!engine.worker || !a.horizon) throw std::logic_error("fixed arrivals require a queued engine");
+    Window w{};
+    w.setup=engine.setup_ns;
+    w.horizon=a.horizon;
+    auto& fg=w.foreground;
+    auto& bg=w.background;
+    struct Pending { Time release; unsigned index; task::SlotTicket ticket; };
+    std::vector<Pending> pending(plan.slots);
+    std::vector<float> y(expected.size()), bulk(g.background ? bulk_expected.size() : 0);
+    std::vector<Count> latencies(g.samples);
+    workload::Recorder recorder({.capacity=std::bit_ceil(g.samples),.async=false});
+    ReleaseGate gate{};
+    warm(engine,g,x,expected);
+    if (g.background) for (unsigned i=0;i<g.warmup;++i) {
+        engine.background(bulk_input,bulk);
+        if (!matches_reference(bulk,bulk_expected)) throw std::runtime_error("background warmup failed");
+    }
+
+    Time epoch;
+    std::latch ready(g.background ? 1 : 0), launch(1);
+    std::jthread caller;
+
+    auto record=[&](unsigned index,Time release,bool delivered) {
+        workload::detail::Ticket ticket(workload::Kind::Inference);
+        if (auto* e=ticket.event) {
+            e->op=1;
+            e->correlation=index+1;
+            e->begin_ns=ns(release.time_since_epoch());
+            e->deadline_ns=g.deadline_ns;
+            e->device=plan.options.device;
+            e->bits=32;
+            e->rows=engine.output.rows;
+            e->columns=engine.output.cols;
+            e->bytes=expected.size_bytes();
+            if (delivered) ticket.success();
+        }
+    };
+    {
+        workload::Scope scope(recorder);
+        if (g.background) caller=std::jthread([&] {
+            ready.count_down();
+            launch.wait();
+            replay_background(engine,g,a,epoch,bulk_input,bulk_expected,bulk,bg);
+        });
+        ready.wait();
+        epoch=clock::now()+std::chrono::microseconds(250);
+        const Time stop=epoch+Ns(a.horizon);
+        launch.count_down();
+        unsigned next=0, collected=0;
+        while (next<g.samples || collected<fg.submitted) {
+            // Offer the entire due burst before polling. A completed but uncollected
+            // ticket still occupies a slot in the actual DeadlineService.
+            if (next<g.samples) {
+                const auto release=epoch+Ns(a.foreground[next]);
+                if (fg.submitted==collected) std::this_thread::sleep_until(release);
+                const auto now=clock::now();
+                if (now>=release) {
+                    const auto index=next++;
+                    const auto due=release+Ns(g.deadline_ns);
+                    fg.observe(ns(now-release));
+                    if (now>=due) {
+                        ++fg.skipped;
+                        record(index,release,false);
+                        continue;
+                    }
+                    auto id=gate.submit(*engine.worker,{due},x,release,
+                                        g.mode==Mode::strict ? g.period_ns : 0,g.burst);
+                    if (id) {
+                        pending[fg.submitted%plan.slots]={release,index,*id};
+                        ++fg.submitted;
+                    } else {
+                        fg.reject(id.error().reason);
+                        record(index,release,false);
+                    }
+                    continue;
+                }
+            }
+            auto done=engine.worker->try_take();
+            if (!done) {
+                if (done.error()!=status::busy) throw std::runtime_error("arrival worker unavailable");
+                std::this_thread::yield();
+                continue;
+            }
+            const auto& p=pending[collected++%plan.slots];
+            if (p.ticket!=done->ticket) throw std::runtime_error("out-of-order arrival completion");
+            bool ok=false;
+            auto consumed=clock::now();
+            if (done->outcome && !done->uncertain) {
+                auto values=done->outcome->values();
+                if (values.size()==y.size()) {
+                    std::ranges::copy(values,y.begin());
+                    const double sum=std::accumulate(y.begin(),y.end(),0.);
+                    consumed=clock::now();
+                    ok=std::isfinite(sum) && matches_reference(y,expected);
+                }
+            }
+            if (ok) latencies[fg.delivered]=std::max<Count>(1,ns(consumed-p.release));
+            const auto error=done->outcome ? status::internal : done->outcome.error().reason;
+            fg.complete(ok,error,done->uncertain,done->late,consumed>=p.release+Ns(g.deadline_ns),consumed<stop);
+            record(p.index,p.release,ok);
+        }
+    }
+    if (caller.joinable()) caller.join();
+    std::this_thread::sleep_until(epoch+Ns(a.horizon));
+    w.elapsed=ns(clock::now()-epoch);
+    const auto& summary=recorder.finish();
+    if (summary.recorded!=g.samples || summary.dropped || summary.failed!=g.samples-fg.delivered)
+        throw std::runtime_error("incomplete scheduled workload events");
+    w.seen=fg.offered;
+    w.bulk=bg.within_window;
+    w.misses=w.seen-fg.on_time;
+    if (!fg.balanced() || !bg.balanced() || fg.offered!=g.samples || bg.offered!=a.background.size())
+        throw std::runtime_error("incomplete scheduled arrival accounting");
+    if (fg.delivered) {
+        latencies.resize(fg.delivered);
+        std::ranges::sort(latencies);
+        auto q=[&](Count p){ return latencies[(latencies.size()*p-1)/1000]; };
+        w.p50=q(500); w.p95=q(950); w.p99=q(990); w.p999=q(999); w.maximum=latencies.back();
+    }
+    const bool progress=g.min_background_per_second ?
+        bg.meets_rate(g.min_background_per_second,a.horizon) : bg.within_window==bg.offered;
+    w.passed=!w.misses && (!g.latency_ns || w.p99<=g.latency_ns) && progress && !bg.errors && !bg.uncertain;
+    return w;
+}
+} // namespace axon::inference::detail

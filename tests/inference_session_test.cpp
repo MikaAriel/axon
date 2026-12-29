@@ -130,6 +130,42 @@ void shared_capacity(const Fixture& f) {
     check(pool->usage().instance_credits==0);
     check(!Session::prepare(f.path,goal).queued());
 }
+void scheduled(const Fixture& f) {
+    Goal g{.mode=Mode::strict,.deadline_ns=1'000'000'000,.period_ns=40'000'000,
+           .concurrency=2,.samples=2,.burst=2};
+    auto s=Session::prepare(f.path,g);
+    check(s.explain().contains(R"("qualified":true)"));
+    auto epoch=axon::clock::now();
+    check(s.try_submit_at(epoch+10s,input).error().reason==status::invalid);
+    check(s.try_submit_at(epoch-2s,input).error().reason==status::expired);
+    no_allocations([&] {
+        auto first=s.try_submit_at(epoch,input);
+        auto second=s.try_submit_at(epoch,input);
+        check(first && second);
+        check(s.try_submit_at(epoch,input).error().reason==status::denied);
+        check(take(s).ticket==*first);
+        check(take(s).ticket==*second);
+        check(s.try_submit_at(epoch,input).error().reason==status::denied);
+    });
+    std::this_thread::sleep_until(epoch+40ms);
+    check(s.try_submit_at(epoch+40ms,input).has_value());
+    check(take(s).outcome.has_value());
+
+    g.burst=3;
+    g.samples=3;
+    try {
+        (void)Session::prepare(f.path,g);
+        check(false);
+    } catch (const NotQualified& e) {
+        check(e.explain().contains(R"("qualified":false)"));
+        check(e.explain().contains(R"("selected":null)"));
+        check(e.explain().contains(R"("offered":3)"));
+    }
+    g.slot_bytes=1;
+    rejects<NotQualified>([&]{Session::prepare(f.path,g);});
+    g.background_period_ns=1;
+    rejects<std::invalid_argument>([&]{Session::prepare(f.path,g);});
+}
 void strict(const Fixture& f) {
     Goal g{.mode=Mode::strict,.deadline_ns=1,.samples=2};
     rejects<std::runtime_error>([&] { Session::prepare(f.path,g); });
@@ -154,4 +190,5 @@ int main() {
     auto lease=queued(f);
     check(std::ranges::equal(lease.values(),answer));
     strict(f);
+    scheduled(f);
 }

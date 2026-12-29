@@ -17,6 +17,9 @@ For the [Session planner measurements](session.md), use `session.py`.
 This checks the actual installed runner, all three modes and a competing
 caller during calibration.
 
+Use [fixed-arrival replay](arrivals.md) to check a deadline and period,
+including bursts, rejected offers and a background throughput requirement.
+
 ## Reproduce on CPU
 
 Use a C++23 compiler, CMake, OpenSSL development files and a Python environment

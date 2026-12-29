@@ -25,7 +25,8 @@ struct Session::State {
     detail::Decision d;
     std::thread::id owner=std::this_thread::get_id();
     std::uint64_t deadline,period;
-    Time next{};
+    detail::ReleaseGate gate{};
+    unsigned burst;
     unsigned pending{};
     std::vector<Stamp> submitted;
     // No resizing or I/O on the producer. Report overflow, never overwrite.
@@ -33,7 +34,7 @@ struct Session::State {
     std::uint64_t seen{},refused{},misses{},uncertain{};
     State(detail::Decision decision,const Goal& g)
         : d(std::move(decision)), deadline(g.deadline_ns),
-          period(g.mode==Mode::strict ? g.period_ns : 0), submitted(d.slots), events(4096) {}
+          period(g.mode==Mode::strict ? g.period_ns : 0), burst(g.burst), submitted(d.slots), events(4096) {}
     bool producer() const noexcept { return owner==std::this_thread::get_id(); }
     Time due(Time start) const noexcept { return deadline ? start+Ns(deadline) : Time::max(); }
     bool record(Stamp stamp,bool failed,bool unknown=false,std::uint64_t queue=0) noexcept {
@@ -83,21 +84,21 @@ result<task::SlotTicket> Session::try_submit(Input x) noexcept {
     return try_submit(context{Time::max()},x);
 }
 result<task::SlotTicket> Session::try_submit(const context& ctx,Input x) noexcept {
+    return submit(clock::now(),ctx,x);
+}
+result<task::SlotTicket> Session::try_submit_at(Time arrival,Input x) noexcept {
+    if (arrival<Time{} || arrival>clock::now() || !state_->deadline) return reject(status::invalid);
+    return submit(arrival,context{Time::max()},x);
+}
+result<task::SlotTicket> Session::submit(Time start,const context& ctx,Input x) noexcept {
     auto& s=*state_;
-    if (!s.producer()) return reject(status::invalid);
+    if (!s.producer() || !valid(x,input().size())) return reject(status::invalid);
     if (!queued()) return reject(status::unavailable);
-    const auto start=clock::now();
     const auto deadline=std::min(ctx.deadline,s.due(start));
-    if (!valid(x,input().size())) return reject(status::invalid);
-    if (s.period && start<s.next && start<deadline && !ctx.stop.stop_requested()) {
-        ++s.refused;
-        return reject(status::denied);
-    }
-    auto ticket=s.d.prepared->worker->try_submit({deadline,ctx.stop},x);
+    auto ticket=s.gate.submit(*s.d.prepared->worker,{deadline,ctx.stop},x,start,s.period,s.burst);
     if (ticket) {
         s.submitted[ticket->index]={start,deadline};
         ++s.pending;
-        if (s.period) s.next=start+Ns(s.period);
     } else ++s.refused;
     return ticket;
 }

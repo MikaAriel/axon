@@ -42,7 +42,7 @@ bool product(const Model& m) {
     return m.nodes.size()==1 && m.weights.size()==1 && n.op==mm && n.a==0 && n.b==1;
 }
 bool queued(const Goal& g) {
-    return g.async || g.concurrency>1 || g.mode==Mode::strict || g.affinity;
+    return g.fixed_arrivals() || g.async || g.concurrency>1 || g.mode==Mode::strict || g.affinity;
 }
 Profile profile(const Goal& g) {
     return g.mode==Mode::throughput ? Profile::throughput : Profile::latency;

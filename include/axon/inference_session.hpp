@@ -1,6 +1,8 @@
 #pragma once
 #include "inference_rt.hpp"
 #include <iosfwd>
+#include <stdexcept>
+#include <utility>
 
 namespace axon::inference {
 enum class Mode { throughput, latency, strict };
@@ -22,6 +24,20 @@ struct Goal {
     std::shared_ptr<ResourcePool> cpu_pool{}, cuda_pool{};
     // Assertions from an external policy. Never force a losing route.
     std::string require_key{}, require_route{};
+    // A deadline and period enable fixed arrivals. samples counts individual
+    // requests, including a partial last burst. The default background floor
+    // requires all scheduled background results inside the observation window.
+    unsigned burst{1}, repeats{2};
+    std::uint64_t background_period_ns{}, min_background_per_second{};
+    [[nodiscard]] bool fixed_arrivals() const noexcept { return deadline_ns && period_ns; }
+};
+
+class NotQualified : public std::runtime_error {
+    std::string report_;
+public:
+    NotQualified(std::string reason,std::string report)
+        : std::runtime_error(std::move(reason)),report_(std::move(report)) {}
+    [[nodiscard]] const std::string& explain() const noexcept { return report_; }
 };
 
 class Session {
@@ -41,6 +57,9 @@ public:
     void run(std::span<const float>, std::span<float>);
     [[nodiscard]] result<task::SlotTicket> try_submit(std::span<const float>) noexcept;
     [[nodiscard]] result<task::SlotTicket> try_submit(const context&,std::span<const float>) noexcept;
+    // Preserve the original release when a producer wakes up late.
+    [[nodiscard]] result<task::SlotTicket> try_submit_at(clock::time_point arrival,
+                                                        std::span<const float>) noexcept;
     [[nodiscard]] std::expected<DeadlineCompletion,status> try_take() noexcept;
     [[nodiscard]] result<void> cancel(task::SlotTicket) noexcept;
     void background(std::span<const float>, std::span<float>);
@@ -48,6 +67,8 @@ public:
     [[nodiscard]] std::string explain() const;
     void write_trace(std::ostream&) const;
 private:
+    [[nodiscard]] result<task::SlotTicket> submit(clock::time_point, const context&,
+                                                 std::span<const float>) noexcept;
     struct State;
     explicit Session(std::unique_ptr<State>);
     std::unique_ptr<State> state_;
