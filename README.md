@@ -24,6 +24,7 @@
   <a href="#빠른-시작">빠른 시작</a> ·
   <a href="#python과-numpy-연동">Python</a> ·
   <a href="#라이브러리-구조">라이브러리 구조</a> ·
+  <a href="#axon-inference">모델 추론</a> ·
   <a href="#메모리-구조와-명령-순서">메모리와 실행 순서</a> ·
   <a href="#cuda-데이터-이동">CUDA</a> ·
   <a href="#공동-연산과-분산-실행">공동 연산과 분산 실행</a> ·
@@ -196,11 +197,160 @@ for weights in ((1, 2, 3), (3, 2, 1)):
 | [메모리](include/axon/memory.hpp) | `Pool`, `Arena`, `Frame` | 크기별 블록 사전 할당, 객체와 프레임 재사용, 스레드 간 일괄 반환 |
 | [수치 연산](include/axon/numeric.hpp) | `NumericPlan`, `NumericBatchPlan` | 행렬·벡터 곱과 행렬곱(자체 SIMD 커널, OpenBLAS, oneMKL), 실수·복소수 FFT와 역변환(자체 커널, oneMKL) |
 | [배열과 그래프](docs/arrays.ko.md) | `ArrayContext`, `ArrayPlan` | CPU·CUDA 배열 관리, 고정 호스트 메모리와 GPU 메모리 할당, 연산 간 중간 버퍼 재사용 |
+| [모델 추론](#axon-inference) | `inference::Engine`, `inference::Session`, `inference::TensorRTSlot` | 정적 모델 준비, 장치별 실행 계획 검증, 전송과 마감 관리 |
 | [실시간 작업](docs/rt-slots.ko.md) | `PeriodicTimer`, `SlotWorker` | 주기 실행, 고정 슬롯으로 작업 제출과 완료 회수, CPU 고정과 메모리 잠금 |
 | [로컬 통신](docs/local-pipeline.ko.md) | `LocalPeer`, `SlotHub` | 프로세스 내부 작업자와 메시지 큐, 프로세스 간 공유 메모리 슬롯 |
 | [네트워크](include/axon/net.hpp) | `Peer`, `Server` | Unix 도메인 소켓, 공유 메모리, gRPC와 상호 TLS, mDNS 서비스 탐색, 선택적 RDMA 전송 |
 | [데이터베이스](docs/database.ko.md) | `db::Pool`, `db::Statement`, `db::Worker` | 연결 풀, 트랜잭션, 준비문, 배치 쓰기, 커서와 고정 슬롯 작업자 |
 | [C 인터페이스](include/axon/runtime.h) | `axon_runtime`, `axon_buffer_pool` | 런타임과 [메모리](include/axon/memory.h), [수치 연산](include/axon/numeric.h), [배열](include/axon/array.h)용 C API |
+
+<a id="모델-추론과-메모리-재사용"></a>
+
+## AXON Inference
+
+**고정된 FP32 모델을 한 번 준비하고 입력만 바꿔 실행합니다.** GPU가 없는 Linux 장비에서는 CPU SDK만 설치하면 됩니다. PyTorch 모델은 변환 환경에서 AXIR로 내보냅니다. 추론 호스트에는 Python과 PyTorch가 필요 없습니다. C++ 실행 파일은 학습을 수행하지 않습니다.
+
+| 가지고 있는 모델 | 시작점 | 준비하는 자원 |
+|---|---|---|
+| 정적 PyTorch 모델 | [`torch.export` → AXIR v1](docs/inference.md#what-converts) · [고차원 중간 텐서](docs/inference.md#packed-tensor-graphs) | 변환기가 가중치와 연산을 저장합니다. 로더는 버전·형상·자료형·stride를 검사하고 가중치가 포함된 페이로드의 SHA-256을 확인합니다. |
+| AXIR 파일과 예시 입력 또는 형상 | [`Session::prepare`](include/axon/inference_session.hpp) · [`axon_infer_session`](docs/inference-session.ko.md) | 장치와 부하에 맞춰 실행 계획을 비교하고 가중치, 중간 버퍼와 요청 슬롯을 확보합니다. |
+| 실행 설정을 직접 정한 AXIR | [`Engine::load`](include/axon/inference.hpp) · [`axon_infer`](docs/inference.md#c-api) | CPU 또는 지정 CUDA 장치에서 같은 실행 계획과 메모리를 반복 사용합니다. |
+| 신뢰하는 TensorRT 10 엔진과 SHA-256 | [`TensorRTSlot::load`](include/axon/inference_tensorrt.hpp) · [`axon_infer_trt`](docs/inference-tensorrt.ko.md) | 별도 모듈에서 입력·출력 주소, 실행 컨텍스트, 스트림과 작업 공간을 고정합니다. |
+
+AXIR 입출력은 연속된 행 우선 FP32 행렬 한 개씩입니다. 행렬곱, bias, 활성화, 원소별 연산, 행별 축약, softmax, LayerNorm과 제한된 단일 헤드 attention을 지원합니다. `export_packed`는 일부 1~4차원 중간 텐서와 배치 행렬곱을 변환합니다. 동적 형상, 다중 출력과 지원하지 않는 연산은 거부합니다. ONNX는 ORT 비교나 TensorRT 엔진 생성에 사용하며 AXIR 로더에서는 읽지 않습니다.
+
+### CPU에서 첫 모델 실행하기
+
+<details>
+<summary>저장소 루트에서 SDK 빌드, 예제 모델 변환, 결과 검증까지</summary>
+
+Linux에서 CMake 3.20 이상, C++23 컴파일러와 OpenSSL 개발 파일을 준비합니다. 아래 예제는 NumPy와 PyTorch가 설치된 변환 환경에서 실행합니다.
+
+```sh
+cmake -S . -B build-infer -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+  -DAXON_WITH_INFERENCE=ON -DAXON_WITH_BULK=OFF -DAXON_WITH_CUDA=OFF \
+  -DAXON_WITH_TBB=OFF -DAXON_WITH_OPENBLAS=OFF -DAXON_WITH_ONEMKL=OFF
+cmake --build build-infer --parallel 2
+cmake --install build-infer --component sdk --prefix "$PWD/build-infer/sdk"
+sdk="$PWD/build-infer/sdk"
+work=$(mktemp -d)
+cd "$work"
+PYTHONPATH="$sdk/share/axon" python3 -B - <<'PY'
+import torch
+from axon_export import export
+
+torch.manual_seed(5)
+model = torch.nn.Sequential(torch.nn.Linear(16, 32), torch.nn.SiLU(),
+                            torch.nn.Linear(32, 8)).eval()
+x = torch.randn(4, 16)
+export(torch.export.export(model, (x,)), "demo.axir")
+x.numpy().astype("<f4").tofile("input.f32")
+model(x).detach().numpy().astype("<f4").tofile("expected.f32")
+PY
+```
+
+설치한 C++ 실행 파일에 모델, 입력과 결과 경로를 전달합니다. 새 출력 파일 이름을 지정하세요. `--profiles`에는 현재 사용자만 접근하는 디렉터리를 사용합니다.
+
+```sh
+profiles=$(mktemp -d)
+"$sdk/bin/axon_infer_session" demo.axir input.f32 output.f32 \
+  --device cpu --cpu-threads 2 --mode latency --profiles "$profiles"
+```
+
+변환 환경에서 모든 출력 원소를 대조할 수 있습니다.
+
+```sh
+python3 -B - <<'PY'
+import numpy as np
+np.testing.assert_allclose(np.fromfile("output.f32", "<f4"),
+                           np.fromfile("expected.f32", "<f4"), atol=1e-5, rtol=1e-4)
+PY
+```
+
+</details>
+
+반복 호출하는 앱은 `find_package(axon CONFIG REQUIRED COMPONENTS inference)`와 `axon::inference`를 사용합니다. 아래 예제는 `demo.axir`이 있는 디렉터리에서 실행합니다. 모델과 출력 공간은 한 번 준비하며, 입력과 출력은 겹치지 않아야 합니다.
+
+```cpp
+#include <axon/inference_session.hpp>
+#include <iostream>
+#include <vector>
+
+int main() {
+    using namespace axon::inference;
+    std::vector<float> x(4 * 16, 1.f);
+    Goal goal{.input={4, 16}, .mode=Mode::latency, .latency_ns=1'000'000};
+    auto session = Session::prepare("demo.axir", x, goal);
+    std::cout << session.explain() << '\n';
+    std::vector<float> y(session.output().size());
+    session.run(x, y);
+    x.front() = 2.f;
+    session.run(x, y);
+}
+```
+
+### 실행 경로와 메모리 선택
+
+- **CPU**는 `NumericPlan`과 `GraphPlan`을 사용합니다. AVX2/FMA 결합, 전치 생략, L2 크기에 맞춘 행 분할과 스레드 수를 [지원하는 형상에서 비교](docs/inference-cpu.ko.md)합니다. 마지막 사용이 끝난 중간 버퍼는 다음 연산에 재사용합니다.
+- **CUDA**는 `ArrayContext`와 `OperatorChain`에서 상주 가중치와 고정 호스트 메모리를 활용합니다. [CUDA Graph 재생, cuBLASLt, 선형층과 bias 결합, add와 정규화 결합, 분할 attention](docs/inference.md#storage-and-execution)에는 각각 적용 조건이 있습니다. `--device auto --cuda-idle`은 사용이 허가된 유휴 GPU 한 장의 전체 UUID를 `CUDA_VISIBLE_DEVICES`로 지정했을 때 CPU와 CUDA를 비교합니다. 장치 조사 실패 시 CPU 사용 사유를 남깁니다. 필수 SM 분할과 [CUDA 전용 참조 검사](docs/inference.md#cuda-only-reference-checks)는 실패하면 거절합니다.
+- **선택과 재검증**은 `prepare`에서 진행합니다. `latency`는 지연과 준비 비용을, `throughput`은 구간 처리량을 비교합니다. `explain()`은 후보별 결과와 탈락 사유를 반환합니다. [프로파일](docs/inference-session.ko.md#프로파일과-계측)은 모델·가중치, 입력, 장치·드라이버, 빌드, 실행 설정과 경합 조건에 묶입니다. 기존 `axon_adaptive.workload_key`와 같은 키를 사용합니다. 조건이 달라지거나 만료되면 재평가합니다. 요청 처리 중에는 고정 크기 추적 버퍼를 쓰고 튜닝과 [CUPTI 수집](benchmarks/inference/packed.md)은 별도 단계에서 수행합니다.
+- **TensorRT**는 `Session`의 자동 후보와 독립적입니다. 정적 2차원 FP32 입출력 한 쌍, 프로파일 하나, 보조 스트림이 없는 엔진을 사용합니다. `run()`은 장치 배열을 직접 연결하고 `run_pinned()`는 H2D, `enqueueV3`, D2H를 같은 스트림에서 처리합니다. 결과를 읽는 동안 덮어쓰기를 막고 완료가 불확실하면 슬롯을 격리합니다.
+
+### 주기 요청과 지연 검증
+
+위 예제와 같은 셸에서 다음 명령을 실행하면 5 ms마다 두 요청을 동시에 보냅니다. 각 요청의 예정 시각부터 5 ms 안에 결과를 소비하는지 검사합니다. `--concurrency`는 미회수 티켓 수의 상한입니다.
+
+```sh
+"$sdk/bin/axon_infer_session" demo.axir input.f32 periodic.f32 \
+  --device cpu --mode strict --deadline-us 5000 --period-us 5000 \
+  --concurrency 2 --burst 2 --samples 128 --repeats 2 --async
+```
+
+`strict`는 예상 처리 시간과 남은 마감을 비교해 접수합니다. [고정 도착 시험](benchmarks/inference/arrivals.md)은 빈 슬롯을 기다리지 않습니다. 모든 예정 요청을 분모에 넣고 제출 지연, 슬롯 부족, 건너뜀, 거부, 만료, 늦은 완료, 완료 여부 불명과 실행 오류를 구분합니다. 같은 전경·배경 도착표로 튜닝과 독립 검증을 나눕니다. 배경 처리량 하한까지 만족하는 후보가 없으면 C++은 `NotQualified` 예외를 던지고 CLI는 종료 코드 2와 `qualified=false`를 반환하며 새 출력 파일을 만들지 않습니다. [비동기 API](docs/inference-latency.ko.md#마감과-소유권)에서는 `try_submit_at`으로 원래 도착 시각을 전달합니다. 취소를 요청한 티켓도 `try_take`로 회수해야 합니다.
+
+<details>
+<summary>모델별 자원 예산, SM 분할과 보장 범위</summary>
+
+- [`ResourcePool`과 `DeadlineService`](docs/inference-latency.ko.md)는 참여하는 모델의 인스턴스 수, 장치·pinned 메모리와 슬롯 사용을 제한합니다. CPU 중간 버퍼는 `--arena-bytes`로, IR 연산당 논리 연산량과 전송 크기는 `--max-work`와 `--max-dma-bytes`로 제한합니다. 드라이버와 라이브러리 내부 할당은 별도로 계측합니다.
+- 단일 고정 가중치 행렬곱은 전경·배경의 실제 SM 수와 스트림 소속을 확인하고 스트림별 cuBLAS 작업 공간을 확보합니다. 배경 DMA는 `chunk_bytes`와 `chunks_per_wait`로 선행 제출량을 제한합니다. 전용 큐, Green Context 또는 분할 전송을 쓰는 경로에서는 [그래프 재생을 허용하지 않습니다](docs/inference-latency.ko.md#실행-경로-선택).
+- Green Context로 SM을 나눠도 L2, HBM, PCIe와 복사 엔진을 공유합니다. 스트림 우선순위는 DMA에 적용되지 않으며 실행 중인 작업을 선점하지 않습니다. `--affinity`는 CPU 고정을, `--require-rt-kernel`은 PREEMPT_RT 확인을 요청합니다. `SCHED_DEADLINE`을 자동으로 적용하지 않습니다. [Triton 언어의 AOT 시험과 NVIDIA Triton Inference Server](docs/inference-latency.ko.md#두-가지-triton의-적용-범위)는 별개이며 자동 실행 경로에 포함하지 않았습니다.
+
+**측정값은 시험한 장비와 부하에서만 유효합니다.** 최악 실행 시간(WCET)을 증명하거나 무제한 경쟁과 장치 오류에서 하드 실시간성을 보장하지 않습니다.
+
+</details>
+
+### 합성 모델 벤치마크
+
+예열 후 지연은 메모리에 준비된 입력부터 호스트에서 전체 출력을 FP64로 합산하기까지 측정했습니다. 표마다 모델과 실행 조건이 다릅니다.
+
+<details>
+<summary>CPU에서 PyTorch, AOTInductor, ONNX Runtime과 비교</summary>
+
+[8 × 64 FP32 MLP 측정 기록](benchmarks/inference/cpu/)은 x86-64 논리 CPU 한 개에서 각 경로를 50회 예열한 뒤 1,000회 측정했습니다. 준비와 첫 호출은 별도 측정값입니다. 모델 변환 비용은 제외합니다.
+
+| 실행 경로 | 준비 ms | 첫 호출 ms | p50 µs | p95 µs | p99 µs |
+|---|---:|---:|---:|---:|---:|
+| PyTorch eager | 6.832 | 1.122 | 142.130 | 172.554 | 196.786 |
+| `torch.compile` | 2206.880 | 15696.802 | 222.274 | 257.753 | 278.280 |
+| AOTInductor | 7550.667 | 1.136 | 114.985 | 139.336 | 151.496 |
+| ONNX Runtime | 10.408 | 0.960 | 42.509 | 56.066 | 62.521 |
+| AXON 기본 | 4.714 | 0.027 | 17.409 | 18.404 | 26.890 |
+| AXON 결합 | 5.737 | 0.013 | 11.051 | 11.116 | 18.904 |
+
+실행 시간에는 C++ CLI와 Python API 각각의 호출 비용과 C++ 또는 NumPy의 합산 비용이 포함됩니다. [기본 비교](benchmarks/inference/cpu/README.md)는 한 순서로 진행했고 AXON 결합은 별도 실행했습니다. 이 수치를 GPU나 다른 모델의 성능으로 일반화할 수 없습니다.
+
+</details>
+
+| 실험과 조건 | 기준 p50 | 후보 p50 |
+|---|---:|---:|
+| [CPU 그룹 행렬곱](benchmarks/inference/grouped.md) 6 × 5 × 64, 전치 생략 | 25.04~25.06 µs | 13.64~13.66 µs |
+| CPU 그룹 행렬곱 2 × 64 × 64, 전치 생략 | 199.27~199.34 µs | 240.04~241.66 µs |
+| [TensorRT 10.13.3 합성 MLP](docs/inference-tensorrt.ko.md#합성-모델-실측) 6 × 32, RTX A4000 | 31.03~36.85 µs | 20.23~22.00 µs |
+| 같은 MLP, RTX PRO 4000 Blackwell | 31.06~31.44 µs | 15.07~15.13 µs |
+
+CPU 실험에서 전치 버퍼는 각각 1,280 B와 16,384 B 줄었고 두 번째 형상에서는 지연이 늘었습니다. TensorRT는 동일한 엔진에서 입출력 각 768 B를 유지하고 단계별 동기화를 마지막 한 번으로 줄였습니다. [GPU 상주 실행 시간](benchmarks/inference/tensorrt-synthetic.csv)은 호스트 전송과 합산을 제외한 별도 측정값입니다.
+
+[고정 도착 36개 조건](benchmarks/inference/arrivals-gpu.md)에서는 CPU·SM86·SM120에서 두 슬롯에 한 번에 1~2건을 보낸 24개 조건이 통과했습니다. 3건을 동시에 보낸 12개 조건은 모두 탈락했습니다. 각 128건 중 42건이 슬롯 부족으로 처리되지 않았습니다. [재현 절차](benchmarks/inference/)에서 준비 시간, p99.9, 최대 지연, 메모리, 마감 미달과 배경 처리량의 측정 범위를 확인하세요.
 
 ## 메모리 구조와 명령 순서
 
@@ -325,23 +475,6 @@ out[8]    ←  storeu(s2)
 
 </details>
 
-### 모델 추론과 메모리 재사용
-
-정적 FP32 모델은 [AXIR로 변환](docs/inference.md)한 뒤 Python 없이 실행할 수 있습니다. GPU가 없는 장비에서는 CPU 전용 SDK를 사용하세요. `Session`은 같은 입력을 기준으로 실행 후보와 준비 비용을 비교하고 선택 이유를 JSON으로 반환합니다.
-
-```sh
-axon_infer_session model.axir input.f32 result.f32 --device cpu --cpu-threads 2
-```
-
-작은 그룹 행렬곱에서는 입력에서 만들어진 K를 전치 버퍼에 복사하지 않고 원래 배치로 읽을 수 있습니다. [합성 attention 실험](benchmarks/inference/grouped.md)에서 형상에 따라 결과가 달랐습니다. 아래는 AVX2/FMA CPU 한 스레드에서 전체 결과를 합산할 때까지 측정한 두 구간의 p50입니다.
-
-| 그룹 × 토큰 × 폭 | 기본 경로 | 전치 생략 후보 | 절약한 임시 버퍼 |
-| --- | --- | --- | --- |
-| 6 × 5 × 64 | 25.04~25.06 µs | 13.64~13.66 µs | 1,280 B |
-| 2 × 64 × 64 | 199.27~199.34 µs | 240.04~241.66 µs | 16,384 B |
-
-[선택적 TensorRT 10 실행기](docs/inference-tensorrt.ko.md)는 AXON 장치 배열을 엔진의 입력과 출력에 직접 연결합니다. `run_pinned`는 입력 전송, 추론, 출력 전송을 같은 스트림에 제출하고 마지막에 동기화합니다. [합성 FP32 MLP 실측](docs/inference-tensorrt.ko.md#합성-모델-실측)에서 전송량을 유지한 채 동기화를 줄이면 전체 결과를 합산하기까지의 p50이 A4000에서는 31.03~36.85 µs에서 20.23~22.00 µs로, RTX PRO 4000 Blackwell에서는 31.06~31.44 µs에서 15.07~15.13 µs로 줄었습니다. 이 폐루프 측정은 주기 요청의 마감 준수를 검증하지 않습니다.
-
 ### CUDA 데이터 이동
 
 CUDA 빌드에서 CPU와 GPU를 자동으로 비교하려면 `device="auto"`를 지정합니다. [`ArrayContext::tune()`](docs/arrays.ko.md)은 호스트 입력의 전송·동기화 비용을 포함해 비교합니다. `copy_never`는 AXON이 복사해야 하는 계획을 거부합니다.
@@ -443,8 +576,10 @@ add_subdirectory(axon)
 | `AXON_WITH_TBB`, `AXON_WITH_OPENBLAS`, `AXON_WITH_ONEMKL` | `AUTO` | 사용 가능한 배치 병렬화·수치 연산 모듈 탐색 |
 | `AXON_WITH_ARMV6_TILES` | `OFF` | ARMv6 전용 연속 정방 행렬곱 타일 커널 (16³, 32³, 64³) |
 | `AXON_WITH_AVX512` | `ON` | x86-64의 AVX-512F 행렬곱 커널과 보정 후보 포함 |
+| `AXON_WITH_INFERENCE` | `OFF` | [AXIR 추론 SDK와 CLI](#axon-inference). OpenSSL Crypto 필요 |
+| `AXON_WITH_TENSORRT` | `OFF` | [TensorRT 10 실행기](docs/inference-tensorrt.ko.md). INFERENCE·CUDA·CUDA_OPS와 TensorRT 헤더 및 라이브러리 필요 |
 | `AXON_WITH_CUDA` | `OFF` | [CUDA 드라이버, cuBLAS, cuFFT](docs/cuda-engine.ko.md) |
-| `AXON_WITH_CUDA_OPS` | `OFF` | CUDA 빌드에서 NVRTC로 [행 연산과 배치 행렬곱 18종](include/axon/abi/operators.h)을 컴파일 |
+| `AXON_WITH_CUDA_OPS` | `OFF` | CUDA 빌드에서 NVRTC로 [행 연산, 배치 행렬곱과 텐서 변환](include/axon/abi/operators.h)을 컴파일 |
 | `AXON_WITH_PCIE` | `OFF` | 64비트 Linux의 실험용 CUDA 전송 슬롯. `AXON_WITH_GDRCOPY`와 `AXON_WITH_CUDA_BATCH_COPY`는 별도 옵션 |
 | `AXON_WITH_HETEROGENEOUS` | `OFF` | `axon::heterogeneous` 행 분할과 상주 메모리. GPU 분할 어텐션은 CUDA와 CUDA_OPS 필요 |
 | `AXON_WITH_ADAPTIVE` | `OFF` | C++ [워크로드 이벤트](docs/adaptive-events.ko.md). [CUPTI](docs/adaptive-activity.ko.md)는 `AXON_ADAPTIVE_WITH_CUPTI`로 별도 활성화 |
@@ -477,6 +612,8 @@ C에서는 `AXON_RUNTIME_OPTIONS_INIT`으로 옵션을 초기화하고 `axon_run
 | [NVIDIA Tesla V100-SXM2-16GB](benchmarks/execution/xeon-e5-2696-v4-kvm-v100/) | Linux · CUDA 12.6 | 고정 호스트 메모리, GPU 상주 배열, cuBLAS, 그래프 재생 |
 | [NVIDIA GeForce RTX 2080 Ti](benchmarks/execution/xeon-e5-2696-v4-kvm-2080ti/) | KVM · Linux · CUDA | 장치 배열, 고정·매핑 메모리, 그래프 실행과 행 분할 |
 | [NVIDIA RTX A4000 × 2 · RTX PRO 4000 Blackwell](benchmarks/python-fleet-20261227/) | Linux · CUDA | GPU별 Python 연동, [일부 장치의 GDRCopy](benchmarks/pcie-20261228/README.md), [Fabric과 NCCL](benchmarks/fabric-20261228/README.md) |
+
+추론 전용 검증에서는 [고정 도착과 SM 분할](benchmarks/inference/arrivals-gpu.md), [TensorRT 슬롯](docs/inference-tensorrt.ko.md#합성-모델-실측)을 SM86과 SM120에서 실행했습니다. V100과 2080 Ti의 기존 배열 시험과 [CUDA 12.6 오프라인 커널 컴파일](benchmarks/inference/cpu/cuda-compile.json)만으로는 두 장치에서 추론 엔진의 동작이나 성능을 확인할 수 없습니다.
 
 [QEMU 기능 시험](benchmarks/runtime.ko.md)에서는 Arm Cortex-A7·Cortex-A53과 x86 `Nehalem`·`max` 모델로 명령어 감지와 실행 경로 선택을 확인했습니다. 실물 장치의 성능은 별도로 측정해야 합니다.
 

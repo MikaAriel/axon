@@ -25,6 +25,7 @@
   <a href="#python-と-numpy-の連携">Python</a> ·
   <a href="#ライブラリの構成">ライブラリの構成</a> ·
   <a href="#メモリ構成と命令の実行順序">メモリと実行順序</a> ·
+  <a href="#モデル推論とメモリの再利用">モデル推論</a> ·
   <a href="#cuda-のデータ転送">CUDA</a> ·
   <a href="#協調計算と分散実行">協調計算と分散実行</a> ·
   <a href="#ビルド">ビルド</a> ·
@@ -45,6 +46,9 @@
 |---|---|---|
 | 毎回異なる NumPy 配列で同じ式を計算する | [`rt.prepare(lambda x, w: x @ w, …)`](#python-と-numpy-の連携) | 演算順序、作業領域、定数に指定した値 |
 | 同じ配列の入力値だけを更新する | [`rt.prepare_matmul`](#固定バッファと-fft)、`rt.prepare_chain` | 入出力のバインディングと中間バッファ |
+| 静的な FP32 モデルを C++ で実行する | [推論 SDK の使い方](#モデル推論とメモリの再利用)・[AXIR への変換](docs/inference.md) | 常駐する重み、最後の読み出し後に再利用する作業領域 |
+| 目標遅延に応じて実行経路を選ぶ | [`Session` の準備と検証](docs/inference-session.ko.md)・[リソースと期限の管理](docs/inference-latency.ko.md) | デバイス別プロファイル、固定スロット |
+| TensorRT エンジンを実行する | [`TensorRTSlot` と転送の比較](docs/inference-tensorrt.ko.md) | 固定した GPU アドレスとページロック済みの入出力 |
 | C++ でフレームを周期的に処理する | [`Runtime::prepare_gemv`](#cpp-sdk)、[`SlotWorker`](docs/rt-slots.ko.md) | 数値計算の実行計画、固定スロット、メモリプール |
 | 重みを GPU に常駐させて入力を入れ替える | [`rt.prepare_cuda_slots`](#cuda-のデータ転送) | GPU 配列、転送バッファ、実行ストリーム |
 | プロセス間やサーバー間でリクエストを渡す | [`Peer`, `Server`](#転送経路) | リクエスト用スロットと通信チャネル |
@@ -191,6 +195,7 @@ for weights in ((1, 2, 3), (3, 2, 1)):
 | [メモリ](include/axon/memory.hpp) | `Pool`, `Arena`, `Frame` | サイズ別のブロック事前確保、オブジェクトとフレームの再利用、スレッド間での一括返却 |
 | [数値計算](include/axon/numeric.hpp) | `NumericPlan`, `NumericBatchPlan` | 行列ベクトル積と行列積（組み込み SIMD カーネル、OpenBLAS、oneMKL）、実数・複素数の FFT と逆変換（組み込みカーネル、oneMKL） |
 | [配列と計算グラフ](docs/arrays.ko.md) | `ArrayContext`, `ArrayPlan` | CPU・CUDA 配列の管理、ページロックされたホストメモリと GPU メモリの確保、演算間での中間バッファの再利用 |
+| [モデル推論](docs/inference.md) | [`Engine`](include/axon/inference.hpp), [`Session`](include/axon/inference_session.hpp) | AXIR の検証、CPU・CUDA 候補の実測と選択、リクエストの受付制御 |
 | [リアルタイム処理](docs/rt-slots.ko.md) | `PeriodicTimer`, `SlotWorker` | 周期実行、固定スロットを使ったタスクの投入と結果の回収、CPU の固定、メモリのロック |
 | [ローカル通信](docs/local-pipeline.ko.md) | `LocalPeer`, `SlotHub` | プロセス内のワーカーとメッセージキュー、プロセス間で共有するメモリスロット |
 | [ネットワーク](include/axon/net.hpp) | `Peer`, `Server` | Unix ドメインソケット、共有メモリ、相互 TLS 認証による gRPC 通信、mDNS によるサービス探索、オプションの RDMA 転送 |
@@ -320,6 +325,31 @@ out[8]    ←  storeu(s2)
 
 </details>
 
+### モデル推論とメモリの再利用
+
+信頼できる `torch.export` モデルを [AXIR に変換](docs/inference.md#run-a-synthetic-model)すると、実行時に Python や PyTorch は不要です。対象は固定形状の FP32 推論です。学習や動的形状には対応せず、未対応の演算は拒否します。
+
+OpenSSL の開発用ヘッダーを用意し、リポジトリのルートで CPU 版 SDK をビルドします。下の実行例ではリンク先の合成モデル `demo.axir` と入力 `input.f32` を使います。出力には新しいファイル名を指定してください。
+
+```sh
+cmake -S . -B build-infer -DCMAKE_BUILD_TYPE=Release -DAXON_WITH_BULK=OFF -DAXON_WITH_INFERENCE=ON
+cmake --build build-infer --parallel 2
+cmake --install build-infer --prefix "$PWD/sdk" --component sdk
+sdk/bin/axon_infer_session demo.axir input.f32 result.f32 --device cpu --cpu-threads 2 --mode latency
+sdk/bin/axon_infer_session demo.axir input.f32 strict.f32 --device cpu --mode strict \
+  --deadline-us 10000 --period-us 2000 --concurrency 2 --burst 2 --async
+```
+
+C++ では `axon::inference` をリンクします。`Engine::load` で準備したモデルを `run` で繰り返し実行できます。経路を選ぶ場合は `Session::prepare` を使います。`latency` は遅延、`throughput` は処理量を重視し、`strict` は期限までの残り時間に応じて受付を制限します。`Session::explain()` は選択理由と除外理由を JSON で返します。
+
+**CPU と CUDA**　[CPU 版](docs/inference-cpu.ko.md)は形状に応じて行分割やスレッド数を比較します。[合成アテンションの実測](benchmarks/inference/grouped.md)では、AVX2/FMA の 1 スレッドで入力から得た K の転置コピーを省きました。出力全体の FP64 合計までの p50 は、6 グループ × 5 トークン × 幅 64 で 25.04～25.06 µs から 13.64～13.66 µs に短縮しました。2 × 64 × 64 では一時領域を 16,384 バイト節約できても、199.27～199.34 µs から 240.04～241.66 µs に延びました。
+
+CUDA 版の `Session` では、利用が許可された空き GPU 1 台の完全な UUID を `CUDA_VISIBLE_DEVICES` に指定し、`--device auto --cuda-idle` を使います。条件に合う演算の融合や CUDA Graph の再生を実測します。再生はキューワーカー、分割転送、Green Context と併用できません。SM を分割しても L2、HBM、PCIe は共有されます。
+
+**TensorRT**　[オプションの実行器](docs/inference-tensorrt.ko.md)は、別途取得した SHA-256 で検証したエンジンを使います。入出力は静的な 2 次元 FP32 配列が各 1 個です。`run_pinned` は入力転送、推論、出力転送を同じストリームに投入し、最後に 1 回同期します。[合成 FP32 MLP](benchmarks/inference/tensorrt-synthetic.csv) で転送量を固定し、各段階で同期する場合と比較しました。出力全体の合計までの p50 は RTX A4000 で 31.03～36.85 µs から 20.23～22.00 µs に、RTX PRO 4000 Blackwell で 31.06～31.44 µs から 15.07～15.13 µs に短縮しました。TensorRT の実機検証は SM86 と SM120 で行い、SM70 と SM75 は未検証です。
+
+**周期リクエストの検証**　上の閉ループ測定とは別に、AXIR の `Session` に期限と周期を指定すると、[予定時刻を固定した試験](benchmarks/inference/arrivals.md)を実行します。予定時刻から結果の消費までを測り、満杯や拒否を含む全件を集計します。選択用の測定後に同じ到着予定を再検証し、条件を満たす経路がなければ CLI は `qualified=false` と終了コード 2 を返します。[CPU と GPU の合成行列積試験](benchmarks/inference/arrivals-gpu.md)では、2 スロットに同時に 3 件を送ると 128 件中 42 件が満杯で受け付けられませんでした。合格は測定条件下での結果であり、最悪実行時間やハードリアルタイム性を保証しません。
+
 ### CUDA のデータ転送
 
 CUDA 対応ビルドで CPU と GPU を自動選択するには `device="auto"` を指定します。[`ArrayContext::tune()`](docs/arrays.ko.md) は、ホスト側の入力を転送し同期するコストも含めて比較します。`copy_never` を指定すると、AXON によるコピーが必要な計画を拒否します。
@@ -422,7 +452,9 @@ add_subdirectory(axon)
 | `AXON_WITH_ARMV6_TILES` | `OFF` | ARMv6 向けの連続した正方行列用タイル積 (16³, 32³, 64³) |
 | `AXON_WITH_AVX512` | `ON` | x86-64 で AVX-512F 行列積カーネルと調整候補を組み込む |
 | `AXON_WITH_CUDA` | `OFF` | [CUDA ドライバー、cuBLAS、cuFFT](docs/cuda-engine.ko.md) |
-| `AXON_WITH_CUDA_OPS` | `OFF` | CUDA ビルドで NVRTC を使い、[行演算とバッチ行列積の計 18 種](include/axon/abi/operators.h)をコンパイル |
+| `AXON_WITH_CUDA_OPS` | `OFF` | CUDA ビルドで NVRTC を使い、[行演算、バッチ行列積、テンソル変換](include/axon/abi/operators.h)をコンパイル |
+| `AXON_WITH_INFERENCE` | `OFF` | [静的 FP32 推論 SDK と CLI](docs/inference.md)。CUDA 版では `AXON_WITH_CUDA` と `AXON_WITH_CUDA_OPS` も有効化 |
+| `AXON_WITH_TENSORRT` | `OFF` | [TensorRT 10.4 以降の 10.x](docs/inference-tensorrt.ko.md)。CUDA 版の推論 SDK が必要。SM70 は 10.4 のみ |
 | `AXON_WITH_PCIE` | `OFF` | 64 ビット Linux 用の実験的な CUDA 転送スロット。`AXON_WITH_GDRCOPY` と `AXON_WITH_CUDA_BATCH_COPY` は別途指定 |
 | `AXON_WITH_HETEROGENEOUS` | `OFF` | `axon::heterogeneous` による行分割とメモリ常駐。GPU を使う分割アテンションには CUDA と CUDA_OPS が必要 |
 | `AXON_WITH_ADAPTIVE` | `OFF` | C++ の[ワークロードイベント](docs/adaptive-events.ko.md)。[CUPTI](docs/adaptive-activity.ko.md) は `AXON_ADAPTIVE_WITH_CUPTI` で別途有効化 |
