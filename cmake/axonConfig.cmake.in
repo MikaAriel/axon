@@ -29,6 +29,10 @@ if(@AXON_WITH_BULK@)
         _axon_system_library(ibverbs NAMES ibverbs)
     endif()
 endif()
+if(@AXON_WITH_TENSORRT@)
+    _axon_system_library(nvinfer NAMES nvinfer libnvinfer.so.10
+        HINTS "${AXON_TENSORRT_ROOT}" PATH_SUFFIXES lib64 lib tensorrt_libs)
+endif()
 if(@AXON_WITH_CUDA@)
     _axon_system_library(cuda_driver NAMES cuda libcuda.so.1)
     _axon_system_library(cuda_blas_lib NAMES cublas libcublas.so.12 libcublas.so.13

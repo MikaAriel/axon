@@ -150,7 +150,7 @@ struct Cpu final : Backend {
         Index offset{};
         std::optional<NumericPlan> gemm;
         std::optional<OperatorNode> tail;
-        bool relu{}, vector{};
+        bool relu{}, vector{}, grouped{};
         Input packed_rhs{};
     };
     const Model& model;
@@ -161,7 +161,7 @@ struct Cpu final : Backend {
     std::shared_ptr<CpuPacked> packed;
     std::vector<float> arena, scratch;
     std::optional<task::GraphPlan> graph;
-    Index fused{}, packed_bytes{}, tiled{}, vectors{}, reshape_views{};
+    Index fused{}, packed_bytes{}, tiled{}, vectors{}, grouped{}, reshape_views{};
 
     Cpu(const Model& m, const Options& options, Index rows, std::shared_ptr<CpuPacked> cache)
         : model(m), shapes(m.shapes), values(m.shapes.size()), packed(std::move(cache)) {
@@ -234,7 +234,10 @@ struct Cpu final : Backend {
             if (n.op==mm || n.op==linear) {
                 auto panel=shapes[n.a];
                 panel.rows/=n.batches;
-                step.gemm=product(*rt,panel,shapes[birth]);
+                step.grouped=options.fuse_cpu && n.op==linear && (!n.b || n.b>=first) &&
+                    direct_grouped_supported(n.batches,panel.rows,panel.cols,shapes[birth].cols);
+                if (step.grouped) ++grouped;
+                else step.gemm=product(*rt,panel,shapes[birth]);
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
                 const auto dst=shapes[birth];
                 const bool gemv=n.op==linear && dst.rows==1 && panel.cols%8==0;
@@ -256,7 +259,7 @@ struct Cpu final : Backend {
                     }
                 }
 #endif
-                if (n.op==linear && !step.vector) {
+                if (n.op==linear && !step.vector && !step.grouped) {
                     const auto shape=shapes[n.b];
                     // The same constant may be interpreted with different
                     // batch counts. Cache one layout and use a single panel
@@ -320,6 +323,10 @@ struct Cpu final : Backend {
             const auto a=get(n.a), b=get(n.b);
             auto out=s.result+1==values.size() ? output : Output(arena).subspan(s.offset,result.size());
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+            if (s.grouped) {
+                direct_grouped(a,b,out,n.batches,shape.rows/n.batches,shape.cols,result.cols);
+                continue;
+            }
             if (s.vector) {
                 linear_vector(a.data(),b.data(),get(s.tail->b).data(),out.data(),shape.cols,result.cols,s.relu);
                 continue;
@@ -379,6 +386,7 @@ struct Cpu final : Backend {
         out << R"({"kind":")" << (graph ? "graph_plan" : "cpu") << R"(","fused_pairs":)" << fused
             << R"(,"tiled_linear":)" << tiled
             << R"(,"vector_linear":)" << vectors
+            << R"(,"direct_grouped":)" << grouped
             << R"(,"reshape_views":)" << reshape_views
             << R"(,"packed_weight_bytes":)" << packed_bytes << "}";
         return out.str();

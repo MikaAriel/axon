@@ -47,6 +47,7 @@
 | 고정된 배열에 입력값만 갱신 | [`rt.prepare_matmul`](#고정-버퍼와-fft), `rt.prepare_chain` | 입력·출력 바인딩과 중간 버퍼 |
 | 정적 FP32 모델을 C++로 추론 | [`inference::Engine`과 AXIR 변환](docs/inference.md) · [정적 텐서 변환과 CUDA 참조 검증](docs/inference.md#packed-tensor-graphs) · [재현 벤치마크](benchmarks/inference/) | 상주 가중치, 마지막 사용 시점에 맞춰 재사용하는 버퍼 |
 | GPU 없이 CPU로 모델 실행 | [CPU 실행·선택 기준과 TensorRT 연동 설계](docs/inference-cpu.ko.md) · [합성 실험](benchmarks/inference/cpu_tiles.py) | 단일 입력 내적, 캐시 크기에 맞춘 행 분할, 스레드 상한 |
+| TensorRT 엔진을 C++에서 실행 | [TensorRT 슬롯과 전송 비교](docs/inference-tensorrt.ko.md) | 고정 장치 주소, pinned 입력·출력, 완료 후 결과 공개 |
 | 모델별 자원과 요청 마감 관리 | [실행 계약과 전용 슬롯](docs/inference-latency.ko.md) · [단독·혼합 부하 시험](benchmarks/inference/latency.md) | SM 분할 검증, 전송 제한, 마감 전 거절 및 결과 수명 관리 |
 | 모델과 목표 지연으로 실행 경로 선택 | [Session 준비·설명·실행](docs/inference-session.ko.md) · [CPU 단독·혼합 측정](benchmarks/inference/session.md) | 장치 조사, 두 구간 실측, 프로파일 재검증, 엄격한 접수 제한 |
 | C++에서 주기적으로 프레임 처리 | [`Runtime::prepare_gemv`](#cpp-sdk), [`SlotWorker`](docs/rt-slots.ko.md) | 수치 연산 계획, 고정 슬롯, 메모리 풀 |
@@ -323,6 +324,23 @@ out[8]    ←  storeu(s2)
 `c0`부터 `c2`까지는 8행에서 같은 열을 모은 벡터입니다. FMA가 없으면 곱셈과 덧셈을 분리합니다. NEON 경로는 4행씩 처리하며, 벡터에 못 채운 나머지 행은 스칼라로 계산합니다. 이 순서는 소스의 데이터 의존성을 보여 줍니다. CPU의 실제 명령 발행 순서는 달라질 수 있습니다.
 
 </details>
+
+### 모델 추론과 메모리 재사용
+
+정적 FP32 모델은 [AXIR로 변환](docs/inference.md)한 뒤 Python 없이 실행할 수 있습니다. GPU가 없는 장비에서는 CPU 전용 SDK를 사용하세요. `Session`은 같은 입력을 기준으로 실행 후보와 준비 비용을 비교하고 선택 이유를 JSON으로 반환합니다.
+
+```sh
+axon_infer_session model.axir input.f32 result.f32 --device cpu --cpu-threads 2
+```
+
+작은 그룹 행렬곱에서는 입력에서 만들어진 K를 전치 버퍼에 복사하지 않고 원래 배치로 읽을 수 있습니다. [합성 attention 실험](benchmarks/inference/grouped.md)에서 형상에 따라 결과가 달랐습니다. 아래는 AVX2/FMA CPU 한 스레드에서 전체 결과를 합산할 때까지 측정한 두 구간의 p50입니다.
+
+| 그룹 × 토큰 × 폭 | 기본 경로 | 전치 생략 후보 | 절약한 임시 버퍼 |
+| --- | --- | --- | --- |
+| 6 × 5 × 64 | 25.04~25.06 µs | 13.64~13.66 µs | 1,280 B |
+| 2 × 64 × 64 | 199.27~199.34 µs | 240.04~241.66 µs | 16,384 B |
+
+[선택적 TensorRT 10 실행기](docs/inference-tensorrt.ko.md)는 AXON 장치 배열을 엔진의 입력과 출력에 직접 연결합니다. `run_pinned`는 입력 전송, 추론, 출력 전송을 같은 스트림에 제출하고 마지막에 동기화합니다. `axon_infer_trt`로 단계별 동기화와 직접 비교할 수 있습니다. 물리 GPU의 성능과 마감 준수는 이 CPU 측정으로 판단할 수 없습니다.
 
 ### CUDA 데이터 이동
 

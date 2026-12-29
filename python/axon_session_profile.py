@@ -99,6 +99,7 @@ def _inspect(row, count, graph, shape, synthetic):
         require(engine["parity_probes"] == 2 and backend["kind"] == "cpu"
                 and (integer(backend["fused_pairs"], 1) or integer(backend["tiled_linear"], 1)
                      or integer(backend.get("vector_linear", 0), 1)
+                     or integer(backend.get("direct_grouped", 0), 1)
                      or integer(backend.get("reshape_views", 0), 1)),
                 "missing checked fusion")
     candidates = info["candidates"]

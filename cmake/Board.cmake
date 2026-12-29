@@ -10,7 +10,7 @@ set(board_targets axon_core axon_task axon_math axon_memory axon_memory_c
 # A Bulk-only build embeds the frame objects in axon_bulk. Also produce the
 # standalone archive for installed applications that link axon::memory.
 set_target_properties(axon_memory PROPERTIES EXCLUDE_FROM_ALL OFF)
-foreach(component attention inference runtime_c local shm_slots db db_array db_worker wire bulk)
+foreach(component attention inference tensorrt runtime_c local shm_slots db db_array db_worker wire bulk)
     if(TARGET axon_${component})
         list(APPEND board_targets axon_${component})
     endif()
@@ -21,6 +21,9 @@ foreach(target IN LISTS board_targets)
 endforeach()
 set_target_properties(axon_all PROPERTIES EXPORT_NAME axon)
 set(board_tools axon_profile axon_rt_profile axon_counters)
+if(TARGET axon_infer_trt)
+    list(APPEND board_tools axon_infer_trt)
+endif()
 if(TARGET axon_infer)
     list(APPEND board_tools axon_infer axon_infer_latency axon_infer_session)
     install(FILES python/axon_export.py python/axon_packed.py python/axon_tensor.py python/axon_adaptive.py python/axon_execution.py

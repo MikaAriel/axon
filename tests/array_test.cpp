@@ -1,10 +1,12 @@
 #include <axon/array.hpp>
 #include <axon/task/graph.hpp>
 #include "../src/array_selection.hpp"
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
+#include <type_traits>
 using namespace axon;
 #define CHECK(x) do { if (!(x)) throw std::runtime_error(#x); } while (false)
 template<class F> void rejected(F fn) {
@@ -87,6 +89,72 @@ void calibration_guards() {
     cached.initialize();
     blocked(cached.arrays());
 }
+void write_leases(const ArrayContext& ctx, const ArrayContext& other) {
+    static_assert(!std::is_copy_constructible_v<ArrayWrite> && !std::is_copy_assignable_v<ArrayWrite>);
+    static_assert(std::is_nothrow_move_constructible_v<ArrayWrite> && std::is_nothrow_move_assignable_v<ArrayWrite>);
+    std::array<float,2> values{1,2};
+    auto src=ctx.borrow({values.data(),sizeof(values),2,1,1,32,0,-1,0});
+    auto dst=ctx.empty(src.descriptor());
+    auto slice=dst.rows(1,1);
+    auto fixed=ctx.constant(src);
+    auto shared=ctx;
+    CHECK(ctx.owns(src) && shared.owns(slice) && !other.owns(dst) && !ctx.owns({}));
+    int status;
+    for (auto a : {Array{},src,fixed,slice,dst.rows(0,1)})
+        CHECK(!a.try_write(status) && status==AXON_BAD_LAYOUT);
+    {
+        auto read=slice.try_read();
+        CHECK(read && !dst.try_write(status) && status==AXON_NUMERIC_BUSY);
+    }
+    auto write=dst.try_write(status);
+    CHECK(write && status==AXON_OK && write.data()==dst.descriptor().data);
+    CHECK(!dst.try_write(status) && status==AXON_NUMERIC_BUSY);
+    CHECK(!slice.try_read(status) && status==AXON_NUMERIC_BUSY);
+    CHECK(dst.try_host_view().empty() && slice.try_host_view().empty());
+    rejected([&]{ctx.copy(src,dst);});
+    auto moved=std::move(write);
+    write.commit();
+    CHECK(!write && !write.data() && !dst.try_read() && dst.generation()==0);
+    auto* p=static_cast<float*>(moved.data());
+    p[0]=3;
+    p[1]=4;
+    moved.commit();
+    moved.commit();
+    CHECK(!moved && !moved.data() && slice.generation()==1);
+    CHECK(slice.try_read() && *static_cast<float*>(slice.descriptor().data)==4);
+
+    // A failed external operation makes even untouched rows unreadable.
+    {
+        auto failed=dst.try_write(status);
+        CHECK(failed);
+        *static_cast<float*>(failed.data())=-1;
+    }
+    CHECK(dst.generation()==1 && !slice.try_read(status) && status==AXON_BAD_LAYOUT);
+    CHECK(dst.try_host_view().empty());
+    rejected([&]{ctx.copy(src.rows(1,1),slice);});
+    auto repair=dst.try_write(status);
+    CHECK(repair && status==AXON_OK);
+    auto second=ctx.empty(src.descriptor());
+    auto assigned=second.try_write(status);
+    assigned=std::move(repair);
+    CHECK(assigned && !repair && !second.try_read(status) && status==AXON_BAD_LAYOUT);
+    std::copy(values.begin(),values.end(),static_cast<float*>(assigned.data()));
+    assigned.commit();
+    CHECK(dst.try_read() && dst.generation()==2);
+    ctx.copy(dst,second);
+    CHECK(second.try_read() && second.generation()==1);
+
+    // A lease keeps borrowed memory alive when the original handle goes away.
+    auto owner=std::make_shared<float>(0);
+    std::weak_ptr<float> weak=owner;
+    auto lease=ctx.borrow({owner.get(),sizeof(float),1,1,1,32,0,-1,1},owner).try_write(status);
+    owner.reset();
+    CHECK(lease && !weak.expired());
+    *static_cast<float*>(lease.data())=1;
+    lease.commit();
+    CHECK(weak.expired());
+}
+
 template<class T> void exercise(ArrayContext& ctx) {
     constexpr auto bits = 8 * sizeof(T);
     std::array<T,6> data{1,2,0,3,4,0};
@@ -193,6 +261,7 @@ int main() try {
     rt.initialize();
     auto ctx=rt.arrays();
     auto baseline=budget->stats().reserved_bytes;
+    write_leases(ctx,rt.arrays());
     exercise<float>(ctx);
     exercise<double>(ctx);
     CHECK(budget->stats().reserved_bytes==baseline);

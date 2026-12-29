@@ -1,4 +1,5 @@
 #include "inference_session_detail.hpp"
+#include "inference_linear.hpp"
 #include "cuda_engine.hpp"
 #include "cuda_row_layout.hpp"
 #include <axon/device.hpp>
@@ -263,6 +264,11 @@ struct Patterns {
             const auto id=m.weights.size()+1+i;
             const auto op=m.nodes[i].op;
             matrix|=op==mm || op==linear;
+            const auto& node=m.nodes[i];
+            if (op==linear && node.batches>1 && (!node.b || node.b>m.weights.size()) &&
+                h.host.avx2 && h.host.fma && direct_grouped_supported(node.batches,
+                    m.shapes[node.a].rows/node.batches,m.shapes[node.a].cols,m.shapes[id].cols))
+                cpu=true;
             if (op==AXON_OP_RESHAPE && i+1<m.nodes.size()) {
                 packed_flags|=cuda_options::packed_views;
                 cpu=true;

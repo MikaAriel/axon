@@ -54,6 +54,30 @@ public:
     std::span<const std::byte> bytes() const && = delete;
 };
 
+// Exclusive lease for a complete external overwrite. The caller must finish
+// all accesses (including device synchronization on error) before releasing
+// the lease. Dropping an uncommitted lease invalidates the whole allocation.
+class ArrayWrite {
+    friend class Array;
+    std::shared_ptr<detail::ArrayStorage> storage_;
+    void* data_{};
+    ArrayWrite(const std::shared_ptr<detail::ArrayStorage>&, const ArrayDescriptor&, int&) noexcept;
+    void finish(bool success) noexcept;
+public:
+    ArrayWrite() = default;
+    ArrayWrite(ArrayWrite&&) noexcept = default;
+    ArrayWrite& operator=(ArrayWrite&&) noexcept;
+    ~ArrayWrite();
+    explicit operator bool() const noexcept { return bool(storage_); }
+    // Same address, device and layout as the leased array. Valid only while held.
+    [[nodiscard]] void* data() const & noexcept { return storage_ ? data_ : nullptr; }
+    void* data() const && = delete;
+    // Publish one generation and release immediately. No effect on empty leases.
+    void commit() noexcept { finish(true); }
+    // Roll back acquisition only when no store or device work has begun.
+    void cancel_unwritten() noexcept;
+};
+
 // One logical value, possibly a row slice of a larger shared allocation.
 // The optional allocation owner outlives every slice. Raw views are synchronous.
 class Array {
@@ -78,6 +102,9 @@ public:
     [[nodiscard]] ArrayRead try_read() const;
     // Only AXON_NUMERIC_BUSY allows a retry without replacing invalid input.
     [[nodiscard]] ArrayRead try_read(int& status) const;
+    // Excludes AXON readers and writers sharing this storage, including slices.
+    // Requires a writable full extent. A complete overwrite can repair invalid data.
+    [[nodiscard]] ArrayWrite try_write(int& status) noexcept;
     std::span<const std::byte> try_host_view() const && = delete;
     [[nodiscard]] Array rows(std::size_t first, std::size_t count) const;
 };
@@ -131,6 +158,7 @@ class ArrayContext {
                          const TuningCosts* = nullptr) const;
 public:
     explicit ArrayContext(const Runtime&, ArrayOptions = {});
+    [[nodiscard]] bool owns(const Array&) const noexcept;
     [[nodiscard]] int preferred_device() const noexcept;
     [[nodiscard]] ArrayGraphMode graph_mode() const noexcept;
     [[nodiscard]] std::shared_ptr<memory::MemoryBudget> managed_budget() const;

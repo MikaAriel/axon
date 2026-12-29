@@ -17,6 +17,8 @@
 #endif
 
 namespace {
+using axon::inference::detail::direct_grouped;
+using axon::inference::detail::direct_grouped_supported;
 using axon::inference::detail::linear_tiles;
 using axon::inference::detail::linear_vector;
 using std::size_t;
@@ -107,6 +109,47 @@ void vectors() {
     check(y[4]==0 && y[5]==0 && std::isnan(y[6]));
 }
 
+void grouped_case(float* a, float* b, float* y, size_t groups, size_t m, size_t k, size_t n) {
+    std::mt19937 rng(401);
+    std::uniform_real_distribution<float> dist(-0.5f,0.5f);
+    for (size_t i=0; i<groups*m*k; ++i) a[i]=dist(rng);
+    for (size_t i=0; i<groups*n*k; ++i) b[i]=dist(rng);
+    check(direct_grouped_supported(groups,m,k,n));
+    direct_grouped({a,groups*m*k},{b,groups*n*k},{y,groups*m*n},groups,m,k,n);
+    for (size_t g=0; g<groups; ++g) for (size_t i=0; i<m; ++i) for (size_t j=0; j<n; ++j) {
+        double ref=0;
+        for (size_t p=0; p<k; ++p) ref+=double(a[(g*m+i)*k+p])*b[(g*n+j)*k+p];
+        const auto actual=y[(g*m+i)*n+j];
+        check(std::isfinite(actual) && std::abs(actual-ref)<=1e-5+1e-4*std::abs(ref));
+    }
+}
+
+void grouped() {
+    for (size_t m : {1,2,3,4,29,64}) for (size_t n : {1,2,3,4,5,6,7,29,64}) {
+        for (size_t k : {8,24,32,64,128}) {
+            constexpr size_t g=3;
+            std::vector<float> a(g*m*k+1),b(g*n*k+1),y(g*m*n+2,12345.f);
+            grouped_case(a.data()+1,b.data()+1,y.data()+1,g,m,k,n);
+            check(y.front()==12345.f && y.back()==12345.f);
+        }
+    }
+    for (size_t bad : {0,65}) {
+        check(!direct_grouped_supported(2,bad,32,4));
+        check(!direct_grouped_supported(2,4,32,bad));
+    }
+    for (size_t bad : {0,1,7,9,17,136}) check(!direct_grouped_supported(2,3,bad,4));
+    check(!direct_grouped_supported(1,3,32,4));
+    check(!direct_grouped_supported(std::numeric_limits<size_t>::max(),3,32,4));
+    for (int bad=0; bad<3; ++bad) {
+        std::vector<float> a(48-(bad==0)),b(64-(bad==1)),y(24-(bad==2),12345.f);
+        try {
+            direct_grouped(a,b,y,2,3,8,4);
+            check(false);
+        } catch (const std::invalid_argument&) {}
+        for (auto v : y) check(v==12345.f);
+    }
+}
+
 #if defined(__linux__)
 void protected_ends() {
     // End each operand exactly at an inaccessible page. Any speculative
@@ -128,6 +171,10 @@ void protected_ends() {
     }
     for (size_t k : {8,16,24,40}) for (size_t n : {1,2,3,4,5,6,7,10,13}) {
         vector_case(operand(0,k),operand(1,n*k),operand(2,n),operand(3,n),k,n);
+    }
+    for (size_t m : {1,2,5}) for (size_t n : {1,2,3,4,5,6,7}) {
+        constexpr size_t g=2,k=32;
+        grouped_case(operand(0,g*m*k),operand(1,g*n*k),operand(3,g*m*n),g,m,k,n);
     }
     check(munmap(block,8*page)==0);
 }
@@ -155,6 +202,7 @@ int main() {
     if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma")) {
         unaligned();
         vectors();
+        grouped();
 #if defined(__linux__)
         protected_ends();
 #endif

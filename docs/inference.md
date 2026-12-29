@@ -6,6 +6,10 @@ AXIR v1. Running that artifact requires AXON, its linked native libraries
 and, for CUDA builds, the CUDA driver and vendor libraries. The runtime
 does no training, Python evaluation, operator lookup by name or JIT export.
 
+For a trusted, prebuilt TensorRT 10 engine, see the separate
+[TensorRT slot and benchmark](inference-tensorrt.ko.md). This opt-in module
+has its own loader and does not change AXIR device selection.
+
 ## Run a synthetic model
 
 Build the CPU SDK with CMake 3.20+, a C++23 toolchain and OpenSSL development
@@ -267,6 +271,9 @@ invalid shapes, slices, operands, weights and unsupported exports.
   `--device auto --cuda-idle` allows CPU qualification if the idle probe fails.
   Required GPU isolation and external CUDA references cannot use this path.
   See the [CPU contracts and measurements](inference-cpu.ko.md).
+* Small grouped products with dynamic transposed RHS can use a checked
+  AVX2/FMA direct dot kernel. See [grouped CPU measurements](../benchmarks/inference/grouped.md)
+  and `direct_grouped` in backend diagnostics.
 * An explicit CUDA ordinal selects `ArrayContext`, resident constant
   snapshots, fixed device endpoints, pinned host staging and `OperatorChain`.
   Use `--replay` for CUDA Graph capture. Check diagnostics for actual replay,

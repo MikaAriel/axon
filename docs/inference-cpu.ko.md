@@ -71,15 +71,19 @@ CPU 실행을 금지하는 배포처는 CPU 후보를 허용하는 API를 호출
 
 입력 파일을 읽은 뒤 실행부터 전체 결과의 FP64 합산까지 측정한다. 파일 저장은 제외한다. 별도 NumPy 기준과의 최대 절대 오차는 4.77e-7이었다. 이 구간에서 행 분할은 중간 버퍼를 줄였고, 두 스레드는 단일 스레드 결합보다 느렸다. 8개 표본의 별도 Session 설치 시험에서는 기본 경로가 선택됐다. 이 수치로 다른 모델의 속도나 주기 요청의 마감 준수 여부를 예측할 수 없다.
 
+## 작은 그룹 행렬곱
+
+입력에서 유도한 동적 RHS를 사용하는 전치 행렬곱은 `direct_grouped` 후보를 지원한다. AVX2와 FMA가 있고, 그룹 수가 2 이상, 그룹별 M과 N이 1~64, K가 8~128 범위의 8의 배수일 때 원본 K축을 따라 직접 내적한다. 전체 그래프의 행 분할과 독립적으로 적용한다. [12가지 형상 실측과 재현](../benchmarks/inference/grouped.md)을 참고한다.
+
 ## CPU와 TensorRT를 함께 쓰기 위한 개발 순서
 
 | 단계 | 구현 및 확인할 항목 | 완료 기준 |
 | --- | --- | --- |
 | CPU 실행과 선택 | 이번 변경의 `Engine`, `Session`, CLI, 설치 SDK | 합성 참조, 꼬리 행, 가중치 공유, 별칭 거절, 실행 중 C++ 할당, 오래된 키, 필수 분할 실패 검사 |
 | 원본 모델별 비교 | 같은 원본에서 AXIR과 TensorRT용 모델 생성, 전처리와 입력 순서 고정 | 원본과 산출물 해시, 형상·stride·dtype·출력 오차를 대조하고 미지원 연산을 기록 |
-| GPU 메모리 연동 실험 | 기존 `Array::try_read`와 `ArrayContext::stream`에 비동기 쓰기 수명 관리 추가. 슬롯별 컨텍스트와 고정 주소를 `setTensorAddress`로 연결한 뒤 `enqueueV3` 호출 | 장치·정렬·바이트 범위·포맷 검증, 입력 소비 확인 전 재사용 거절, 출력 완료 전 공개 금지, 오류 시 격리와 회수 검증 |
+| GPU 메모리 연동 실험 | 선택적 [TensorRTSlot](inference-tensorrt.ko.md)이 `Array::try_read`, `Array::try_write`와 `ArrayContext::stream`을 사용한다. 슬롯별 컨텍스트와 고정 주소를 `setTensorAddress`로 연결한 뒤 `enqueueV3` 호출 | 장치·정렬·바이트 범위·포맷 검증, 입력 소비 확인 전 재사용 거절, 출력 완료 전 공개 금지, 오류 시 격리와 회수 검증 |
 | 통합 평가 | 같은 TensorRT 엔진과 출력 소비 조건에서 일반 복사, 고정 버퍼, 호환 장치 버퍼 공유를 대조 | 준비 비용, 전송량, RSS·VRAM, p50~p99.9·최대, 고정 도착의 누락·거절과 배경 처리량을 독립 구간에서 재검증 |
 
-TensorRT 어댑터와 oneDNN 백엔드는 이번 변경에 포함하지 않았다. 장치 버퍼 공유의 효과는 전후 단계가 같은 장치와 메모리 형식을 유지하는지에 달려 있다. 호스트가 결과를 읽어야 하면 해당 전송과 소비를 계속 계측한다.
+TensorRT 슬롯은 별도 C++ 모듈이다. Session의 자동 선택과 oneDNN 백엔드는 이 모듈에서 제공하지 않는다. 장치 버퍼 공유의 효과는 전후 단계가 같은 장치와 메모리 형식을 유지하는지에 달려 있다. 호스트가 결과를 읽어야 하면 해당 전송과 소비를 계속 계측한다.
 
 [oneDNN MatMul](https://uxlfoundation.github.io/oneDNN/v3.15/dev_guide_matmul.html)의 정적 가중치 재배치 재사용과 후처리, [ONNX Runtime 스레드 설정](https://onnxruntime.ai/docs/performance/tune-performance/threading.html)의 NUMA별 비교 권고를 실험 설계에 반영했다. GPU 연동의 기준은 [TensorRT C++ 버퍼 등록](https://docs.nvidia.com/deeplearning/tensorrt/10.x.x/inference-library/c-api-docs.html)과 [비동기 입력·출력 수명](https://docs.nvidia.com/deeplearning/tensorrt/latest/_static/python-api/infer/Core/ExecutionContext.html)이다. 대상 장치의 설치 버전에서 다시 검증해야 한다.

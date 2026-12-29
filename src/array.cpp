@@ -162,6 +162,10 @@ struct ArrayStorage {
     std::atomic<std::uint64_t> generation{};
     std::atomic<bool> valid{true};
     explicit ArrayStorage(std::shared_ptr<ArrayState> s) : state(std::move(s)) {}
+    void publish() noexcept {
+        generation.fetch_add(1);
+        valid=true;
+    }
 };
 } // namespace detail
 
@@ -185,10 +189,7 @@ struct Access {
     ~Access() {
         if (p) p->access.fetch_add(writer ? 1 : -1, std::memory_order_release);
     }
-    void publish() {
-        p->generation.fetch_add(1);
-        p->valid = true;
-    }
+    void publish() { p->publish(); }
 };
 int device_for(const detail::ArrayState& s, const Desc& a, const Desc& b = {}, const Desc& y = {}) {
     int id = s.config.device;
@@ -255,6 +256,9 @@ ArrayContext::ArrayContext(const Runtime& rt, ArrayOptions config) {
 }
 
 Array::Array(std::shared_ptr<detail::ArrayStorage> storage, Desc d) : storage_(std::move(storage)), desc_(d) {}
+bool ArrayContext::owns(const Array& a) const noexcept {
+    return a.storage_ && a.storage_->state==state_;
+}
 ArrayRead::ArrayRead(const std::shared_ptr<detail::ArrayStorage>& p,const ArrayDescriptor& d,int& status) {
     status=AXON_BAD_LAYOUT;
     if (!p) return;
@@ -286,6 +290,39 @@ ArrayRead Array::try_read() const {
     int status;
     return try_read(status);
 }
+ArrayWrite::ArrayWrite(const std::shared_ptr<detail::ArrayStorage>& p,const Desc& d,int& status) noexcept {
+    status=AXON_BAD_LAYOUT;
+    if (!p || !d.writable || p->immutable || d.bytes!=p->full_bytes) return;
+    int idle=0;
+    if (!p->access.compare_exchange_strong(idle,-1,std::memory_order_acquire)) {
+        status=AXON_NUMERIC_BUSY;
+        return;
+    }
+    storage_=p;
+    data_=d.data;
+    status=AXON_OK;
+}
+void ArrayWrite::finish(bool success) noexcept {
+    if (!storage_) return;
+    if (success) storage_->publish();
+    else storage_->valid=false;
+    storage_->access.store(0,std::memory_order_release);
+    storage_.reset();
+}
+void ArrayWrite::cancel_unwritten() noexcept {
+    if (storage_) storage_->access.store(0,std::memory_order_release);
+    storage_.reset();
+}
+ArrayWrite::~ArrayWrite() { finish(false); }
+ArrayWrite& ArrayWrite::operator=(ArrayWrite&& other) noexcept {
+    if (this!=&other) {
+        finish(false);
+        storage_=std::move(other.storage_);
+        data_=other.data_;
+    }
+    return *this;
+}
+ArrayWrite Array::try_write(int& status) noexcept { return ArrayWrite(storage_,desc_,status); }
 bool Array::pinned() const noexcept { return storage_ && storage_->pinned; }
 bool Array::immutable() const noexcept { return storage_ && storage_->immutable; }
 std::uint64_t Array::generation() const noexcept { return storage_ ? storage_->generation.load() : 0; }

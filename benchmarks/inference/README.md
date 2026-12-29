@@ -24,6 +24,11 @@ including bursts, rejected offers and a background throughput requirement.
 [CPU, SM86 and SM120 results](arrivals-gpu.md) cover 36 fixed schedules,
 separate CUDA activity timing and 48 closed-loop controls.
 
+[Grouped CPU products](grouped.md) use a synthetic changing RHS and include
+12 shapes with both latency wins and regressions. The optional
+[TensorRT runner](../../docs/inference-tensorrt.ko.md) compares two transfer
+schedules on one trusted engine and reports resident timing separately.
+
 ## CPU row blocks
 
 After building the tools, run the [NumPy fixture](cpu_tiles.py) on an allowed
