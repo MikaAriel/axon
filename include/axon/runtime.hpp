@@ -20,6 +20,7 @@
 #include <filesystem>
 #include <expected>
 #include <optional>
+#include <utility>
 
 namespace axon {
 
@@ -199,6 +200,12 @@ class Runtime {
 public:
     explicit Runtime(RuntimeOptions options = {});
     const RuntimePlan& initialize();
+    // Construct and initialize before handing the runtime to other callers.
+    [[nodiscard]] static Runtime start(RuntimeOptions options = {}) {
+        Runtime runtime(std::move(options));
+        runtime.initialize();
+        return runtime;
+    }
     [[nodiscard]] ArrayContext arrays(const ArrayOptions&) const;
     [[nodiscard]] ArrayContext arrays() const;
     [[nodiscard]] const RuntimePlan& plan() const;

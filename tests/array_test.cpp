@@ -7,6 +7,8 @@
 #include <iostream>
 #include <stdexcept>
 #include <type_traits>
+#include <utility>
+#include <vector>
 using namespace axon;
 #define CHECK(x) do { if (!(x)) throw std::runtime_error(#x); } while (false)
 template<class F> void rejected(F fn) {
@@ -155,6 +157,40 @@ void write_leases(const ArrayContext& ctx, const ArrayContext& other) {
     CHECK(weak.expired());
 }
 
+template<class R> concept CanBorrowHost = requires(const ArrayContext& ctx, R&& r) {
+    ctx.borrow_host(std::forward<R>(r));
+};
+template<class R> concept CanViewMatrix = requires(R&& r) {
+    math::matrix(std::forward<R>(r), 1);
+};
+static_assert(!CanBorrowHost<std::vector<float>> && !CanViewMatrix<std::vector<float>>);
+static_assert(!CanBorrowHost<std::array<double,2>> && !CanViewMatrix<std::array<double,2>>);
+static_assert(!CanBorrowHost<std::vector<int>&> && !CanViewMatrix<volatile float(&)[2]>);
+
+template<class T> void host_arrays(const ArrayContext& ctx) {
+    const std::vector<T> weights{1,2,3,4,5,6};
+    const T x[]{1,2,3};
+    std::array<T,2> y{};
+    auto a=ctx.borrow_host(weights,3);
+    auto in=ctx.borrow_host(std::span{x});
+    auto out=ctx.borrow_host(y);
+    const auto& d=a.descriptor();
+    CHECK(d.data==weights.data() && d.rows==2 && d.columns==3 && d.stride==3);
+    CHECK(d.precision==sizeof(T)*8 && !d.writable && !in.descriptor().writable);
+    CHECK(out.descriptor().writable && out.descriptor().columns==1);
+    int status;
+    CHECK(!a.try_write(status) && status==AXON_BAD_LAYOUT);
+    ctx.prepare_gemv(a,in,out).execute(a,in,out);
+    CHECK(y[0]==14 && y[1]==32 && out.generation()==1);
+    auto owned=ctx.empty_host<T>(2,3);
+    ctx.copy(a,owned);
+    CHECK(owned.try_host_view().size()==weights.size()*sizeof(T) && owned.generation()==1);
+    rejected([&]{ ctx.copy(owned,a); });
+    rejected([&]{ (void)ctx.empty_host<T>(SIZE_MAX,2); });
+    try { (void)ctx.borrow_host(weights,4); CHECK(false); }
+    catch (const std::invalid_argument&) {}
+}
+
 template<class T> void exercise(ArrayContext& ctx) {
     constexpr auto bits = 8 * sizeof(T);
     std::array<T,6> data{1,2,0,3,4,0};
@@ -262,6 +298,8 @@ int main() try {
     auto ctx=rt.arrays();
     auto baseline=budget->stats().reserved_bytes;
     write_leases(ctx,rt.arrays());
+    host_arrays<float>(ctx);
+    host_arrays<double>(ctx);
     exercise<float>(ctx);
     exercise<double>(ctx);
     CHECK(budget->stats().reserved_bytes==baseline);

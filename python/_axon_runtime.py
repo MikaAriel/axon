@@ -14,11 +14,9 @@ from _axon_policy import Runtime as _Policy, require
 from _axon_resident import _CudaSlot
 
 
-def _operands(rt, fn, count):
+def _operands(rt, code, count):
     """Only the immutable operand order belongs to a code object, never its bindings."""
     message = "expected a function containing only left-associated @ operations"
-    require(type(fn) is FunctionType, message)
-    code = fn.__code__
     require(code.co_argcount == count and not code.co_kwonlyargcount and not code.co_flags & 12,
             "provide one example per positional parameter")
     if not rt._cache_size:
@@ -65,6 +63,24 @@ def _decode_operands(code, count, message):
         else:
             raise ValueError(message)
     raise ValueError(message)
+
+
+def _changing_arguments(constants, names):
+    """Resolve names against formal parameters, independently of product order."""
+    if type(constants) in (int, str):
+        constants = (constants,)
+    require(type(constants) in (tuple, list), "expected constant parameter names or indices")
+    fixed = set()
+    for key in constants:
+        if type(key) is str:
+            require(key in names, f"unknown constant parameter {key!r}")
+            key = names.index(key)
+        require(type(key) is int and 0 <= key < len(names), "invalid constant index")
+        require(key not in fixed, "duplicate constant parameter")
+        fixed.add(key)
+    changing = tuple(i for i in range(len(names)) if i not in fixed)
+    require(changing, "at least one input must change")
+    return changing
 
 
 def _matrix(a, shape, dtype, output=False):
@@ -378,24 +394,43 @@ class Runtime(_Policy):
     def prepare(self, fn, *examples, constants=(), expected_calls=1, device=None, tile_rows=None):
         """Bind a plain Python function containing a left-to-right matrix product.
 
-        Every argument is refreshed on each call unless its zero-based index is
-        in constants. The default result is reused at the next call. Supply
-        out= for independent storage. No reassociation or general Python tracing.
+        Snapshot fixed arguments by name or zero-based index, for example
+        constants="w", constants=("w", "v") or constants=(1, 2). Pass the
+        remaining arguments in parameter order on each call. The plan reuses
+        its output. Supply out= for independent storage. Only left-associated
+        matrix products are supported.
         Optional tile_rows limits intermediate storage for a two-product CPU
         chain with a changing first operand and no repeated left parameter.
         """
+        return self._prepare_expression(examples, expected_calls, device, tile_rows, (fn, constants))
+
+    def prepare_product(self, example, weight, *weights, expected_calls=1, device=None, tile_rows=None):
+        """Snapshot one or more weight matrices for repeated left-to-right products.
+
+        plan = rt.prepare_product(x, w, v) computes (frame @ w) @ v on
+        plan(frame). Use aligned C-contiguous 2-D NumPy arrays with one
+        native float32 or float64 dtype. Each frame must match the example.
+        The plan reuses its output. Use plan(frame, out=dest) to retain it.
+        Use prepare() for changing weights or repeated parameters.
+        """
+        return self._prepare_expression((example, weight, *weights), expected_calls, device, tile_rows)
+
+    def _prepare_expression(self, examples, expected_calls, device, tile_rows, expression=None):
         self.last_selection = None
         start = perf_counter_ns()
         target = self.device if device is None else device
         require(target in ("cpu", "cuda", "auto"), "unknown device")
         require(not self.realtime and self.deadline_us is None, "use fixed plans for deadlines")
         require(type(expected_calls) is int and 0 < expected_calls <= sys.maxsize, "invalid expected_calls")
-        order, descriptor_cache = _operands(self, fn, len(examples))
-        require(type(constants) in (tuple, list) and
-                all(type(i) is int and 0 <= i < len(examples) for i in constants)
-                and len(set(constants)) == len(constants), "invalid constant indices")
-        changing = tuple(i for i in range(len(examples)) if i not in constants)
-        require(changing, "at least one input must change")
+        if expression is None:
+            order = tuple(range(len(examples)))
+            changing, descriptor_cache = (0,), "bypass"
+        else:
+            fn, constants = expression
+            require(type(fn) is FunctionType, "expected a plain Python function")
+            code = fn.__code__
+            order, descriptor_cache = _operands(self, code, len(examples))
+            changing = _changing_arguments(constants, code.co_varnames[:len(examples)])
         if tile_rows is not None:
             require(type(tile_rows) is int and 0 < tile_rows <= sys.maxsize, "invalid tile_rows")
             require(target == "cpu" and len(order) == 3 and order[0] in changing and

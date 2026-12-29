@@ -27,15 +27,19 @@ sdk/bin/axon_infer_session demo.axir input.f32 strict.f32 \
 
 void infer(std::span<const float> x) {
     using namespace axon::inference;
-    Goal g{.input={4,16}, .mode=Mode::latency, .latency_ns=1'000'000};
+    using namespace std::chrono_literals;
+    auto g = Goal::for_latency(1ms);
+    g.input = {4,16};
     auto session = Session::prepare("demo.axir", x, g);
     std::cout << session.explain() << '\n';
-    std::vector<float> y(session.output().size());
+    auto y = session.make_output();
     session.run(x, y);
 }
 ```
 
-C++에서는 `axon::inference`를 링크하고 `Session::prepare(path, g)`로 형상만 전달할 수도 있다. `run`은 동기 호출이다. 호출자의 두 버퍼는 크기가 정확하고 서로 겹치지 않아야 한다. 성공하면 호출자가 출력을 계속 소유한다. 예외가 나면 출력을 버린다.
+C++에서는 `axon::inference`를 링크하고 `Session::prepare(path, g)`로 형상만 전달할 수도 있다. `g.input`을 생략하면 AXIR 형상을 사용한다. `run`은 동기 호출이다. 호출자의 두 버퍼는 크기가 정확하고 서로 겹치지 않아야 한다. `make_output()`은 준비할 때 한 번만 호출하고 출력 버퍼를 재사용한다. 성공하면 호출자가 출력을 계속 소유한다. 예외가 나면 출력을 버린다.
+
+주기와 마감에 맞춰 접수를 제한하려면 `auto g = Goal::strict_periodic({.period=10ms, .deadline=5ms, .concurrency=2});`로 설정한다. 주기와 마감은 모두 양수여야 한다. `.burst=2`를 추가하면 매 주기 같은 시각에 두 요청이 도착하는 조건으로 검증한다. 기존 `Goal`의 나노초 단위 필드로 같은 설정을 지정할 수 있다.
 
 ## GPU 없는 환경
 

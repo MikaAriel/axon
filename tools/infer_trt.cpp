@@ -2,9 +2,10 @@
 // pinned request. A resident run is reported separately from host latency.
 #include <axon/inference_tensorrt.hpp>
 
+#include "inference_cli.hpp"
+
 #include <algorithm>
 #include <array>
-#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -38,28 +39,17 @@ Config parse(int argc, char** argv) {
     if (digest.size()!=64 || digest.find_first_not_of("0123456789abcdef")!=digest.npos)
         throw std::invalid_argument("expected lowercase SHA-256 of a trusted plan");
     Config c;
-    bool idle=false, warmup=false, repeats=false, rounds=false;
-    for (int i=5; i<argc; ++i) {
-        std::string_view arg=argv[i];
-        auto count=[&](unsigned low, unsigned high) {
-            if (++i==argc) throw std::invalid_argument("missing count");
-            std::string_view text=argv[i];
-            unsigned value{};
-            auto end=text.data()+text.size();
-            auto parsed=std::from_chars(text.data(),end,value);
-            if (parsed.ec!=std::errc{} || parsed.ptr!=end || value<low || value>high)
-                throw std::invalid_argument("invalid benchmark count");
-            return value;
-        };
-        if (arg=="--cuda-idle" && !idle) idle=true;
-        else if (arg=="--warmup" && !warmup) { c.warmup=count(0,100000); warmup=true; }
-        else if (arg=="--repeats" && !repeats) { c.repeats=count(1,1000000); repeats=true; }
-        else if (arg=="--rounds" && !rounds) { c.rounds=count(1,1000); rounds=true; }
-        else throw std::invalid_argument("unknown or duplicate benchmark option");
+    cli::Arguments args(argc,argv,5);
+    while (args.next()) {
+        if (args.flag("--cuda-idle")) continue;
+        if (args.key()=="--warmup") c.warmup=args.number(0,100000);
+        else if (args.key()=="--repeats") c.repeats=args.number(1,1000000);
+        else if (args.key()=="--rounds") c.rounds=args.number(1,1000);
+        else args.unknown();
     }
-    if (!idle) throw std::invalid_argument("explicit --cuda-idle required");
+    if (!args.seen("--cuda-idle")) throw std::invalid_argument("explicit --cuda-idle required");
     if (c.repeats>1000000/c.rounds || c.warmup>1000000/c.rounds)
-        throw std::invalid_argument("too many samples");
+        throw std::invalid_argument("--rounds times --warmup or --repeats exceeds 1000000");
     if (!std::filesystem::is_regular_file(argv[1]) || !std::filesystem::file_size(argv[1]))
         throw std::invalid_argument("expected nonempty plan file");
     return c;
@@ -116,7 +106,7 @@ struct Stats {
 } // namespace
 
 int main(int argc, char** argv) try {
-    if (argc==2 && std::string_view(argv[1])=="--help") {
+    if (cli::help(argc,argv)) {
         std::cout << usage << "\nUse only a trusted plan on one authorized idle CUDA device.\n"
                   << "Defaults are 10 warmups and 100 samples per route in each of 2 rounds.\n"
                   << "The two host routes alternate order. Resident timing excludes host transfers and consumption.\n";

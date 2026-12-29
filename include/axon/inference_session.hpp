@@ -1,5 +1,6 @@
 #pragma once
 #include "inference_rt.hpp"
+#include <chrono>
 #include <iosfwd>
 #include <stdexcept>
 #include <utility>
@@ -33,6 +34,25 @@ struct Goal {
     bool cpu_tiles{true};    // include row-local plans in CPU-only search
     bool auto_device{};      // allow CPU at preparation if idle CUDA is unavailable
     [[nodiscard]] bool fixed_arrivals() const noexcept { return deadline_ns && period_ns; }
+
+    // Convenience constructors leave all other settings at their aggregate defaults.
+    [[nodiscard]] static Goal for_latency(std::chrono::nanoseconds target) {
+        if (target.count() <= 0) throw std::invalid_argument("latency target must be positive");
+        return Goal{.latency_ns = static_cast<std::uint64_t>(target.count())};
+    }
+
+    struct Schedule {
+        std::chrono::nanoseconds period{}, deadline{};
+        unsigned concurrency{1}, burst{1};
+    };
+    [[nodiscard]] static Goal strict_periodic(Schedule schedule) {
+        if (schedule.period.count() <= 0 || schedule.deadline.count() <= 0)
+            throw std::invalid_argument("strict periodic admission needs a positive period and deadline");
+        return Goal{.mode = Mode::strict,
+                    .deadline_ns = static_cast<std::uint64_t>(schedule.deadline.count()),
+                    .period_ns = static_cast<std::uint64_t>(schedule.period.count()),
+                    .concurrency = schedule.concurrency, .burst = schedule.burst};
+    }
 };
 
 class NotQualified : public std::runtime_error {
@@ -61,6 +81,10 @@ public:
     Session& operator=(Session&&) noexcept;
     [[nodiscard]] Shape input() const noexcept;
     [[nodiscard]] Shape output() const noexcept;
+    // Caller-owned output, allocated outside the request loop.
+    [[nodiscard]] std::vector<float> make_output() const {
+        return std::vector<float>(output().size());
+    }
     [[nodiscard]] bool queued() const noexcept;
     // Synchronous API. Do not interleave with uncollected asynchronous tickets.
     // Waits even for late work. In strict mode discard y on any exception.

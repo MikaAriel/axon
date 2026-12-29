@@ -10,6 +10,7 @@
 #include <iostream>
 #include <limits>
 #include <random>
+#include <string_view>
 #include <thread>
 
 namespace {
@@ -18,9 +19,12 @@ void check(bool ok, int line = __builtin_LINE()) {
     if (!ok) throw std::runtime_error("numeric plan failure at " + std::to_string(line));
 }
 
-void rejected(const Runtime& rt, NumericOptions o, int expected) {
+void rejected(const Runtime& rt, NumericOptions o, int expected, std::string_view reason = {}) {
     try { (void)rt.prepare_numeric(o); }
-    catch (const NumericError& e) { check(e.status == expected); return; }
+    catch (const NumericError& e) {
+        check(e.status == expected && std::string_view(e.what()).contains(reason));
+        return;
+    }
     throw std::runtime_error("unexpected plan accepted");
 }
 
@@ -110,6 +114,20 @@ void transforms(const Runtime& rt, unsigned id, unsigned n, bool real, bool inpl
 
 template<math::Real T>
 void typed(const Runtime& rt) {
+    const T packed[]{1,2,3,4,5,6};
+    const auto view = math::matrix(packed, 3);
+    check(view.rows == 2 && view.cols == 3 && view.stride == 3 && view.data.data() == packed);
+    const std::array<T,3> factors{1,2,3};
+    std::array<T,2> result{};
+    auto product = rt.prepare_gemv(view, factors, result);
+    check(product.execute(view, factors, result) == AXON_OK && result == std::array<T,2>{14,32});
+    for (std::size_t cols : {0,4,7}) {
+        try { (void)math::matrix(packed, cols); check(false); }
+        catch (const std::invalid_argument&) {}
+    }
+    try { (void)math::matrix(std::span<const T>{}, 1); check(false); }
+    catch (const std::invalid_argument&) {}
+
     alignas(64) std::array<T,7> storage{-1, 1,2,0, 3,4,0};
     const math::MatrixView<T> a{std::span(storage).subspan(1), 2, 2, 3};
     alignas(64) std::array<T,4> out{-9,-9,-9,-9};
@@ -299,7 +317,7 @@ void threaded_policy() {
     auto fft = numeric_options(AXON_NUMERIC_FFT, 32, 32);
     fft.provider = AXON_NUMERIC_ONEMKL;
     fft.vendor_threads = 2;
-    rejected(single, fft, AXON_BAD_LAYOUT);
+    rejected(single, fft, AXON_BAD_LAYOUT, "vendor_threads");
     opts.max_threads = 2;
     Runtime rt(opts);
     rt.initialize();
@@ -384,7 +402,13 @@ void policy() {
     rejected(rt,shape,AXON_BAD_ABI);
     auto invalid = numeric_options(AXON_NUMERIC_RFFT,32,32);
     invalid.provider = AXON_NUMERIC_OPENBLAS;
-    rejected(rt,invalid,AXON_BAD_LAYOUT);
+    rejected(rt,invalid,AXON_BAD_LAYOUT,"OpenBLAS requires matmul");
+    invalid.provider = AXON_NUMERIC_AUTO;
+    invalid.precision = 16;
+    rejected(rt,invalid,AXON_BAD_LAYOUT,"precision must be 32 or 64");
+    invalid.precision = 32;
+    invalid.slots = 65;
+    rejected(rt,invalid,AXON_BAD_LAYOUT,"slots must be 0..64");
 }
 } // namespace
 

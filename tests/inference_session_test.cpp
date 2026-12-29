@@ -1,4 +1,4 @@
-#include <axon/inference_session.hpp>
+#include <axon/axon.hpp>
 #include <axon/array.h>
 #include <openssl/sha.h>
 
@@ -77,16 +77,35 @@ DeadlineCompletion take(Session& s) {
     }
 }
 void direct(const Fixture& f) {
+    auto goal=Goal::for_latency(1ms);
+    check(goal.mode==Mode::latency && goal.latency_ns==1'000'000 && !goal.fixed_arrivals());
+    rejects<std::invalid_argument>([]{ (void)Goal::for_latency(-1ns); });
+    rejects<std::invalid_argument>([]{ (void)Goal::for_latency(0ms); });
+    rejects<std::invalid_argument>([]{ (void)Goal::strict_periodic({.period=5ms}); });
+    rejects<std::invalid_argument>([]{ (void)Goal::strict_periodic({.period=-1ms,.deadline=5ms}); });
+    try {
+        (void)Session::prepare(f.path,Goal{.samples=1});
+        check(false);
+    } catch (const std::invalid_argument& e) {
+        check(std::string_view(e.what()).contains("samples must be 2..4096 (got 1)"));
+    }
+    try {
+        (void)Session::prepare(f.path,Goal{.input={2,2}});
+        check(false);
+    } catch (const std::invalid_argument& e) {
+        check(std::string_view(e.what()).contains("1x4 (4 FP32 values)"));
+    }
     auto s=Session::prepare(f.path,input,{.input={1,4},.samples=4});
     check(!s.queued() && s.input()==Shape{1,4} && s.output()==s.input());
     check(s.try_submit(input).error().reason==status::unavailable);
-    Row y{};
+    auto y=s.make_output();
+    check(y.size()==answer.size());
     rejects<std::invalid_argument>([&] { s.run(y,y); });
     rejects<std::invalid_argument>([&] { s.run(input,std::span(y).first(3)); });
     no_allocations([&] {
         for (int i=0;i<4100;++i) {
             s.run(input,y);
-            check(y==answer);
+            check(std::ranges::equal(y,answer));
         }
     });
     check(s.explain().contains(R"("recorded":4096,"dropped":4)"));
@@ -131,8 +150,10 @@ void shared_capacity(const Fixture& f) {
     check(!Session::prepare(f.path,goal).queued());
 }
 void scheduled(const Fixture& f) {
-    Goal g{.mode=Mode::strict,.deadline_ns=1'000'000'000,.period_ns=40'000'000,
-           .concurrency=2,.samples=2,.burst=2};
+    auto g=Goal::strict_periodic({.period=40ms,.deadline=1s,.concurrency=2,.burst=2});
+    check(g.fixed_arrivals() && g.mode==Mode::strict && g.deadline_ns==1'000'000'000 &&
+          g.period_ns==40'000'000 && g.concurrency==2 && g.burst==2);
+    g.samples=2;
     auto s=Session::prepare(f.path,g);
     check(s.explain().contains(R"("qualified":true)"));
     auto epoch=axon::clock::now();

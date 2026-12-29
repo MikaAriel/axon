@@ -48,13 +48,23 @@ std::string quote(std::string_view text) {
     return result+'"';
 }
 
+void check_range(std::string_view name, Size value, Size low, Size high) {
+    if (value<low || value>high)
+        throw std::invalid_argument(std::string(name)+" must be "+std::to_string(low)+".."+
+                                    std::to_string(high)+" (got "+std::to_string(value)+")");
+}
+
 void validate(const Goal& g) {
-    if (!g.cpu_threads || g.cpu_threads>16 || (g.cpu_threads>1 && !g.cpu_tiles))
-        throw std::invalid_argument("CPU thread cap must be 1..16 and parallel search needs tiles");
-    if (g.mode<Mode::throughput || g.mode>Mode::strict || !g.concurrency || g.concurrency>256 ||
-        !g.warmup || g.warmup>4096 || g.samples<2 || g.samples>4096 ||
-        !g.ttl_seconds || g.ttl_seconds>604800 || g.contention.empty() || g.contention.size()>512)
-        throw std::invalid_argument("invalid mode, concurrency, sample counts, TTL or load label");
+    check_range("cpu_threads",g.cpu_threads,1,16);
+    if (g.cpu_threads>1 && !g.cpu_tiles)
+        throw std::invalid_argument("cpu_threads > 1 requires cpu_tiles");
+    if (g.mode<Mode::throughput || g.mode>Mode::strict)
+        throw std::invalid_argument("mode must be throughput, latency or strict");
+    check_range("concurrency",g.concurrency,1,256);
+    check_range("warmup",g.warmup,1,4096);
+    check_range("samples",g.samples,2,4096);
+    check_range("ttl_seconds",g.ttl_seconds,1,604800);
+    check_range("contention length in bytes",g.contention.size(),1,512);
     if (g.require_key.empty()!=g.require_route.empty() ||
         (!g.require_key.empty() && (g.require_key.size()!=64 || g.require_route.size()>60 ||
           g.require_key.find_first_not_of("0123456789abcdef")!=std::string::npos)))
@@ -230,7 +240,9 @@ Decision plan(const std::filesystem::path& path,std::optional<Input> supplied,co
         reference_sha256=hash({reinterpret_cast<const char*>(references->data()),references->size_bytes()});
     }
     if ((g.input!=Shape{} && g.input!=input) || (supplied && supplied->size()!=input.size()))
-        throw std::invalid_argument("session input does not match AXIR shape");
+        throw std::invalid_argument("session input does not match AXIR shape "+
+                                    std::to_string(input.rows)+"x"+std::to_string(input.cols)+
+                                    " ("+std::to_string(input.size())+" FP32 values)");
     if (supplied) {
         const auto address=reinterpret_cast<std::uintptr_t>(supplied->data());
         if (!address || address%alignof(float) || address>UINTPTR_MAX-supplied->size_bytes())

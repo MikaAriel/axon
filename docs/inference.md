@@ -16,12 +16,10 @@ Build the CPU SDK with CMake 3.20+, a C++23 toolchain and OpenSSL development
 headers. The feature is opt-in. CPU builds need no CUDA toolkit.
 
 ```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON \
-  -DAXON_WITH_BULK=OFF -DAXON_WITH_TBB=OFF -DAXON_WITH_INFERENCE=ON \
-  -DAXON_WITH_OPENBLAS=OFF -DAXON_WITH_ONEMKL=OFF
-cmake --build build --parallel 2
-ctest --test-dir build --output-on-failure
-cmake --install build --prefix "$PWD/sdk" --component sdk
+cmake --preset inference -DBUILD_TESTING=ON
+cmake --build --preset inference
+ctest --test-dir build/inference --output-on-failure
+cmake --install build/inference --prefix "$PWD/sdk" --component sdk
 ```
 
 On a conversion machine with NumPy and PyTorch (tested with 2.10), run the
@@ -31,17 +29,17 @@ following in a scratch directory with the SDK path set appropriately.
 export PYTHONPATH="$PWD/sdk/share/axon"
 python3 - <<'PY'
 import torch
-from axon_export import export
+from axon_export import export_model
 
 torch.manual_seed(5)
 net = torch.nn.Sequential(torch.nn.Linear(16, 32), torch.nn.SiLU(),
                           torch.nn.Linear(32, 8)).eval()
 x = torch.randn(4, 16)
-export(torch.export.export(net, (x,)), "demo.axir")
+export_model(net, x, "demo.axir")
 x.numpy().astype("<f4").tofile("input.f32")
 net(x).detach().numpy().astype("<f4").tofile("expected.f32")
 PY
-sdk/bin/axon_infer demo.axir input.f32 output.f32 50 1000 -1
+sdk/bin/axon_infer demo.axir input.f32 output.f32 --device cpu --warmup 50 --repeats 1000
 python3 - <<'PY'
 import numpy as np
 np.testing.assert_allclose(np.fromfile("output.f32", "<f4"),
@@ -49,9 +47,17 @@ np.testing.assert_allclose(np.fromfile("output.f32", "<f4"),
 PY
 ```
 
+`export_model` traces code in a trusted CPU module. Call `eval()` on the
+module first and supply one contiguous CPU FP32 matrix. Pass `packed=True`
+to opt into the [packed tensor operators](#packed-tensor-graphs).
+For an existing program use `export(program, path)` or `export_packed(program, path)`.
 For an existing trusted archive, run `python3 -m axon_export model.pt2 model.axir`.
 The module also ships in the CPU wheel. It imports torch only when converting.
-The CLI accepts `MODEL INPUT OUTPUT [WARMUP REPEATS [DEVICE]] [options]`.
+Use `--help` for each runner's device and timing options. Options with values
+accept both `--name value` and `--name=value`. The direct CLI still accepts
+`MODEL INPUT OUTPUT [WARMUP REPEATS [DEVICE]] [options]`. Specify each setting
+once. The direct runner can overwrite a separate existing output file. The
+session runner requires a new one.
 Raw files contain packed little-endian FP32 values. Omitted counts mean zero
 warmups and one measured repetition after the first call. Each call includes
 a double-precision sum of the complete output. JSON fields and benchmark
@@ -68,7 +74,8 @@ Use `find_package(axon CONFIG REQUIRED COMPONENTS inference)`, link
 
 int main() {
     auto engine = axon::inference::Engine::load("demo.axir");
-    std::vector<float> x(engine.input().size(), 1.f), y(engine.output().size());
+    std::vector<float> x(engine.input().size(), 1.f);
+    auto y = engine.make_output();
     engine.run(x, y);
     x.front() = 2.f;
     engine.run(x, y);
@@ -243,7 +250,7 @@ For the builder and converter tests, configure with
 `-DAXON_TEST_TORCH_EXPORT=ON`, rebuild and run
 `ctest --test-dir build -R '^inference_(packed|tensor)$' --output-on-failure`.
 For the NumPy builder alone, run
-`PYTHONPATH=python python3 -B tests/test_axon_packed.py build/axon_infer`.
+`PYTHONPATH=python python3 -B tests/test_axon_packed.py build/inference/axon_infer`.
 The tests compare synthetic outputs through the native CPU CLI and check
 invalid shapes, slices, operands, weights and unsupported exports.
 
@@ -379,6 +386,14 @@ for setup, CLI examples, checks and reproducible comparison steps.
 `inference::Session::prepare(model, example, goal)`. You can also omit the
 example and validate a declared shape. The installed runner accepts the
 [synthetic model above](#run-a-synthetic-model).
+
+With `using namespace std::chrono_literals;` in scope, use
+`Goal::for_latency(1ms)` for a target, or
+`Goal::strict_periodic({.period=10ms, .deadline=5ms, .concurrency=2})`
+for periodic admission with qualification. The existing nanosecond fields
+remain available. Allocate `auto y = session.make_output();` before the
+loop and reuse it with `session.run(x, y);`. The caller owns the buffer.
+Linking `axon::inference` also exposes the session API through `<axon/axon.hpp>`.
 
 ```sh
 profiles=$(mktemp -d)

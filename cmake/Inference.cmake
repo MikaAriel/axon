@@ -14,6 +14,7 @@ add_library(axon_inference STATIC src/inference.cpp src/inference_options.cpp
     src/inference_session.cpp src/inference_candidates.cpp src/inference_planner.cpp
     src/inference_measure.cpp src/inference_replay.cpp src/inference_profile.cpp src/workload_trace.cpp)
 add_library(axon::inference ALIAS axon_inference)
+target_compile_definitions(axon_inference INTERFACE AXON_HAS_INFERENCE=1)
 target_link_libraries(axon_inference PUBLIC axon_runtime PRIVATE axon_attention OpenSSL::Crypto ${CMAKE_DL_LIBS})
 foreach(target axon_attention axon_inference)
     target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -fno-fast-math -ffp-contract=off)
@@ -41,6 +42,7 @@ if(AXON_WITH_TENSORRT)
     endif()
     add_library(axon_tensorrt STATIC src/inference_tensorrt.cpp)
     add_library(axon::tensorrt ALIAS axon_tensorrt)
+    target_compile_definitions(axon_tensorrt INTERFACE AXON_HAS_TENSORRT=1)
     set_target_properties(axon_tensorrt PROPERTIES POSITION_INDEPENDENT_CODE ON)
     target_include_directories(axon_tensorrt SYSTEM PRIVATE "${AXON_TENSORRT_INCLUDE}"
         "${_axon_cuda_runtime}" "${_axon_cuda_crt}" "${_axon_cuda_cccl}")

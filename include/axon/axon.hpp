@@ -14,6 +14,13 @@
 #include "task/slot_worker.hpp"
 #include "task/graph.hpp"
 
+#ifdef AXON_HAS_INFERENCE
+#include "inference_session.hpp"
+#endif
+#ifdef AXON_HAS_TENSORRT
+#include "inference_tensorrt.hpp"
+#endif
+
 #ifdef AXON_HAS_LOCAL
 #include "net/local.hpp"
 #include "task/numeric_worker.hpp"

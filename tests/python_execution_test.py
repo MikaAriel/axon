@@ -51,6 +51,74 @@ class Execution(unittest.TestCase):
     def test_cpu(self):
         self.check_plan("cpu")
 
+    def test_prepare_product_snapshot_and_output(self):
+        x, w = self.x, self.w
+        rt = axon.Runtime()
+        plan = rt.prepare_product(x, w)
+        self.assertEqual(plan.selection["device"], "cpu")
+        self.assertEqual(plan.selection["arguments"], (0,))
+        self.assertEqual(plan.selection["descriptor_cache"], "bypass")
+        self.assertFalse(rt._expression_cache)
+        w.fill(0)
+        y = plan(x)
+        np.testing.assert_array_equal(y, 2*x)
+        self.assertIs(plan(2*x), y)
+        np.testing.assert_array_equal(y, 4*x)
+        dest = np.empty_like(x)
+        self.assertIs(plan(x, out=dest), dest)
+        np.testing.assert_array_equal(dest, 2*x)
+        np.testing.assert_array_equal(y, 4*x)
+        self.assertIs(plan(x, out=x), x)
+        np.testing.assert_array_equal(x, dest)
+
+    def test_prepare_product_chain_matches_expression(self):
+        rt = axon.Runtime()
+        x, w = self.x.astype("d"), self.w.astype("d")
+        v = np.arange(6, dtype="d").reshape(3, 2)
+
+        def chain(x, w, v):
+            return x @ w @ v
+
+        expected = chain(x, w, v)
+        explicit = rt.prepare_product(x, w, v, tile_rows=4, expected_calls=12)
+        self.assertEqual(explicit.selection["tail_rows"], 1)
+        self.assertEqual(explicit.selection["expected_calls"], 12)
+        plans = [rt.prepare(chain, x, w, v, constants=spec)
+                 for spec in (("w", "v"), [1, "v"], (1, 2))]
+        w.fill(0)
+        v.fill(0)
+        for plan in [explicit, *plans]:
+            np.testing.assert_array_equal(plan(x), expected)
+            np.testing.assert_array_equal(plan(2*x), 2*expected)
+
+    def test_prepare_product_preserves_guards(self):
+        x, w = self.x, self.w
+        rt = axon.Runtime()
+        with self.assertRaises(TypeError):
+            rt.prepare_product(x)
+        with self.assertRaises(TypeError):
+            rt.prepare_product(x, w.astype("d"))
+        for bad in (w[:2], w.T, w.ravel()):
+            with self.assertRaises(ValueError):
+                rt.prepare_product(x, bad)
+        for options in (dict(tile_rows=4), dict(device="unknown"), dict(expected_calls=0)):
+            with self.assertRaises(ValueError):
+                rt.prepare_product(x, w, **options)
+        with self.assertRaises(ValueError):
+            axon.Runtime(realtime=True).prepare_product(x, w)
+        with self.assertRaises((MemoryError, BlockingIOError)):
+            axon.Runtime(memory_limit=8).prepare_product(x, w)
+        plan = rt.prepare_product(x, w, device="auto", expected_calls=1)
+        self.assertEqual(plan.selection["device"], "cpu")
+        with self.assertRaises(ValueError):
+            plan(x[:1])
+        with self.assertRaises(ValueError):
+            plan(x, out=x[:1])
+        with self.assertRaises(TypeError):
+            plan(x, out=x.astype("d"))
+        with self.assertRaises(ValueError):
+            plan(x, w)
+
     def test_auto(self):
         rt = axon.Runtime(device="auto", calibration_budget_bytes=0)
         plan = rt.prepare(product, self.x, self.w, expected_calls=128)

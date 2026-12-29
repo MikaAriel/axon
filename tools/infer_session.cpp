@@ -1,7 +1,8 @@
 #include <axon/inference_session.hpp>
 
+#include "inference_cli.hpp"
+
 #include <algorithm>
-#include <charconv>
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
@@ -9,7 +10,6 @@
 #include <iostream>
 #include <limits>
 #include <numeric>
-#include <set>
 #include <stdexcept>
 #include <string_view>
 #include <thread>
@@ -20,22 +20,43 @@ using namespace axon::inference;
 using Clock = axon::clock;
 using Path = std::filesystem::path;
 using U64 = std::uint64_t;
-constexpr std::string_view usage =
-    "usage: axon_infer_session MODEL.axir [INPUT.f32 OUTPUT.f32] [options]\n"
-    "  --device cpu|auto --cpu-threads N --no-cpu-tiles (CUDA needs --cuda-idle)\n"
-    "  --shape ROWSxCOLS --mode throughput|latency|strict\n"
-    "  --latency-us N --deadline-us N --period-us N --concurrency N --async\n"
-    "  --burst N --repeats N --background-period-us N --min-background-per-second N\n"
-    "  --samples N --warmup N --profiles DIR --ttl-seconds N --trace FILE\n"
-    "  --affinity --contention LABEL --background --require-rt-kernel\n"
-    "  --cuda-idle --require-split --max-work N --max-dma-bytes N\n"
-    "  --cuda-idle --payload-sha256 HEX --cuda-probes FILE (qualify on two fixed probes)\n"
-    "  --require-key SHA256 --require-route NAME\n"
-    "  --device-bytes N --pinned-bytes N --arena-bytes N --slot-bytes N\n"
-    "Omit both data files for a synthetic request. Output files must be new.\n"
-    "Specify both deadline and period to qualify fixed arrivals. Each period starts\n"
-    "a burst (default 1 request). Qualification defaults to 2 repeats. Either\n"
-    "background rate option enables background work. Exit 2 means unqualified.\n";
+constexpr std::string_view usage=R"(usage: axon_infer_session MODEL.axir [INPUT.f32 OUTPUT.f32] [options]
+  Measure candidate plans, run one request and print JSON with the selection
+  rationale. Omit both files for synthetic input. OUTPUT and --trace must be new.
+
+Getting started
+  --device cpu|auto      Default cpu. CUDA always requires --cuda-idle.
+  --shape ROWSxCOLS      Check the input shape against the model
+  --mode throughput|latency|strict   Default latency. Strict needs --deadline-us.
+  --latency-us N         Target p99 latency
+  --warmup N             Warmups per window (1..4096, default 8)
+  --samples N            Requests per window (2..4096, default 128)
+  --cpu-threads N        CPU compute thread limit (1..16, default 1)
+
+Fixed arrivals
+  --deadline-us N --period-us N   Set both for independent qualification
+  --concurrency N        Outstanding ticket limit (1..256, default 1)
+  --burst N              Requests at each release (1..256, default 1)
+  --repeats N            Independent qualification checks (2..16, default 2)
+  --background-period-us N  --min-background-per-second N
+  Either rate option enables background work. Exit 2 means not qualified.
+  Observed deadlines do not guarantee hard real-time service.
+
+Profiles and advanced options
+  --profiles DIR  --ttl-seconds N  --contention LABEL  --trace FILE
+  --require-key SHA256 --require-route NAME
+  --async  --affinity  --background  --require-rt-kernel  --no-cpu-tiles
+  --max-work N  --max-dma-bytes N  --device-bytes N  --pinned-bytes N
+  --arena-bytes N  --slot-bytes N
+  --cuda-idle            Authorize one idle GPU by full CUDA_VISIBLE_DEVICES UUID
+  --require-split        Require SM partitioning (needs --cuda-idle)
+  --cuda-idle --payload-sha256 HEX --cuda-probes FILE   Two fixed CUDA probes
+
+Examples
+  axon_infer_session model.axir input.f32 result.f32 --device cpu
+  axon_infer_session model.axir --mode strict --deadline-us 5000 --period-us 10000
+Options accept --name value or --name=value.
+)";
 
 struct Args {
     Goal goal;
@@ -43,20 +64,9 @@ struct Args {
     std::string digest;
 };
 
-template<class T> T number(std::string_view text, bool allow_zero=false) {
-    T value{};
-    const auto end=text.data()+text.size();
-    const auto p=std::from_chars(text.data(),end,value);
-    if (p.ptr!=end || p.ec!=std::errc{} || (!value && !allow_zero))
-        throw std::invalid_argument("invalid numeric argument");
-    return value;
-}
-
-U64 nanos(std::string_view text) {
-    auto us=number<U64>(text);
-    if (us>U64(std::chrono::nanoseconds::max().count())/1000)
-        throw std::invalid_argument("microsecond interval too large");
-    return us*1000;
+U64 nanos(cli::Arguments& args) {
+    // Match the Session planner's bound for fixed-arrival timestamp arithmetic.
+    return args.number<U64>(1,INT64_MAX/8192/1000)*1000;
 }
 
 bool one_gpu() {
@@ -73,6 +83,8 @@ bool one_gpu() {
 
 Args parse(int argc, char** argv) {
     if (argc<2) throw std::invalid_argument(std::string(usage));
+    if (std::string_view(argv[1]).starts_with("--"))
+        throw std::invalid_argument("supply MODEL.axir before options, see --help");
     Args a;
     a.model=argv[1];
     auto& g=a.goal;
@@ -84,79 +96,85 @@ Args parse(int argc, char** argv) {
         a.output=argv[i++];
         if (a.input.empty() || a.output.empty()) throw std::invalid_argument("empty data path");
     }
-    std::set<std::string_view> seen;
-    while (i<argc) {
-        std::string_view key=argv[i++];
-        if (!seen.insert(key).second) throw std::invalid_argument("duplicate option");
-        auto value=[&]() -> std::string_view {
-            if (!positional() || !*argv[i]) throw std::invalid_argument("missing option value");
-            return argv[i++];
-        };
+    cli::Arguments args(argc,argv,i);
+    while (args.next()) {
+        const auto key=args.key();
         if (key=="--device") {
-            const auto device=value();
+            const auto device=args.value();
             if (device=="auto") g.auto_device=true;
-            else if (device!="cpu") throw std::invalid_argument("expected cpu or auto");
-        } else if (key=="--cpu-threads") g.cpu_threads=number<unsigned>(value());
-        else if (key=="--no-cpu-tiles") g.cpu_tiles=false;
+            else if (device!="cpu") throw std::invalid_argument("--device expects cpu or auto, CUDA requires --cuda-idle");
+        } else if (key=="--cpu-threads") g.cpu_threads=args.number(1,16);
+        else if (args.flag("--no-cpu-tiles")) g.cpu_tiles=false;
         else if (key=="--mode") {
-            auto mode=value();
+            auto mode=args.value();
             if (mode=="throughput") g.mode=Mode::throughput;
             else if (mode=="latency") g.mode=Mode::latency;
             else if (mode=="strict") g.mode=Mode::strict;
-            else throw std::invalid_argument("unsupported session mode");
+            else throw std::invalid_argument("--mode expects throughput, latency or strict");
         } else if (key=="--shape") {
-            auto shape=value();
+            auto shape=args.value();
             auto pos=shape.find('x');
-            if (pos==shape.npos) throw std::invalid_argument("expected ROWSxCOLS");
-            g.input={number<std::size_t>(shape.substr(0,pos)),number<std::size_t>(shape.substr(pos+1))};
-            if (g.input.rows>(1u<<28)/g.input.cols) throw std::invalid_argument("input shape too large");
-        } else if (key=="--latency-us") g.latency_ns=nanos(value());
-        else if (key=="--deadline-us") g.deadline_ns=nanos(value());
-        else if (key=="--period-us") g.period_ns=nanos(value());
-        else if (key=="--burst") g.burst=number<unsigned>(value());
-        else if (key=="--repeats") g.repeats=number<unsigned>(value());
-        else if (key=="--background-period-us") g.background_period_ns=nanos(value());
-        else if (key=="--min-background-per-second") g.min_background_per_second=number<U64>(value());
-        else if (key=="--concurrency") g.concurrency=number<unsigned>(value());
-        else if (key=="--samples") g.samples=number<unsigned>(value());
-        else if (key=="--warmup") g.warmup=number<unsigned>(value(),true);
-        else if (key=="--require-key") g.require_key=value();
-        else if (key=="--require-route") g.require_route=value();
-        else if (key=="--payload-sha256") a.digest=value();
-        else if (key=="--cuda-probes") a.probes=value();
-        else if (key=="--profiles") g.profiles=value();
-        else if (key=="--ttl-seconds") g.ttl_seconds=number<unsigned>(value());
-        else if (key=="--trace") a.trace=value();
-        else if (key=="--contention") g.contention=value();
-        else if (key=="--max-work") g.max_work=number<U64>(value());
-        else if (key=="--max-dma-bytes") g.max_dma_bytes=number<U64>(value());
-        else if (key=="--device-bytes") g.device_bytes=number<std::size_t>(value());
-        else if (key=="--pinned-bytes") g.pinned_bytes=number<std::size_t>(value());
-        else if (key=="--arena-bytes") g.arena_bytes=number<std::size_t>(value());
-        else if (key=="--slot-bytes") g.slot_bytes=number<std::size_t>(value());
-        else if (key=="--affinity") g.affinity=true;
-        else if (key=="--async") g.async=true;
-        else if (key=="--cuda-idle") g.cuda_idle=true;
-        else if (key=="--require-split") g.require_split=true;
-        else if (key=="--background") g.background=true;
-        else if (key=="--require-rt-kernel") g.require_rt_kernel=true;
-        else throw std::invalid_argument("unknown session option");
+            if (pos==shape.npos) throw std::invalid_argument("--shape expects ROWSxCOLS");
+            g.input={cli::integer<std::size_t>(key,shape.substr(0,pos),1,1u<<28),
+                     cli::integer<std::size_t>(key,shape.substr(pos+1),1,1u<<28)};
+            if (g.input.rows>(1u<<28)/g.input.cols) throw std::invalid_argument("--shape exceeds 2^28 elements");
+        } else if (key=="--latency-us") g.latency_ns=nanos(args);
+        else if (key=="--deadline-us") g.deadline_ns=nanos(args);
+        else if (key=="--period-us") g.period_ns=nanos(args);
+        else if (key=="--burst") g.burst=args.number(1,256);
+        else if (key=="--repeats") g.repeats=args.number(2,16);
+        else if (key=="--background-period-us") g.background_period_ns=nanos(args);
+        else if (key=="--min-background-per-second") g.min_background_per_second=args.number<U64>(1);
+        else if (key=="--concurrency") g.concurrency=args.number(1,256);
+        else if (key=="--samples") g.samples=args.number(2,4096);
+        else if (key=="--warmup") g.warmup=args.number(1,4096);
+        else if (key=="--require-key") g.require_key=args.digest();
+        else if (key=="--require-route") g.require_route=args.value();
+        else if (key=="--payload-sha256") a.digest=args.digest();
+        else if (key=="--cuda-probes") a.probes=args.value();
+        else if (key=="--profiles") g.profiles=args.value();
+        else if (key=="--ttl-seconds") g.ttl_seconds=args.number(1,604800);
+        else if (key=="--trace") a.trace=args.value();
+        else if (key=="--contention") g.contention=args.value();
+        else if (key=="--max-work") g.max_work=args.number<U64>(1);
+        else if (key=="--max-dma-bytes") g.max_dma_bytes=args.number<U64>(1);
+        else if (key=="--device-bytes") g.device_bytes=args.number<std::size_t>(1);
+        else if (key=="--pinned-bytes") g.pinned_bytes=args.number<std::size_t>(1);
+        else if (key=="--arena-bytes") g.arena_bytes=args.number<std::size_t>(1);
+        else if (key=="--slot-bytes") g.slot_bytes=args.number<std::size_t>(1);
+        else if (args.flag("--affinity")) g.affinity=true;
+        else if (args.flag("--async")) g.async=true;
+        else if (args.flag("--cuda-idle")) g.cuda_idle=true;
+        else if (args.flag("--require-split")) g.require_split=true;
+        else if (args.flag("--background")) g.background=true;
+        else if (args.flag("--require-rt-kernel")) g.require_rt_kernel=true;
+        else args.unknown();
     }
+    if (g.mode==Mode::strict && !g.deadline_ns)
+        throw std::invalid_argument("--mode strict requires --deadline-us");
+    if (g.cpu_threads>1 && !g.cpu_tiles)
+        throw std::invalid_argument("--cpu-threads above 1 conflicts with --no-cpu-tiles");
+    if (g.require_key.empty()!=g.require_route.empty())
+        throw std::invalid_argument("supply --require-key and --require-route together");
+    if (!g.fixed_arrivals() && (g.burst!=1 || g.repeats!=2 || g.background_period_ns || g.min_background_per_second))
+        throw std::invalid_argument("--burst, --repeats and background rate options need both --deadline-us and --period-us");
     if (g.background_period_ns || g.min_background_per_second) g.background=true;
-    if (a.probes.empty()!=a.digest.empty() || (!a.probes.empty() && (!g.cuda_idle || g.background)))
-        throw std::invalid_argument("external CUDA probes require a digest, idle CUDA and no background work");
-    if (seen.contains("--device") && !g.auto_device && g.cuda_idle)
-        throw std::invalid_argument("CPU device conflicts with idle CUDA permission");
+    if (a.probes.empty()!=a.digest.empty() || (!a.probes.empty() && (!g.cuda_idle || g.auto_device || g.background)))
+        throw std::invalid_argument("external CUDA probes require --cuda-probes, --payload-sha256, --cuda-idle and no --device auto or background work");
+    if (args.seen("--device") && !g.auto_device && g.cuda_idle)
+        throw std::invalid_argument("--device cpu conflicts with --cuda-idle");
+    if (g.require_split && !g.cuda_idle)
+        throw std::invalid_argument("--require-split requires --cuda-idle");
     const auto gpu=std::getenv("CUDA_VISIBLE_DEVICES");
     if (g.cuda_idle && !one_gpu() && (!g.auto_device || g.require_split || (gpu && *gpu)))
-        throw std::invalid_argument("set CUDA_VISIBLE_DEVICES to one full idle GPU UUID");
+        throw std::invalid_argument("--cuda-idle requires CUDA_VISIBLE_DEVICES set to one full idle GPU UUID");
     auto destination=[](const Path& p) {
         return std::filesystem::weakly_canonical(std::filesystem::absolute(p));
     };
     if ((!a.output.empty() && std::filesystem::exists(a.output)) ||
         (!a.trace.empty() && std::filesystem::exists(a.trace)) ||
         (!a.output.empty() && !a.trace.empty() && destination(a.output)==destination(a.trace)))
-        throw std::invalid_argument("choose distinct new output and trace files");
+        throw std::invalid_argument("choose distinct new OUTPUT.f32 and --trace files");
     return a;
 }
 
@@ -211,7 +229,7 @@ U64 elapsed(Clock::time_point start) {
 } // namespace
 
 int main(int argc, char** argv) try {
-    if (argc==2 && std::string_view(argv[1])=="--help") {
+    if (cli::help(argc,argv)) {
         std::cout << usage;
         return 0;
     }

@@ -17,12 +17,14 @@ for frame in (x, 2*x):
 print(plan.selection["direct_cpu"], plan.transfer_stats)
 ```
 
-고정 가중치는 `constants=(1,)`로 준비해 두고 `plan(frame, out=out)`으로 호출한다. 값을 바꿀 때 계획도 새로 만든다. 실행 결과에 필요한 행렬곱 순서는 유지한다. 오른쪽 결합, 일반 Python 제어 흐름, 자동 미분은 지원하지 않는다.
+고정 가중치는 `plan = rt.prepare_product(x, w)`로 준비해 두고 `plan(frame, out=out)`으로 호출한다. `rt.prepare_product(x, w, v)`는 `(frame @ w) @ v`를 계산한다. 가중치는 준비할 때 복사하므로 값을 바꾸려면 계획을 새로 만든다.
+
+함수에서 고정할 인수는 `rt.prepare(lambda frame, weights: frame @ weights, x, w, constants="weights")`처럼 매개변수 이름으로 지정한다. 여러 개라면 `constants=("w", "v")`처럼 나열한다. 기존의 0부터 시작하는 인덱스도 쓸 수 있다. 이름과 인덱스로 같은 인수를 중복 지정하거나 모든 인수를 고정하면 오류가 발생한다. 실행할 때는 남은 인수만 함수 선언 순서로 전달한다. 오른쪽 결합, 일반 Python 제어 흐름, 자동 미분은 지원하지 않는다.
 
 ## API 계약과 내부 실행
 
 - 입력은 형상과 dtype이 준비 시점과 같은 네이티브 FP32 또는 FP64의 2차원 정렬된 C 연속 NumPy 배열이다. 읽기 전용 입력은 허용하며 출력은 쓰기가 가능해야 한다. 비연속 배열을 암묵적으로 복제하지 않는다.
-- [Python 준비](../python/_axon_runtime.py)는 동일 Runtime의 정책과 버퍼 풀로 그래프를 구성한다. 함수의 코드 객체별 피연산자 순서만 약한 참조를 사용한 LRU에 넣는다. 캐시 크기는 `cache_size`이며 0이면 끈다. `clear_cache()`로 비운다. `selection["descriptor_cache"]`에서 결과를 확인한다. 사용자 배열, 상수 값과 장치·공급자 결정은 이 캐시에 넣지 않는다.
+- [Python 준비](../python/_axon_runtime.py)는 동일 Runtime의 정책과 버퍼 풀로 그래프를 구성한다. `prepare`는 함수의 코드 객체별 피연산자 순서만 약한 참조를 사용한 LRU에 넣는다. `prepare_product`는 순서가 정해져 있어 이 단계를 건너뛴다. 캐시 크기는 `cache_size`이며 0이면 끈다. `clear_cache()`로 비운다. `selection["descriptor_cache"]`에서 결과를 확인한다. 사용자 배열, 상수 값과 장치·공급자 결정은 이 캐시에 넣지 않는다.
 - [C++ 진입점](../src/python_expression.inc)은 CPython vectorcall로 인수와 `out`을 받아 실제 주소, 형상, dtype, 정렬·연속성, 내부 버퍼 중첩 및 쓰기 권한을 매번 확인한다. 호출별 포인터를 기존 계획의 지역 복사본에 결합한다. 중간 배열은 그래프가 계속 보유하며 수치 연산은 [기존 Step 및 Product](../src/python.cpp)를 호출한다. 실행 중 GIL을 놓고 모든 단계가 끝나면 다시 획득한다.
 - 출력이 입력과 전부 또는 일부 겹치면 해당 가변 인수만 기존 준비 버퍼에 복사한다. 같은 인수를 식에서 여러 번 쓸 때는 한 번만 복사한다. `plan.transfer_stats["last_snapshot_bytes"]`는 마지막 성공 호출의 중첩 보존 바이트다. 상수 초기화, 공급자 내부 복사와 하드웨어 트래픽은 포함하지 않는다. 일반 호출도 중첩에 대비한 준비 버퍼는 유지하므로 상주 메모리가 사라지는 것은 아니다.
 - 계획은 호출자가 준 가변 배열을 다음 호출까지 붙잡지 않는다. 호출 도중 배열을 수정하거나 메모리를 해제·재할당하지 않는다. `resize(refcheck=False)`와 외부 버퍼 강제 해제도 금지한다. 동시 실행에는 별도 계획과 출력이 필요하다. 기본 출력은 재사용되므로 이전 값을 보관하려면 다른 `out`을 전달한다. 예산 초과는 준비 단계에서 실패할 수 있다.

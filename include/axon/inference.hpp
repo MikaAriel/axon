@@ -7,6 +7,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <vector>
 
 namespace axon::inference {
 
@@ -75,6 +76,10 @@ public:
     Engine& operator=(Engine&&) noexcept;
     [[nodiscard]] Shape input() const;
     [[nodiscard]] Shape output() const;
+    // Allocate once during setup, then pass this buffer to each run().
+    [[nodiscard]] std::vector<float> make_output() const {
+        return std::vector<float>(output().size());
+    }
     [[nodiscard]] std::size_t arena_bytes() const;
     [[nodiscard]] std::string diagnostics() const;
     [[nodiscard]] bool replay_requested() const noexcept;

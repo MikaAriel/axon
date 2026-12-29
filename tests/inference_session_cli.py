@@ -90,6 +90,32 @@ class SessionCLI(unittest.TestCase):
                                    rtol=compare.RTOL, equal_nan=False)
         return row
 
+    def test_option_forms(self):
+        for flag in ("--help", "-h"):
+            help_result = self.invoke(flag)
+            self.assertEqual(help_result.returncode, 0)
+            self.assertIn("--samples", help_result.stdout)
+            self.assertIn("--repeats", help_result.stdout)
+            self.assertIn("--cuda-idle", help_result.stdout)
+        direct = self.infer("--device", "cpu", "--mode", "latency", "--shape", "8x64")
+        inline = self.infer("--device=cpu", "--mode=latency", "--shape=8x64")
+        self.assertEqual(inline["explain"]["key"], direct["explain"]["key"])
+        for option, flags in (("--samples", ["--samples=1"]),
+                              ("--samples", ["--samples=2", "--samples", "3"]),
+                              ("--mode", ["--mode", "--async"]),
+                              ("--period-us", ["--period-us=18446744073709552"]),
+                              ("--device", ["--device=cuda:0"]),
+                              ("--async", ["--async=no"]),
+                              ("--deadline-us", ["--mode=strict"]),
+                              ("--trace", ["--trace="]),
+                              ("--misspelled", ["--misspelled"])):
+            with self.subTest(flags=flags):
+                p = self.invoke("model.axir", "x0", "bad", *flags)
+                self.assertEqual(p.returncode, 1)
+                self.assertIn(option, p.stderr)
+                self.assertFalse(p.stdout)
+                self.assertFalse((self.root / "bad").exists())
+
     def test_real_requests(self):
         direct = self.infer("--shape", "8x64", "--mode", "latency", "--latency-us", "100000")
         self.assertEqual(direct["explain"]["cache"], "disabled")

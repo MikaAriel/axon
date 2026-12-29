@@ -26,7 +26,7 @@ sdist.inclusion-mode = "explicit"
 sdist.include = [
     "pyproject.toml", "CMakeLists.txt", "LICENSE", "README.en.md",
     "cmake/*.cmake", "include/axon/**", "src/**", "python/*.py",
-    "tools/*.cpp", "tools/compile_cuda_ops.py", "tests/*_bench.cpp",
+    "tools/*.cpp", "tools/*.hpp", "tools/compile_cuda_ops.py", "tests/*_bench.cpp",
 ]
 
 [tool.scikit-build.cmake.define]

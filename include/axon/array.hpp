@@ -164,6 +164,21 @@ public:
     [[nodiscard]] std::shared_ptr<memory::MemoryBudget> managed_budget() const;
     [[nodiscard]] Array borrow(ArrayDescriptor, std::shared_ptr<void> owner = {}) const;
     [[nodiscard]] Array empty(ArrayDescriptor, bool pinned = false) const;
+    // Packed host arrays default to an N x 1 column vector. Keep borrowed
+    // storage alive at a stable address through the last use of every slice.
+    template<math::RealBuffer R>
+    [[nodiscard]] Array borrow_host(R&& data, std::size_t columns = 1) const {
+        using T = std::ranges::range_value_t<R>;
+        using Element = std::remove_reference_t<std::ranges::range_reference_t<R>>;
+        const auto view = math::matrix(data, columns);
+        // The ABI carries constness separately in its writable bit.
+        return borrow({const_cast<T*>(view.data.data()), view.data.size_bytes(), view.rows,
+                       columns, columns, 8 * sizeof(T), 0, ArrayOptions::cpu, !std::is_const_v<Element>});
+    }
+    template<math::Real T>
+    [[nodiscard]] Array empty_host(std::size_t rows, std::size_t columns = 1, bool pinned = false) const {
+        return empty({nullptr, 0, rows, columns, columns, 8 * sizeof(T), 0, ArrayOptions::cpu, 1}, pinned);
+    }
     [[nodiscard]] Array device_zeros(ArrayDescriptor) const;
     [[nodiscard]] Array constant(const Array&) const;
     void copy(const Array& from, Array& to) const;

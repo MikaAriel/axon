@@ -12,6 +12,37 @@ unsigned detail::lt_flags(const Options& o) {
     return o.flags | (o.lt_slot<<8) | (unsigned(found-limits)<<16);
 }
 
+namespace {
+void validate_device(const Options& o, bool polling) {
+    if (o.device < -1)
+        throw std::invalid_argument("device must be -1 for CPU or a nonnegative CUDA ordinal");
+    if (o.device<0 && (o.flags || o.replay || o.duplex || o.profile_cuda || o.host_tokens ||
+                       o.latency_sms || o.lanes || o.chunk_bytes || polling))
+        throw std::invalid_argument("CUDA execution options require an explicit CUDA device");
+    if (o.device>=0 && o.fuse_cpu)
+        throw std::invalid_argument("fuse_cpu requires the CPU device");
+    if (o.device>=0 && (!o.device_bytes || !o.pinned_bytes))
+        throw std::invalid_argument("CUDA requires positive device_bytes and pinned_bytes");
+    if (o.tune && !o.fuse_cpu && !o.cpu_tile_rows)
+        throw std::invalid_argument("tune requires fuse_cpu or cpu_tile_rows");
+    if (o.profile<Profile::balanced || o.profile>Profile::throughput)
+        throw std::invalid_argument("invalid inference profile");
+}
+
+void validate_transfers(const Options& o) {
+    if (o.chunk_bytes>PTRDIFF_MAX)
+        throw std::invalid_argument("chunk_bytes exceeds PTRDIFF_MAX");
+    if (!o.chunks_per_wait || o.chunks_per_wait>64)
+        throw std::invalid_argument("chunks_per_wait must be 1..64");
+    if (!o.chunk_bytes && o.chunks_per_wait!=1)
+        throw std::invalid_argument("multiple chunks_per_wait require positive chunk_bytes");
+    if (o.latency_polls < -1 || o.latency_polls>256 || o.bulk_polls < -1 || o.bulk_polls>256)
+        throw std::invalid_argument("latency_polls and bulk_polls must be -1 or 0..256");
+    if (!o.background && (o.bulk_polls!=-1 || o.chunk_bytes))
+        throw std::invalid_argument("bulk_polls and chunk_bytes require a background lane");
+}
+} // namespace
+
 // This is also run on CPU-only builds, before any CUDA API or parity probe.
 void detail::validate_options(const Model& model, const Options& o) {
     using namespace cuda_options;
@@ -31,15 +62,8 @@ void detail::validate_options(const Model& model, const Options& o) {
     const bool product=model.nodes.size()==1 && n.op==AXON_OP_BATCH_MATMUL && n.batches==1 &&
                        n.a==0 && n.b==1 && model.weights.size()==1;
     const bool polling=o.latency_polls!=-1 || o.bulk_polls!=-1;
-    if (o.device < -1 || (o.device<0 && (o.flags || o.replay || o.duplex || o.profile_cuda ||
-        o.host_tokens || o.latency_sms || o.lanes || o.chunk_bytes || polling)) ||
-        (o.device>=0 && (o.fuse_cpu || !o.device_bytes || !o.pinned_bytes)) ||
-        (o.tune && !o.fuse_cpu && !o.cpu_tile_rows) || o.profile<Profile::balanced || o.profile>Profile::throughput)
-        throw std::invalid_argument("invalid inference device or execution options");
-    if (o.chunk_bytes>PTRDIFF_MAX || !o.chunks_per_wait || o.chunks_per_wait>64 || (!o.chunk_bytes && o.chunks_per_wait!=1) ||
-        o.latency_polls < -1 || o.latency_polls>256 || o.bulk_polls < -1 || o.bulk_polls>256 ||
-        (!o.background && (o.bulk_polls!=-1 || o.chunk_bytes)))
-        throw std::invalid_argument("invalid transfer credits or poll budget");
+    validate_device(o,polling);
+    validate_transfers(o);
     if (o.latency_sms || o.background || o.lanes) {
         if (!product || o.replay || o.duplex || o.flags || o.profile_cuda || o.host_tokens || o.fuse_cpu)
             throw std::invalid_argument("isolated lanes require standalone X @ W without replay or accelerator flags");

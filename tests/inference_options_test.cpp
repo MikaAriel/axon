@@ -12,9 +12,13 @@ void check(bool result, std::source_location line=std::source_location::current(
     if (!result) throw std::logic_error("wrong route at line "+std::to_string(line.line()));
 }
 void rejected(const Model& m, Options options,
+              std::string_view reason={},
               std::source_location line=std::source_location::current()) {
     try { validate_options(m,options); }
-    catch (const std::invalid_argument&) { return; }
+    catch (const std::invalid_argument& e) {
+        check(std::string_view(e.what()).contains(reason),line);
+        return;
+    }
     check(false,line);
 }
 } // namespace
@@ -51,11 +55,11 @@ int main() {
     rejected(p,{.device=0,.duplex=true,.latency_sms=2});
     rejected(p,{.device=0,.duplex=true,.latency_polls=0});
     rejected(p,{.device=0,.profile_cuda=true,.background=true});
-    rejected(p,{.device=0,.pinned_bytes=0});
+    rejected(p,{.device=0,.pinned_bytes=0},"pinned_bytes");
     rejected(p,{.device=0,.device_bytes=0});
-    rejected(p,{.device=0,.chunk_bytes=8});
+    rejected(p,{.device=0,.chunk_bytes=8},"background");
     rejected(p,{.device=0,.chunk_bytes=SIZE_MAX,.background=true});
-    rejected(p,{.device=0,.chunks_per_wait=0});
+    rejected(p,{.device=0,.chunks_per_wait=0},"chunks_per_wait must be 1..64");
     rejected(p,{.device=0,.chunk_bytes=8,.chunks_per_wait=65,.background=true});
     rejected(p,{.device=0,.chunks_per_wait=2,.background=true});
     rejected(p,{.device=0,.latency_polls=257});

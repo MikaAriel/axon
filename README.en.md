@@ -17,7 +17,7 @@
 
 <p align="center">
   <strong>AXON</strong> is a C++23 framework for applications that repeat the same computations on Linux boards and servers.<br>
-  In Python, you supply NumPy arrays for inputs and outputs. The C++ runtime reuses the execution plan and workspace across calls.
+  In Python, pass NumPy inputs and optionally supply your own output array. The C++ runtime reuses the execution plan and workspace across calls.
 </p>
 
 <p align="center">
@@ -44,9 +44,9 @@
 
 | What you want to do | Start with | What AXON reuses |
 |---|---|---|
-| Evaluate the same expression on new NumPy arrays | [`rt.prepare(lambda x, w: x @ w, …)`](#python-and-numpy) | Operation order, workspace and selected constants |
+| Apply the same weights to new NumPy arrays | [`rt.prepare_product(x, w)`](#python-and-numpy) | Weight snapshots, workspace and a reusable output |
 | Update values in fixed arrays | [`rt.prepare_matmul`](#fixed-buffers-and-fft), `rt.prepare_chain` | Input and output bindings, intermediate buffers |
-| Run a static FP32 model in C++ | [`inference::Engine` and AXIR export](docs/inference.md) · [Packed graphs and CUDA checks](docs/inference.md#packed-tensor-graphs) · [Benchmarks](benchmarks/inference/) | Resident weights and buffers shared across disjoint lifetimes |
+| Run a static FP32 model in C++ | [Build and run](#model-inference-and-memory-reuse) · [`inference::Engine` and AXIR export](docs/inference.md) · [Packed graphs and CUDA checks](docs/inference.md#packed-tensor-graphs) · [Benchmarks](benchmarks/inference/) | Resident weights and buffers shared across disjoint lifetimes |
 | Bound model resources and request queues | [Deadline service](docs/inference.md#resource-contracts-and-request-deadlines) · [Mixed-load measurements](benchmarks/inference/latency.md) | Checked SM partitions, bounded bulk copies and leased results |
 | Select an inference plan for a latency goal | [Session API](docs/inference.md#prepare-a-session) · [CPU measurements](benchmarks/inference/session.md) | Probe capabilities, compare two windows, revalidate profiles and limit admission |
 | Process frames at regular intervals in C++ | [`Runtime::prepare_gemv`](#cpp-sdk), [`SlotWorker`](docs/rt-slots.ko.md) | Numerical plans, fixed slots and memory pools |
@@ -74,14 +74,13 @@ The [CPU wheel](docs/install-python.ko.md) uses NumPy 2.x, built-in CPU kernels 
 <details>
 <summary>Install the CPU SDK and run a matrix–vector product</summary>
 
-Use Linux, CMake 3.20 or later, and a C++23 compiler and standard library. From the AXON repository root, install the CPU SDK in `build/sdk` without gRPC and inspect the available CPUs and instruction sets.
+Use Linux, CMake 3.20 or later, Make and a C++23 compiler and standard library. The [CPU preset](CMakePresets.json) uses Unix Makefiles and AXON’s built-in kernels. From the repository root, install the SDK in `build/cpu/sdk` and inspect the available CPUs and instruction sets.
 
 ```bash
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
-  -DAXON_WITH_BULK=OFF -DBUILD_TESTING=OFF -DCMAKE_INSTALL_LIBDIR=lib
-cmake --build build --parallel 2
-cmake --install build --prefix "$PWD/build/sdk"
-./build/sdk/bin/axon_profile --inspect
+cmake --preset cpu
+cmake --build --preset cpu
+cmake --install build/cpu --component sdk
+./build/cpu/sdk/bin/axon_profile --inspect
 mkdir -p build/example
 ```
 
@@ -102,12 +101,13 @@ Save the following code in `build/example/main.cpp` to multiply a 2×3 matrix by
 #include <cstdio>
 
 int main() {
-    axon::Runtime runtime({.profile = axon::Profile::embedded, .numeric_only = true});
-    runtime.initialize();
+    auto runtime = axon::Runtime::start({
+        .profile = axon::Profile::embedded, .numeric_only = true
+    });
 
     const float a[]{1, 2, 3, 4, 5, 6}, x[]{1, 2, 3};
     float y[2]{};
-    const axon::math::MatrixView<float> matrix{a, 2, 3};
+    const auto matrix = axon::math::matrix(a, 3);
     auto plan = runtime.prepare_gemv(matrix, x, y);
     if (plan.execute(matrix, x, y) != AXON_OK) return 1;
     std::printf("%g %g\n", y[0], y[1]);
@@ -118,18 +118,20 @@ Build and run from the repository root. The program prints `14 32`.
 
 ```bash
 cmake -S build/example -B build/demo -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_PREFIX_PATH="$PWD/build/sdk"
+  -DCMAKE_PREFIX_PATH="$PWD/build/cpu/sdk"
 cmake --build build/demo --parallel 2
 ./build/demo/axon_demo
 ```
 
-Reuse `plan` for the same matrix dimensions and layout. `numeric_only` skips integer calibration and oneTBB initialization. Omit it for parallel batches.
+`Runtime::start` initializes the runtime before returning it. `numeric_only` skips integer calibration and oneTBB initialization. Omit it for parallel batches. `math::matrix(a, 3)` infers the row count from three columns and borrows the data. Reuse `plan` for the same matrix dimensions and layout.
+
+For the [array API](include/axon/array.hpp), get a context with `auto arrays = runtime.arrays();`. Use `arrays.borrow_host(a, 3)` to wrap the same storage and `arrays.empty_host<float>(2)` to allocate a two-row output. Keep borrowed storage alive at a stable address through its last use.
 
 </details>
 
 ## Python and NumPy
 
-Use `axon.matmul(x, w, out=out)` for a single product. If you repeat the computation for each frame, **prepare the plan outside the loop**. This example applies the same weights to three readings from each of 256 sensors. One call processes all rows, even when the input array changes address between frames.
+Use `axon.matmul(x, w)` for a single product. If you repeat the computation for each frame, **prepare the plan outside the loop**. This example applies the same weights to three readings from each of 256 sensors. One call processes all rows, even when the input array changes address between frames.
 
 ```python
 import axon
@@ -138,18 +140,16 @@ import numpy as np
 rt = axon.Runtime(device="cpu")
 x = np.ones((256, 3), dtype=np.float32)
 w = np.array([[1], [2], [3]], dtype=x.dtype)
-out = np.empty((256, 1), dtype=x.dtype)
-plan = rt.prepare(lambda x, w: x @ w, x, w, constants=(1,), expected_calls=1000)
+plan = rt.prepare_product(x, w, expected_calls=1000)
 
 for frame in (x, 2 * x):
-    plan(frame, out=out)
-    print(out[0, 0])  # 6.0, 12.0
+    print(plan(frame)[0, 0])  # 6.0, 12.0
 ```
 
-- `constants=(1,)` takes a snapshot of the second argument when you prepare the plan. If the weights also change, omit this option and call `plan(frame, w, out=out)`. Set `expected_calls` to the expected number of calls to guide plan selection.
-- `prepare` supports two-dimensional matrix products evaluated from left to right. It cannot compile arbitrary Python functions. On the CPU, C++ checks shapes, data types, alignment and output writability, then releases the GIL for the computation.
-- Use aligned, C-contiguous arrays with native-endian `float32` or `float64` elements. The expression plan copies a variable input into its workspace only if that input overlaps the output. Check `plan.transfer_stats["last_snapshot_bytes"]` for the number of bytes copied.
-- If you omit `out`, the next call overwrites the default output. Keep the arrays alive and unchanged during execution. Use separate plans and outputs for concurrent calls.
+- `prepare_product` takes a snapshot of each weight at preparation. Later changes to `w` leave the plan unchanged. For `(frame @ w) @ v`, use `rt.prepare_product(x, w, v)`. Set `expected_calls` to guide plan selection.
+- `plan(frame)` reuses one output. To retain a result, allocate `out = np.empty((256, 1), dtype=x.dtype)` and call `plan(frame, out=out)`. Keep arrays alive and unchanged during execution. Use separate plans and outputs for concurrent calls.
+- For changing weights, use `plan = rt.prepare(lambda x, weights: x @ weights, x, w)` and call `plan(frame, w)`. To take a snapshot instead, add `constants="weights"` or `constants=(1,)` to `rt.prepare` and call `plan(frame)`.
+- Both APIs support left-to-right products of aligned, C-contiguous 2D NumPy arrays with matching native-endian `float32` or `float64` elements. `prepare` cannot compile arbitrary Python functions. On the CPU, C++ checks shapes, data types, alignment and output writability, then releases the GIL. It copies a variable input only if it overlaps the output. Check `plan.transfer_stats["last_snapshot_bytes"]` for the number of bytes copied.
 
 [Input and output requirements](docs/python-boundary.ko.md) · [Automatic device selection](docs/automatic-runtime.ko.md) · [Write directly into a frame](docs/cpu-frames.ko.md)
 
@@ -265,7 +265,7 @@ Python defaults to `device="cpu"` and `policy="auto"`. Other [execution policies
 
 ### CPU calls with new input arrays
 
-In the first example, `rt.prepare(lambda x, w: x @ w, …)` prepares the expression and its buffers. The [runtime’s expression cache](python/_axon_runtime.py) stores only the operand order. The plan owns a snapshot of the weights, a default output and space to preserve inputs. Preparation also copies the example input `x` into its slot. The conditional copy below applies to subsequent calls.
+In the [NumPy example](#python-and-numpy), `rt.prepare_product(x, w)` binds the matrices in the order supplied. The more general `rt.prepare(fn, …)` reads that order from the function and [caches only the operand order](python/_axon_runtime.py). The plan owns a snapshot of the weights, a default output and space to preserve inputs. Preparation also copies the example input `x` into its slot. The conditional copy below applies to subsequent calls.
 
 ```mermaid
 sequenceDiagram
@@ -273,11 +273,11 @@ sequenceDiagram
     participant Plan as Runtime / plan
     participant Mem as CPU buffers
     participant Op as C++ kernel
-    App->>Plan: prepare(fn, x, w, constants=(1,))
+    App->>Plan: prepare_product(x, w, expected_calls=1000)
     Plan->>Mem: copy x and w, reserve default out
     Plan->>Op: bind product
     loop per frame
-        App->>Plan: plan(frame, out=out)
+        App->>Plan: plan(frame)
         Plan->>Plan: busy, shape, dtype, strides, access
         alt frame overlaps out
             Plan->>Mem: memcpy frame to input slot
@@ -291,7 +291,7 @@ sequenceDiagram
     end
 ```
 
-The diagram shows a successful call. The [C++ entry point](src/python_expression.inc) rejects read-only outputs and invalid shapes before computation. If any part of `frame` overlaps the output, AXON first saves the entire input. For the `256 × 3` FP32 example, `last_snapshot_bytes` is 0 for disjoint buffers and 3,072 for overlapping buffers. This count excludes the weights copied during preparation.
+The diagram shows a successful call using the default output. Passing `out=` selects the caller’s buffer for that call. The [C++ entry point](src/python_expression.inc) rejects read-only outputs and invalid shapes before computation. If any part of `frame` overlaps the output, AXON first saves the entire input. For the `256 × 3` FP32 example, `last_snapshot_bytes` is 0 for disjoint buffers and 3,072 for overlapping buffers. This count excludes the weights copied during preparation.
 
 ### Connect a matrix product to an FFT with fixed buffers
 
@@ -332,18 +332,38 @@ Each vector from `c0` to `c2` holds one column from all eight rows. Without FMA,
 **Try the CPU build.** From the repository root, use CMake 3.20+, a C++23 compiler and OpenSSL development headers. The synthetic fixture and output check use Python with NumPy.
 
 ```sh
-cmake -S . -B build-infer -DCMAKE_BUILD_TYPE=Release -DAXON_WITH_INFERENCE=ON \
-  -DAXON_WITH_BULK=OFF -DAXON_WITH_TBB=OFF -DAXON_WITH_OPENBLAS=OFF -DAXON_WITH_ONEMKL=OFF
-cmake --build build-infer --parallel 2 --target axon_infer axon_infer_session
+cmake --preset inference
+cmake --build --preset inference
 
 work=$(mktemp -d)
 PYTHONPATH=python python3 -B benchmarks/inference/packed.py "$work/data"
-build-infer/axon_infer_session "$work/data/demo.axir" "$work/data/input.f32" "$work/output.f32" \
+build/inference/axon_infer_session "$work/data/demo.axir" "$work/data/input.f32" "$work/output.f32" \
   --device cpu --profiles "$work" --samples 8 --warmup 2
 python3 -B benchmarks/inference/packed.py "$work/data" --check "$work/output.f32"
 ```
 
-**Choose a plan.** [`Session::prepare`](docs/inference.md#prepare-a-session) compares candidates over two measurement windows and validates the selected engine. The CLI prints the settings, measurements and reasons for exclusions as JSON. `--profiles` takes a private directory with mode `0700`. It saves decisions under the adaptive workload key and rejects expired or mismatched profiles. The example above uses short runs for a smoke test.
+**Export a PyTorch model.** Conversion executes model code. Use a trusted CPU model in `.eval()` mode and one contiguous 2D CPU FP32 input. The following example uses PyTorch and NumPy in a scratch directory. Choose `export_model(model, x, "demo.axir", packed=True)` for [packed operators](docs/inference.md#packed-tensor-graphs).
+
+```sh
+root=$PWD
+(
+  cd "$(mktemp -d)" || exit 1
+  PYTHONPATH="$root/python" python3 - <<'PY'
+import torch
+from axon_export import export_model
+
+model = torch.nn.Linear(3, 2).eval()
+x = torch.ones(4, 3, dtype=torch.float32)
+export_model(model, x, "demo.axir")
+x.numpy().astype("<f4").tofile("input.f32")
+PY
+  "$root/build/inference/axon_infer" demo.axir input.f32 output.f32 --device cpu --warmup 5 --repeats 100
+)
+```
+
+**Choose a plan.** [`Session::prepare`](docs/inference.md#prepare-a-session) compares candidates over two measurement windows and validates the selected engine. The CLI prints the settings, measurements and reasons for exclusions as JSON. `--profiles` takes a private directory with mode `0700`. It saves decisions under the adaptive workload key and rejects expired or mismatched profiles. The CPU session example uses short runs for a smoke test.
+
+In C++, include [`<axon/inference_session.hpp>`](include/axon/inference_session.hpp). With `std::chrono_literals`, pass `axon::inference::Goal::for_latency(1ms)` to `Session::prepare` for a 1 ms target. Allocate `auto output = session.make_output();` once and reuse it with `session.run(input, output)`.
 
 On one AVX2/FMA CPU thread, reading K directly avoided a transpose in [synthetic grouped attention](benchmarks/inference/grouped.md). The benefit depended on the shape. Each range covers the p50s of two rounds, including the sum of all output values.
 
@@ -352,7 +372,7 @@ On one AVX2/FMA CPU thread, reading K directly avoided a transpose in [synthetic
 | 6 × 5 × 64 | 25.04–25.06 µs | 13.64–13.66 µs | 1,280 B |
 | 2 × 64 × 64 | 199.27–199.34 µs | 240.04–241.66 µs | 16,384 B |
 
-**CUDA and deadlines.** Add `-DAXON_WITH_CUDA=ON -DAXON_WITH_CUDA_OPS=ON` for [CUDA inference](docs/inference.md#cuda-and-tests). Sessions default to CPU. GPU selection requires explicit permission, a full UUID and an idle-device check. For a standalone `X @ W`, the [resource contract](docs/inference.md#resource-contracts-and-request-deadlines) supports verified Green Context SM partitions and bounded background transfers. Preparation fails if a required split is unavailable. These lanes exclude graph replay and share memory bandwidth and copy engines.
+**CUDA and deadlines.** Use the `cuda-inference` preset or enable `AXON_WITH_CUDA` and `AXON_WITH_CUDA_OPS` for [CUDA inference](docs/inference.md#cuda-and-tests). Sessions default to CPU. GPU selection requires explicit permission, a full UUID and an idle-device check. For a standalone `X @ W`, the [resource contract](docs/inference.md#resource-contracts-and-request-deadlines) supports verified Green Context SM partitions and bounded background transfers. Preparation fails if a required split is unavailable. These lanes exclude graph replay and share memory bandwidth and copy engines.
 
 Set both `--period-us` and `--deadline-us` for [fixed-arrival qualification](benchmarks/inference/arrivals.md). Each deadline runs from scheduled arrival to result consumption. Refused requests count as misses. In the [CPU and GPU tests](benchmarks/inference/arrivals-gpu.md), the two-slot queue rejected 42 of 128 arrivals in bursts of three. All 12 such cases failed qualification. Strict admission uses measured latency under the tested load and provides no hard real-time guarantee.
 
@@ -453,7 +473,7 @@ Enable a driver to build `axon::db`. Each `db::Pool` uses one driver and one dat
 
 ## Build
 
-Both default Bulk and lightweight standalone builds install the [CMake SDK](docs/packaging.ko.md). Run `cmake --install build --component sdk --prefix "$PWD/build/sdk"` to install the SDK alone. To build AXON from source in your application, place the repository in its `axon/` directory and replace `find_package` above with these two lines. The [umbrella header](include/axon/axon.hpp) includes the enabled modules.
+Both default Bulk and lightweight standalone builds install the [CMake SDK](docs/packaging.ko.md). The [presets](CMakePresets.json) set the install prefix to `build/<preset>/sdk`. For a custom build directory named `build`, run `cmake --install build --component sdk --prefix "$PWD/build/sdk"` to install the SDK alone. To build AXON from source in your application, place the repository in its `axon/` directory and replace `find_package` above with these two lines. The [umbrella header](include/axon/axon.hpp) includes the enabled modules.
 
 ```cmake
 set(AXON_WITH_BULK OFF)
