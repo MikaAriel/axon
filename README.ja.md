@@ -357,15 +357,15 @@ x.numpy().astype("<f4").tofile("input.f32")
 PY
 
   "$root/build/inference/axon_infer" demo.axir input.f32 output.f32 --device cpu --warmup 5 --repeats 100
-  "$root/build/inference/axon_infer_session" demo.axir input.f32 result.f32 --device cpu --cpu-threads 2 --mode latency
-  "$root/build/inference/axon_infer_session" demo.axir input.f32 strict.f32 --device cpu --mode strict \
+  "$root/build/inference/axon_infer_session" demo.axir input.f32 result.f32 --device cpu --cpu-threads 2 --mode latency --profiling auto --profiles "$PWD"
+  "$root/build/inference/axon_infer_session" demo.axir input.f32 strict.f32 --device cpu --mode strict --profiling standard \
     --deadline-us 10000 --period-us 2000 --concurrency 2 --burst 2 --async
 )
 ```
 
 C++ では `axon::inference` をリンクします。`Engine::load` で準備したモデルを `run` で繰り返し実行できます。経路を選ぶ場合は `Session::prepare` を使います。`latency` は遅延、`throughput` は処理量を重視し、`strict` は期限までの残り時間に応じて受付を制限します。`Session::explain()` は選択理由と除外理由を JSON で返します。
 
-[`axon::inference` の Session API](include/axon/inference_session.hpp) で `using namespace std::chrono_literals;` を宣言すると、`auto session = axon::inference::Session::prepare("demo.axir", axon::inference::Goal::for_latency(1ms));` で目標遅延を指定できます。`auto y = session.make_output();` でループの前に出力を確保し、毎回 `session.run(x, y)` で再利用します。
+[`axon::inference` の Session API](include/axon/inference_session.hpp) で `using namespace std::chrono_literals;` を宣言すると、`auto session = axon::prepare("demo.axir", {.latency = 1ms});` で目標遅延を指定できます。`auto y = session.make_output();` でループの前に出力を確保し、毎回 `session.run(x, y)` で再利用します。
 
 `--expected-calls` は準備後の予想実行回数、`--samples` は計測区間ごとの標本数です。初期値はそれぞれ 128 です。[別プロセスでの総時間の比較](benchmarks/inference/total.md)には準備と全出力の消費を含めます。`Session::try_consume` でアプリの処理完了まで計測し、`delivery_late` で期限超過を確認できます。
 
@@ -375,7 +375,11 @@ CUDA 版の `Session` では、利用が許可された空き GPU 1 台の完全
 
 **TensorRT**　[オプションの実行器](docs/inference-tensorrt.ko.md)は、別途取得した SHA-256 で検証したエンジンを使います。入出力は静的な 2 次元 FP32 配列が各 1 個です。`run_pinned` は入力転送、推論、出力転送を同じストリームに投入し、最後に 1 回同期します。[合成 FP32 MLP](benchmarks/inference/tensorrt-synthetic.csv) で転送量を固定し、各段階で同期する場合と比較しました。出力全体の合計までの p50 は RTX A4000 で 31.03～36.85 µs から 20.23～22.00 µs に、RTX PRO 4000 Blackwell で 31.06～31.44 µs から 15.07～15.13 µs に短縮しました。TensorRT の実機検証は SM86 と SM120 で行い、SM70 と SM75 は未検証です。
 
-**周期リクエストの検証**　上の閉ループ測定とは別に、AXIR の `Session` に期限と周期を指定すると、[予定時刻を固定した試験](benchmarks/inference/arrivals.md)を実行します。予定時刻から結果の消費までを測り、満杯や拒否を含む全件を集計します。選択用の測定後に同じ到着予定を再検証し、条件を満たす経路がなければ CLI は `qualified=false` と終了コード 2 を返します。[CPU と GPU の合成行列積試験](benchmarks/inference/arrivals-gpu.md)では、2 スロットに同時に 3 件を送ると 128 件中 42 件が満杯で受け付けられませんでした。合格は測定条件下での結果であり、最悪実行時間やハードリアルタイム性を保証しません。
+**周期リクエストの検証**　期限と周期を指定すると、`standard` と `qualify` は[予定時刻を固定した試験](benchmarks/inference/arrivals.md)を実行します。合格記録を保存するのは `qualify` です。`auto` は記録を照合し、短い動作確認を行います。別の C++ 実行ファイルには独自の検証が必要です。
+
+[CPU での再起動試験 10 組](benchmarks/inference/automatic.md)で、準備時間の中央値は全件再生で 227.68 ms、合格記録の再利用で 16.70 ms でした。準備後の 1 件の推論と結果集計はそれぞれ 85.82 µs と 78.72 µs でした。
+
+検証では予定時刻から結果の消費までを測り、満杯や拒否を含む全件を集計します。選択用の測定後に同じ到着予定を再検証し、条件を満たす経路がなければ CLI は `qualified=false` と終了コード 2 を返します。[CPU と GPU の合成行列積試験](benchmarks/inference/arrivals-gpu.md)では、2 スロットに同時に 3 件を送ると 128 件中 42 件が満杯で受け付けられませんでした。合格は測定条件下での結果であり、最悪実行時間やハードリアルタイム性を保証しません。
 
 ### CUDA のデータ転送
 

@@ -357,15 +357,15 @@ x.numpy().astype("<f4").tofile("input.f32")
 PY
 
   "$root/build/inference/axon_infer" demo.axir input.f32 output.f32 --device cpu --warmup 5 --repeats 100
-  "$root/build/inference/axon_infer_session" demo.axir input.f32 result.f32 --device cpu --cpu-threads 2 --mode latency
-  "$root/build/inference/axon_infer_session" demo.axir input.f32 strict.f32 --device cpu --mode strict \
+  "$root/build/inference/axon_infer_session" demo.axir input.f32 result.f32 --device cpu --cpu-threads 2 --mode latency --profiling auto --profiles "$PWD"
+  "$root/build/inference/axon_infer_session" demo.axir input.f32 strict.f32 --device cpu --mode strict --profiling standard \
     --deadline-us 10000 --period-us 2000 --concurrency 2 --burst 2 --async
 )
 ```
 
 C++ 应用链接 `axon::inference` 后，可通过 `Engine::load` 加载模型并反复调用 `run`。如需自动选择路径，使用 `Session::prepare`。`latency` 优先考虑延迟，`throughput` 优先考虑吞吐量，`strict` 根据截止前的剩余时间限制请求准入。`Session::explain()` 以 JSON 返回选中和排除各条路径的原因。
 
-使用 [`axon::inference` 的 Session API](include/axon/inference_session.hpp) 时，声明 `using namespace std::chrono_literals;` 后，可用 `auto session = axon::inference::Session::prepare("demo.axir", axon::inference::Goal::for_latency(1ms));` 指定目标延迟。在循环外用 `auto y = session.make_output();` 分配输出缓冲区，再反复调用 `session.run(x, y)`。
+使用 [`axon::inference` 的 Session API](include/axon/inference_session.hpp) 时，声明 `using namespace std::chrono_literals;` 后，可用 `auto session = axon::prepare("demo.axir", {.latency = 1ms});` 指定目标延迟。在循环外用 `auto y = session.make_output();` 分配输出缓冲区，再反复调用 `session.run(x, y)`。
 
 `--expected-calls` 指每次准备后的预计调用次数，`--samples` 指每个测量窗口的样本数，两者默认为 128。[独立进程的总耗时比较](benchmarks/inference/total.md)包括准备和消费所有输出的时间。使用 `Session::try_consume` 可测量到应用回调结束，通过 `delivery_late` 检查是否超过截止时间。
 
@@ -375,7 +375,11 @@ C++ 应用链接 `axon::inference` 后，可通过 `Engine::load` 加载模型�
 
 **TensorRT**　[可选的执行器](docs/inference-tensorrt.ko.md)使用独立获取的 SHA-256 校验可信引擎，要求输入和输出各为一个静态二维 FP32 数组。`run_pinned` 在同一条流上提交输入传输、推理和输出传输，最后同步一次。[合成 FP32 MLP 测试](benchmarks/inference/tensorrt-synthetic.csv)保持传输量相同，与逐阶段同步进行比较。计入全部输出求和后，RTX A4000 的 p50 从 31.03～36.85 µs 降至 20.23～22.00 µs，RTX PRO 4000 Blackwell 从 31.06～31.44 µs 降至 15.07～15.13 µs。TensorRT 已在 SM86 和 SM120 上实测，尚未在 SM70 和 SM75 上实测。
 
-**周期请求验证**　以上闭环测试无法验证周期请求是否按时完成。为 AXIR 的 `Session` 同时指定截止时间和周期后，系统会[按预定到达时刻回放请求](benchmarks/inference/arrivals.md)，从计划到达时刻计时至结果消费完毕。分母包括所有计划请求，队列已满和拒绝接收的请求也计入。调优后会按同一时间表独立复测。若没有合格路径，CLI 返回 `qualified=false` 和退出码 2。[CPU 与 GPU 合成矩阵乘法测试](benchmarks/inference/arrivals-gpu.md)中，向两个槽位同时提交三个请求时，每 128 个计划请求中有 42 个因槽位已满而无法接收。通过验证只说明满足实测条件，无法证明最坏执行时间，也不保证硬实时。
+**周期请求验证**　以上闭环测试无法验证周期请求是否按时完成。同时指定截止时间和周期后，`standard` 和 `qualify` 会[按预定到达时刻回放请求](benchmarks/inference/arrivals.md)。只有 `qualify` 会保存通过验证的记录。`auto` 检查记录并执行短时测试。单独编译的 C++ 应用需要自行验证。
+
+在 [10 组 CPU 重启测试](benchmarks/inference/automatic.md)中，完整回放和复用验证记录的准备时间中位数分别为 227.68 ms 和 16.70 ms。准备完成后，单次推理和结果求和的时间中位数分别为 85.82 µs 和 78.72 µs。
+
+验证从计划到达时刻计时至结果消费完毕。分母包括所有计划请求，队列已满和拒绝接收的请求也计入。调优后会按同一时间表独立复测。若没有合格路径，CLI 返回 `qualified=false` 和退出码 2。[CPU 与 GPU 合成矩阵乘法测试](benchmarks/inference/arrivals-gpu.md)中，向两个槽位同时提交三个请求时，每 128 个计划请求中有 42 个因槽位已满而无法接收。通过验证只说明满足实测条件，无法证明最坏执行时间，也不保证硬实时。
 
 ### CUDA 数据传输
 

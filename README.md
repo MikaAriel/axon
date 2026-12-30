@@ -25,6 +25,7 @@
   <a href="#python과-numpy-연동">Python</a> ·
   <a href="#라이브러리-구조">라이브러리 구조</a> ·
   <a href="#axon-inference">모델 추론</a> ·
+  <a href="#자동-설정과-실행-중-감시">자동 설정</a> ·
   <a href="#메모리-구조와-명령-순서">메모리와 실행 순서</a> ·
   <a href="#cuda-데이터-이동">CUDA</a> ·
   <a href="#공동-연산과-분산-실행">공동 연산과 분산 실행</a> ·
@@ -228,7 +229,7 @@ for weights in ((1, 2, 3), (3, 2, 1)):
 | 가지고 있는 모델 | 시작점 | 준비하는 자원 |
 |---|---|---|
 | 정적 PyTorch 모델 | [`torch.export` → AXIR v1](docs/inference.md#what-converts) · [고차원 중간 텐서](docs/inference.md#packed-tensor-graphs) | 변환기가 가중치와 연산을 저장합니다. 로더는 버전·형상·자료형·stride를 검사하고 가중치가 포함된 페이로드의 SHA-256을 확인합니다. |
-| AXIR 파일과 예시 입력 또는 형상 | [`Session::prepare`](include/axon/inference_session.hpp) · [`axon_infer_session`](docs/inference-session.ko.md) | 장치와 부하에 맞춰 실행 계획을 비교하고 가중치, 중간 버퍼와 요청 슬롯을 확보합니다. |
+| AXIR 파일과 예시 입력 또는 형상 | [`axon::prepare`](#자동-설정과-실행-중-감시) · [`Session::prepare`](include/axon/inference_session.hpp) · [`axon_infer_session`](docs/inference-session.ko.md) | 장치와 부하에 맞춰 실행 계획을 비교하고 가중치, 중간 버퍼와 요청 슬롯을 확보합니다. |
 | 실행 설정을 직접 정한 AXIR | [`Engine::load`](include/axon/inference.hpp) · [`axon_infer`](docs/inference.md#c-api) | CPU 또는 지정 CUDA 장치에서 같은 실행 계획과 메모리를 반복 사용합니다. |
 | 신뢰하는 TensorRT 10 엔진과 SHA-256 | [`TensorRTSlot::load`](include/axon/inference_tensorrt.hpp) · [`axon_infer_trt`](docs/inference-tensorrt.ko.md) | 별도 모듈에서 입력·출력 주소, 실행 컨텍스트, 스트림과 작업 공간을 고정합니다. |
 
@@ -275,7 +276,7 @@ PY
 ```sh
 profiles=$(mktemp -d)
 "$sdk/bin/axon_infer_session" demo.axir input.f32 output.f32 \
-  --device cpu --cpu-threads 2 --mode latency --expected-calls 1024 --profiles "$profiles"
+  --device cpu --cpu-threads 2 --mode latency --expected-calls 1024 --profiling auto --profiles "$profiles"
 ```
 
 변환 환경에서 모든 출력 원소를 대조할 수 있습니다.
@@ -300,12 +301,9 @@ PY
 #include <vector>
 
 int main() {
-    using namespace axon::inference;
     using namespace std::chrono_literals;
     std::vector<float> x(4 * 16, 1.f);
-    auto goal = Goal::for_latency(1ms);
-    goal.expected_calls = 1024;
-    auto session = Session::prepare("demo.axir", x, goal);
+    auto session = axon::prepare("demo.axir", x, {.latency = 1ms});
     std::cout << session.explain() << '\n';
     auto y = session.make_output();
     session.run(x, y);
@@ -314,7 +312,7 @@ int main() {
 }
 ```
 
-`1ms`는 후보 선택에 쓰는 목표입니다. `make_output()`은 호출자가 소유하는 버퍼를 할당하므로 반복문 밖에서 한 번 호출하세요. `Engine`에서도 같은 방법으로 출력을 준비할 수 있습니다. 입력 형상 자체를 검사하려면 `goal.input = {4, 16}`을 지정합니다.
+`1ms`는 후보 선택에 쓰는 목표입니다. `make_output()`은 호출자가 소유하는 버퍼를 할당하므로 반복문 밖에서 한 번 호출하세요. `Engine`에서도 같은 방법으로 출력을 준비할 수 있습니다. 예시 입력은 프로파일 키에 포함됩니다. 재시작할 때마다 값이 바뀐다면 고정된 대표 입력을 쓰거나 예시 인자를 생략하세요. 형상이나 재사용 횟수를 직접 지정할 때는 [`Goal`과 `Session::prepare`](docs/inference-session.ko.md)에서 `goal.input = {4, 16}`과 `goal.expected_calls = 1024`를 설정합니다.
 
 ### CPU와 GPU를 비교할 때
 
@@ -342,30 +340,46 @@ PYTHONPATH="$sdk/share/axon" python3 -B -m axon_session_total demo.axir \
 
 ### 자동 설정과 실행 중 감시
 
-처음에는 `auto session = axon::prepare("demo.axir", {.latency = std::chrono::milliseconds{1}});`로 시작하세요. 장비를 확인하고 두 입력에서 후보를 비교한 뒤 사용자 전용 캐시에 기록합니다. 다음 실행에서는 저장 후보와 기준 경로를 다시 측정합니다. CUDA는 유휴 장치 사용을 별도로 허용해야 합니다.
+[`axon::prepare`](docs/automatic-profiling.ko.md)는 자동 설정을 기본으로 사용합니다. CLI와 `Session::prepare`의 기본값은 `standard`입니다. 자동 설정을 켜려면 CLI에 `--profiling auto`를 주거나 C++에서 `goal.profiling = axon::inference::Profiling::automatic`을 지정하세요. CUDA 사용은 유휴 GPU에 대한 별도 허용이 필요합니다.
 
-| 작업 | 진입점 |
+| 상황 | AXON의 동작 |
 |---|---|
-| 일반 CPU 보정 캐시 자동 생성 | [`RuntimeOptions::automatic()`](docs/profile-cache.ko.md) |
-| 긴 주기 검증과 앱 시작 분리 | [`--profiling qualify` 후 `--profiling auto`](docs/automatic-profiling.ko.md) |
-| 연속 지연과 병목 확인, 선택적인 배경 작업 조절 | [`performance()`와 `try_background_credit()`](docs/performance-guard.ko.md) |
-| 검증된 DB 조회·저장 경로 선택 | [`db::AutomaticProfiles`](docs/database-inference.ko.md) |
+| 일반 모델을 처음 실행할 때 | 두 입력으로 후보의 정확도와 지연을 비교하고 사용자 전용 캐시에 선택 결과를 저장합니다. |
+| 같은 조건으로 다시 시작할 때 | 저장 후보와 기준 경로를 다시 측정합니다. 성능이 계속 떨어지거나 목표를 놓치면 탐색 범위를 넓힙니다. |
+| 주기와 마감을 함께 지정할 때 | [별도 검증](#주기-요청과-지연-검증)을 통과한 경로만 짧게 확인합니다. 기록이 없거나 만료·손상됐거나 조건이 바뀌면 시작을 거절합니다. |
+| 실행 중 지연이 지속될 때 | [`session.performance()`](docs/performance-guard.ko.md)에서 p99, 거절 수와 재측정 요청을 확인합니다. 앱이 `try_background_credit()`을 확인하고 제출하는 선택적 작업의 허용량을 줄입니다. |
 
-주기와 마감을 함께 설정하면 자동 모드는 같은 실행 파일과 조건에서 별도 검증한 기록을 요구합니다. 기록이 없거나 만료되면 시작할 때 전체 시간표를 재생하지 않고 이유를 알려 줍니다. 기존 `Session::prepare`와 CLI의 기본 `standard` 동작은 유지됩니다. [설치 예제](docs/automatic-profiling.ko.md)와 [CPU 재시작 시험 원본](benchmarks/inference/automatic.md)을 제공합니다. 합성 행렬 곱을 10쌍 측정했을 때 전체 시간표 재생과 기존 승인 확인의 준비 시간 중앙값은 각각 227.68 ms, 16.70 ms였습니다. 이 차이는 준비 단계에서 발생했습니다.
+자동 준비 예산은 기본 2초입니다. 측정 단계 사이에서 초과 여부를 확인하므로 이미 실행 중인 GPU 호출이나 운영체제 대기를 중단할 수 없습니다. 일반 CPU 자동 세션은 모든 요청과 배경 작업이 끝난 뒤 [`session.refresh_if_needed(path, goal, example)`](docs/automatic-profiling.ko.md#실행-중-부하-변화)로 재측정할 수 있습니다.
+
+CPU 런타임의 보정값을 재사용하려면 [`RuntimeOptions::automatic()`](docs/profile-cache.ko.md)으로 캐시를 켭니다. DB에서 입력을 읽고 결과를 저장하는 앱은 [`db::AutomaticProfiles`](docs/database-inference.ko.md)로 별도 검증한 경로를 선택합니다. 프로파일을 고를 때 운영 DB에 시험 쿼리를 보내지 않습니다.
+
+[합성 CPU 재시작 시험 10쌍](benchmarks/inference/automatic.md)에서 같은 단일 슬롯 경로를 사용했습니다. 최초 별도 검증에는 230.78 ms가 들었습니다. 자동 시작은 검증한 시간표의 재생을 생략해 준비 비용을 줄였습니다.
+
+| 측정 구간의 중앙값 | 전체 재생 `standard` | 승인 기록 확인 `auto` |
+|---|---:|---:|
+| 세션 준비 | 227.68 ms | 16.70 ms |
+| 준비 후 추론 1회와 결과 합산 | 85.82 µs | 78.72 µs |
 
 ### 주기 요청과 지연 검증
 
 `try_submit_at`의 예정 시각부터 앱의 결과 처리까지 재려면 [`Session::try_consume`](docs/inference-session.ko.md#앱의-소비-시간)에서 복사나 집계를 수행합니다. 반환된 티켓과 성공 여부, `uncertain`, `late`, `delivery_late`를 확인한 뒤 결과를 사용하세요.
 
-위 예제와 같은 셸에서 다음 명령을 실행하면 5 ms마다 두 요청을 동시에 보냅니다. 각 요청의 예정 시각부터 5 ms 안에 결과를 소비하는지 검사합니다. `--concurrency`는 미회수 티켓 수의 상한입니다.
+첫 모델 예제와 같은 셸에서 아래 두 단계를 실행하세요. 첫 명령은 100 ms마다 두 건씩 총 네 건을 제출하는 시간표를 여러 구간에 걸쳐 검증합니다. 마감은 예정 시각부터 50 ms입니다. 두 번째 명령은 승인 기록과 실제 출력을 확인합니다. 두 명령은 서로 다른 새 출력 파일을 사용합니다. `--concurrency`는 회수하지 않은 티켓 수의 상한입니다.
 
 ```sh
-"$sdk/bin/axon_infer_session" demo.axir input.f32 periodic.f32 \
-  --device cpu --mode strict --deadline-us 5000 --period-us 5000 \
-  --concurrency 2 --burst 2 --samples 128 --repeats 2 --async
+profiles=$(mktemp -d)
+run_axon_periodic_demo() {
+  "$sdk/bin/axon_infer_session" demo.axir input.f32 "$profiles/$1.f32" \
+    --device cpu --mode strict --deadline-us 50000 --period-us 100000 \
+    --concurrency 2 --burst 2 --samples 4 --repeats 2 --async \
+    --profiles "$profiles" --profiling "$1"
+}
+run_axon_periodic_demo qualify && run_axon_periodic_demo auto
 ```
 
-C++에서는 `Goal::strict_periodic({.period=5ms, .deadline=5ms, .concurrency=2, .burst=2})`를 `Session::prepare`에 전달하세요. 일정과 마감을 따로 지정할 수 있습니다. 검증은 시험한 부하에서의 관측 결과이며 하드 실시간을 보장하지 않습니다.
+`qualify`는 전체 검증을 통과하면 `.qualified`를 저장하고 `auto`는 유효한 기록을 읽습니다. 기본 `standard`는 주기 시험을 매번 실행하며 자동 시작용 승인을 저장하지 않습니다. 검증과 시작에 동일한 실행 파일, 모델, 예시 입력, 장비와 부하 조건을 사용하세요. C++ 앱은 해당 앱에서 [두 단계를 직접 실행](docs/automatic-profiling.ko.md#주기가-있는-요청)해야 합니다. CLI에서 만든 기록은 다른 실행 파일에 적용할 수 없습니다.
+
+구간당 표본 네 건은 동작 확인용입니다. 실제 서비스에서는 대표 부하에서 충분한 반복 검증이 필요합니다. 검증 결과는 관측한 조건에서만 유효하며 하드 실시간을 보장하지 않습니다.
 
 `strict`는 예상 처리 시간과 남은 마감을 비교해 접수합니다. [고정 도착 시험](benchmarks/inference/arrivals.md)은 빈 슬롯을 기다리지 않습니다. 모든 예정 요청을 분모에 넣고 제출 지연, 슬롯 부족, 건너뜀, 거부, 만료, 늦은 완료, 완료 여부 불명과 실행 오류를 구분합니다. 같은 전경·배경 도착표로 튜닝과 독립 검증을 나눕니다. 배경 처리량 하한까지 만족하는 후보가 없으면 C++은 `NotQualified` 예외를 던지고 CLI는 종료 코드 2와 `qualified=false`를 반환하며 새 출력 파일을 만들지 않습니다. [비동기 API](docs/inference-latency.ko.md#마감과-소유권)에서는 `try_submit_at`으로 원래 도착 시각을 전달합니다. 취소를 요청한 티켓도 `try_take`로 회수해야 합니다.
 

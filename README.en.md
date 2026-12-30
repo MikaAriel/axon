@@ -343,7 +343,7 @@ cmake --build --preset inference
 work=$(mktemp -d)
 PYTHONPATH=python python3 -B benchmarks/inference/packed.py "$work/data"
 build/inference/axon_infer_session "$work/data/demo.axir" "$work/data/input.f32" "$work/output.f32" \
-  --device cpu --profiles "$work" --samples 8 --warmup 2
+  --device cpu --profiles "$work" --profiling auto --samples 8 --warmup 2
 python3 -B benchmarks/inference/packed.py "$work/data" --check "$work/output.f32"
 ```
 
@@ -368,7 +368,7 @@ PY
 
 **Choose a plan.** [`Session::prepare`](docs/inference.md#prepare-a-session) compares candidates over two measurement windows and validates the selected engine. The CLI prints the settings, measurements and reasons for exclusions as JSON. `--profiles` takes a private directory with mode `0700`. It saves decisions under the adaptive workload key and rejects expired or mismatched profiles. The CPU session example uses short runs for a smoke test.
 
-In C++, include [`<axon/inference_session.hpp>`](include/axon/inference_session.hpp). With `std::chrono_literals`, pass `axon::inference::Goal::for_latency(1ms)` to `Session::prepare` for a 1 ms target. Allocate `auto output = session.make_output();` once and reuse it with `session.run(input, output)`.
+In C++, include [`<axon/inference_session.hpp>`](include/axon/inference_session.hpp). With `using namespace std::chrono_literals;`, use `auto session = axon::prepare("demo.axir", {.latency = 1ms});` for a 1 ms target. Pass a `Goal` to `Session::prepare` to specify additional constraints. Allocate `auto output = session.make_output();` once and reuse it with `session.run(input, output)`.
 
 Use `Goal::expected_calls` or `--expected-calls` for calls per preparation and `--samples` for calibration window size. Both default to 128. [Fresh-process comparisons](benchmarks/inference/total.md) include preparation and consumption of all outputs. For scheduled requests, `Session::try_consume` times the application callback and reports `delivery_late` separately from worker completion. These checks provide empirical evidence under the tested load.
 
@@ -381,7 +381,11 @@ On one AVX2/FMA CPU thread, reading K directly avoided a transpose in [synthetic
 
 **CUDA and deadlines.** Use the `cuda-inference` preset or enable `AXON_WITH_CUDA` and `AXON_WITH_CUDA_OPS` for [CUDA inference](docs/inference.md#cuda-and-tests). Sessions default to CPU. GPU selection requires explicit permission, a full UUID and an idle-device check. For a standalone `X @ W`, the [resource contract](docs/inference.md#resource-contracts-and-request-deadlines) supports verified Green Context SM partitions and bounded background transfers. Preparation fails if a required split is unavailable. These lanes exclude graph replay and share memory bandwidth and copy engines.
 
-Set both `--period-us` and `--deadline-us` for [fixed-arrival qualification](benchmarks/inference/arrivals.md). Each deadline runs from scheduled arrival to result consumption. Refused requests count as misses. In the [CPU and GPU tests](benchmarks/inference/arrivals-gpu.md), the two-slot queue rejected 42 of 128 arrivals in bursts of three. All 12 such cases failed qualification. Strict admission uses measured latency under the tested load and provides no hard real-time guarantee.
+With both `--period-us` and `--deadline-us`, `standard` and `qualify` run the [fixed-arrival test](benchmarks/inference/arrivals.md). Only `qualify` saves approval. The `auto` mode checks that record and runs short probes. A separate C++ executable must produce its own record.
+
+In [10 paired CPU restarts](benchmarks/inference/automatic.md), median preparation took 227.68 ms with a full replay and 16.70 ms with a saved approval. The median time to run one request and consume its output was 85.82 µs and 78.72 µs respectively.
+
+Each deadline runs from scheduled arrival to result consumption. Refused requests count as misses. In the [CPU and GPU tests](benchmarks/inference/arrivals-gpu.md), the two-slot queue rejected 42 of 128 arrivals in bursts of three. All 12 such cases failed qualification. Strict admission uses measured latency under the tested load and provides no hard real-time guarantee.
 
 **Separate TensorRT runner.** [`TensorRTSlot`](docs/inference-tensorrt.ko.md) binds AXON device arrays to a trusted TensorRT 10 engine with one fixed 2D FP32 input and output. It runs independently of AXIR plan selection.
 
