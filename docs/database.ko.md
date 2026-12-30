@@ -2,6 +2,8 @@
 
 [공용 API](../include/axon/db.hpp)에서 연결 대여, 트랜잭션, 준비문과 결과를 관리한다. 각 풀은 설정한 저장소 한 곳에만 접근한다. SQL 방언, 스키마와 내구성은 애플리케이션이 정한다.
 
+[DB 입력과 추론 사용법](database-inference.ko.md)에서 `Reader`, `SnapshotWindow`, `ReceiptStore`, `PgCopyWriter`, `InferencePipeline`의 사용 범위와 예제를 확인한다. [실측과 재현](../benchmarks/db/20261230/README.md) 및 [후속 설계](database-transfer-plan.ko.md)를 함께 제공한다.
+
 ## 빌드
 
 필요한 드라이버 옵션을 켜면 `axon::db` 타깃이 생성된다. 모든 옵션의 기본값은 OFF다. 아래는 SQLite를 사용하는 예다.

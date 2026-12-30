@@ -592,6 +592,12 @@ flowchart TD
 
 ### 데이터베이스
 
+**[DB 입력부터 모델 결과 확인까지](docs/database-inference.ko.md)**에서 SQLite·PostgreSQL 조회, FP32 입력 버퍼, 버전 확인, 결과 저장·재조회·소비 확인을 한 번에 실행할 수 있습니다. `axon::db_inference`는 DB와 추론을 모두 켤 때 생성됩니다.
+
+- `db::Reader`가 연결과 준비문을 유지하고, `db::SnapshotWindow`는 완전한 버전 목록이 있을 때만 변경 범위를 다시 읽습니다.
+- `db::InferencePipeline`은 고정 슬롯을 사용합니다. `db::ReceiptStore`는 중복과 내용 충돌을 구분하며, 이전 소비 결과가 불명확하면 다시 전달하지 않습니다.
+- [합성 CPU 실험](benchmarks/db/20261230/README.md)에서 256행 입력과 배경 쓰기 100건/초 조건의 결과 확인 p50은 PostgreSQL 2.441 → 1.923ms, SQLite 3.295 → 2.959ms였습니다. 전체 준비문 조회와 증분 직접 조회를 비교했습니다. 두 조건 모두 표본이 부족해 자동 선택 대상에서 제외했습니다. 단건·대량 COPY, 느려진 경우와 만석 시험도 공개합니다.
+
 필요한 드라이버를 빌드에 포함하면 `axon::db`를 사용할 수 있습니다. `db::Pool` 하나에 드라이버와 저장소를 하나씩 지정합니다. 연결 대여, `:name` 매개변수 바인딩, 트랜잭션과 배치 쓰기는 공통 API를 사용하며 SQL 문법은 각 DB를 따릅니다.
 
 - [`db::query_array()`](include/axon/db/array.hpp)는 조회 결과를 풀 블록에 채우고 같은 메모리를 읽기 전용 FP64 배열로 제공합니다. 사용 가능한 블록이 없으면 행을 읽기 전에 `status::busy`를 반환합니다.
@@ -796,6 +802,8 @@ mkdir -p -m 700 "$cache_dir"
 ```
 
 애플리케이션 초기화 시 같은 조건의 키로 [`load_batch_profile()`과 `configure_batch()`](include/axon/db/profile.hpp)를 호출합니다. PostgreSQL 파이프라인 한도는 `configure_batch()`가 설정합니다. 애플리케이션은 권장 행 수 `rows`를 기준으로 쓰기를 묶습니다. `rows=0`이면 조건에 맞는 후보가 없습니다. [PostgreSQL 프로파일 생성 방법](docs/database.ko.md#db-프로파일-만들기)
+
+[DB 조회부터 모델 결과 소비까지의 설계](docs/database-transfer-plan.ko.md)와 [합성 시험 명세](benchmarks/db/README.md)에서 지연, 정합성, 장애 복구의 판정 기준을 확인할 수 있습니다. 새 `axon_db_path_profile compare`는 예정 도착을 모두 기록합니다. `python3 -I -B python/axon_db_path.py verify runs.jsonl --paired`로 집계와 비교 조건을 다시 검사합니다.
 
 </details>
 

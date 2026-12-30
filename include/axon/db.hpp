@@ -40,9 +40,13 @@ public:
     void close() noexcept;
 };
 
+struct BatchView;
+class BatchPrepared;
 class Statement {
     std::unique_ptr<detail::StatementData> data_;
     explicit Statement(std::shared_ptr<detail::Lease>, bool, std::string_view);
+    BatchPrepared& batch_reader() const;
+    friend class Reader;
     friend class Connection;
     friend class Transaction;
 
@@ -53,6 +57,10 @@ public:
     Statement& bind(std::string_view name, Value value);
     Result execute();
     Result execute(const Bindings&);
+    // Native, fixed-shape SELECT/VALUES only. See db/reader.hpp.
+    // Discard the entire staging buffer if this call throws.
+    void read_into(const BatchView& out);
+    void read_into(const BatchView& out, const Bindings& bindings);
     // Rows use placeholder order, including repeated names.
     std::uint64_t execute_batch(std::span<const Row> rows);
 };

@@ -37,6 +37,17 @@
 #include "db/array.hpp"
 #include "db/profile.hpp"
 #include "db/worker.hpp"
+#include "db/reader.hpp"
+#include "db/receipt.hpp"
+#include "db/path_profile.hpp"
+#include "db/trace.hpp"
+#include "db/window.hpp"
+#ifdef AXON_WITH_POSTGRESQL
+#include "db/pg_copy.hpp"
+#endif
+#endif
+#ifdef AXON_HAS_DB_INFERENCE
+#include "db/inference.hpp"
 #endif
 
 #ifdef AXON_HAS_BULK

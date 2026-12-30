@@ -457,6 +457,8 @@ Decision plan(const std::filesystem::path& path,std::optional<Input> supplied,co
                                                   check.maximum,check.misses,d.admission});
     d.input=input; d.output=output;
     if (winner) {
+        d.key=key;
+        d.selected=winner->route.name;
         d.device=winner->route.options.device;
         d.slots=winner->route.slots;
     }

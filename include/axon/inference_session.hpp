@@ -4,6 +4,7 @@
 #include <functional>
 #include <iosfwd>
 #include <stdexcept>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 
@@ -94,6 +95,9 @@ public:
         return std::vector<float>(output().size());
     }
     [[nodiscard]] bool queued() const noexcept;
+    // Immutable setup identity, borrowed for the session lifetime.
+    [[nodiscard]] std::string_view profile_key() const noexcept;
+    [[nodiscard]] std::string_view selected_route() const noexcept;
     // Synchronous API. Do not interleave with uncollected asynchronous tickets.
     // Waits even for late work. In strict mode discard y on any exception.
     void run(std::span<const float>, std::span<float>);

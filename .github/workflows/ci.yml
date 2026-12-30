@@ -163,11 +163,14 @@ jobs:
               -DAXON_WITH_RDMA=ON -DAXON_WITH_MDNS=ON -DAXON_WITH_FABRIC=ON
             required: fabric_transport local_peer shm_slots slot_hub rdma mdns_live mdns_interop integration
           - name: SQLite, PostgreSQL and oneTBB
-            deps: libsqlite3-dev libpq-dev postgresql-16 libtbb-dev
+            deps: libsqlite3-dev libpq-dev postgresql-16 libtbb-dev libssl-dev
             flags: >-
               -DAXON_WITH_BULK=OFF -DAXON_WITH_LOCAL=ON -DAXON_WITH_TBB=ON
-              -DAXON_WITH_SQLITE=ON -DAXON_WITH_POSTGRESQL=ON
-            required: db db_postgresql db_sqlite db_custom db_profile_postgresql db_profile_sqlite batch
+              -DAXON_WITH_SQLITE=ON -DAXON_WITH_POSTGRESQL=ON -DAXON_WITH_INFERENCE=ON
+            required: >-
+              db db_postgresql db_sqlite db_custom db_profile_postgresql db_profile_sqlite batch
+              db_copy_postgresql db_reader_sqlite db_reader_postgresql db_recovery_sqlite db_recovery_postgresql
+              db_inference db_window db_path_sqlite db_path_postgresql db_path_profile db_path_verify
     steps:
       - uses: actions/checkout@v7
         with:

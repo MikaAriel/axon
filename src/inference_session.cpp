@@ -88,6 +88,8 @@ Session Session::prepare_cuda_checked(const std::filesystem::path& path,Goal goa
 }
 Shape Session::input() const noexcept { return state_->d.input; }
 Shape Session::output() const noexcept { return state_->d.output; }
+std::string_view Session::profile_key() const noexcept { return state_->d.key; }
+std::string_view Session::selected_route() const noexcept { return state_->d.selected; }
 bool Session::queued() const noexcept { return state_->d.slots!=0; }
 
 result<task::SlotTicket> Session::try_submit(Input x) noexcept {

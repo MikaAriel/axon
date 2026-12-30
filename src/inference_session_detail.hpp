@@ -96,6 +96,7 @@ struct Decision {
     int device{-1};
     unsigned slots{};
     std::uint64_t admission{};
+    std::string key, selected;
     std::string json; // setup diagnostics object without closing brace
 };
 struct CudaReferences {
