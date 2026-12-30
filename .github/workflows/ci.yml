@@ -46,11 +46,9 @@ jobs:
           python -m pip install --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0'
       - name: Configure portable CPU runtime
         run: |
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON \
-            -DAXON_WITH_BULK=OFF -DAXON_WITH_TBB=OFF -DAXON_WITH_CUDA=OFF \
-            -DAXON_WITH_OPENBLAS=OFF -DAXON_WITH_ONEMKL=OFF \
+          cmake --preset inference -B build -DBUILD_TESTING=ON \
             -DAXON_WITH_HETEROGENEOUS=${{ matrix.python }} -DAXON_WITH_FABRIC=${{ matrix.python }} \
-            -DAXON_WITH_INFERENCE=ON -DAXON_TEST_TORCH_EXPORT=${{ matrix.python }} \
+            -DAXON_TEST_TORCH_EXPORT=${{ matrix.python }} \
             -DAXON_WITH_ADAPTIVE=${{ matrix.python }} \
             -DAXON_WITH_LOCAL=${{ matrix.local }} -DAXON_WITH_PYTHON=${{ matrix.python }} \
             -DPython3_EXECUTABLE="$(command -v python)"
@@ -67,6 +65,8 @@ jobs:
           python -B benchmarks/inference/session.py --binary "$prefix/bin/axon_infer_session" --samples 1000
           python -B benchmarks/inference/arrivals.py --binary "$prefix/bin/axon_infer_session" --samples 16 > arrivals.json
           python -B benchmarks/inference/verify_arrival_matrix.py
+          python -B benchmarks/inference/verify_arrival_matrix.py benchmarks/inference/arrivals-matrix-20261229.json
+          python -B benchmarks/inference/verify_total.py
           python -B benchmarks/inference/run_arrival_matrix.py fixture build/arrival-fixture
           python -B benchmarks/inference/run_arrival_matrix.py run build/arrival-fixture --binary "$prefix/bin/axon_infer_session" --out build/arrival-cpu --samples 16
           python -B benchmarks/inference/verify.py
@@ -83,6 +83,7 @@ jobs:
           PYTHONPATH="$prefix/share/axon" python -B benchmarks/inference/cpu_tiles.py "$prefix/bin" --warmup 1 --repeats 5
           PYTHONPATH="$prefix/share/axon" python -B tests/inference_session_cli.py "$prefix/bin/axon_infer_session"
           PYTHONPATH="$prefix/share/axon" python -B tests/inference_session_profile.py "$prefix/bin/axon_infer_session"
+          PYTHONPATH="$prefix/share/axon" python -B tests/inference_session_total.py "$prefix/bin/axon_infer_total"
           python -B benchmarks/inference/compare.py --binary "$prefix/bin/axon_infer" --backends axon eager --warmup 2 --repeats 10
       - name: Recompute stored performance comparisons
         if: matrix.python == 'ON'
@@ -162,11 +163,15 @@ jobs:
               -DAXON_WITH_RDMA=ON -DAXON_WITH_MDNS=ON -DAXON_WITH_FABRIC=ON
             required: fabric_transport local_peer shm_slots slot_hub rdma mdns_live mdns_interop integration
           - name: SQLite, PostgreSQL and oneTBB
-            deps: libsqlite3-dev libpq-dev postgresql-16 libtbb-dev
+            deps: libsqlite3-dev libpq-dev postgresql-16 libtbb-dev libssl-dev
             flags: >-
               -DAXON_WITH_BULK=OFF -DAXON_WITH_LOCAL=ON -DAXON_WITH_TBB=ON
-              -DAXON_WITH_SQLITE=ON -DAXON_WITH_POSTGRESQL=ON
-            required: db db_postgresql db_sqlite db_custom db_profile_postgresql db_profile_sqlite batch
+              -DAXON_WITH_SQLITE=ON -DAXON_WITH_POSTGRESQL=ON -DAXON_WITH_INFERENCE=ON
+            required: >-
+              db db_postgresql db_sqlite db_custom db_profile_postgresql db_profile_sqlite batch
+              db_api_sqlite db_api_postgresql
+              db_copy_postgresql db_reader_sqlite db_reader_postgresql db_recovery_sqlite db_recovery_postgresql
+              db_inference db_window db_path_sqlite db_path_postgresql db_path_profile db_path_verify
     steps:
       - uses: actions/checkout@v7
         with:

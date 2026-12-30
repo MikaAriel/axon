@@ -89,10 +89,13 @@ struct Comparison {
     Comparison reused() const {
         auto copy = *this;
         copy.calibration_ns = 0;
+        copy.validation_ns = 0;
         copy.action = "reused";
         return copy;
     }
-    DeviceTiming cpu, gpu;
+    DeviceTiming cpu, gpu, validation_cpu, validation_gpu;
+    int previous=-2, proposed=-2, validation_device=-2;
+    std::uint64_t validation_ns{};
     std::shared_ptr<DeviceFeedback> feedback;
     DeviceFeedback::Clock::time_point last_attempt{};
     bool due() const noexcept {
@@ -977,6 +980,10 @@ std::string ArrayPlan::diagnostics() const {
       << "\",\"calibration_rounds\":" << p.choice.rounds
       << ",\"calibration_revision\":" << p.choice.revision
       << ",\"calibration_action\":\"" << p.choice.action << "\""
+      << ",\"placement_evidence\":\"" << (p.choice.rounds ?
+          (calibration_reused() ? "cached_comparison" : "measured_comparison") :
+          p.choice.cost ? "cost_estimate" : p.state->config.device != -2 || p.device >= 0 ?
+          "fixed" : "host_default") << "\""
       << ",\"numeric_plan_reused\":" << (p.choice.product ? "true" : "false")
       << ",\"calibration_ns\":" << p.choice.calibration_ns
       << ",\"calibration_ordinal\":" << p.choice.ordinal
@@ -986,6 +993,21 @@ std::string ArrayPlan::diagnostics() const {
       << ",\"cpu_first_ns\":" << p.choice.cpu.first_ns << ",\"gpu_first_ns\":" << p.choice.gpu.first_ns
       << ",\"cpu_setup_ns\":" << p.choice.cpu.setup_ns << ",\"gpu_setup_ns\":" << p.choice.gpu.setup_ns
       << ",\"reused_h2d_bytes\":" << p.reused_h2d;
+    if (p.choice.rounds) {
+        const auto& c=p.choice;
+        s << ",\"calibration_consumer\":\"synthetic_host_fp64_sum\""
+          << ",\"calibration_statistic\":\"" << (p.state->runtime.plan().profile==Profile::latency ?
+                  "maximum" : "upper_median") << "\""
+          << ",\"calibration_previous_device\":" << c.previous
+          << ",\"calibration_proposed_device\":" << c.proposed
+          << ",\"validation_device\":" << c.validation_device
+          << ",\"validation_agrees\":" << (c.validation_device==c.proposed ? "true" : "false")
+          << ",\"validation_rounds\":" << c.rounds << ",\"validation_ns\":" << c.validation_ns
+          << ",\"cpu_validation_first_ns\":" << c.validation_cpu.first_ns
+          << ",\"gpu_validation_first_ns\":" << c.validation_gpu.first_ns
+          << ",\"cpu_validation_ns\":" << c.validation_cpu.steady_ns
+          << ",\"gpu_validation_ns\":" << c.validation_gpu.steady_ns;
+    }
     if (!p.slots.empty() && p.slots.front().kernel)
         s << ",\"gemm\":" << p.slots.front().kernel->optimization();
     if (p.choice.cost) p.choice.cost->report(s);

@@ -109,6 +109,30 @@ void check(int status, const char* message) {
     if (status) throw NumericError(status, message);
 }
 
+void validate_numeric_options(const NumericOptions& o) {
+    if (o.struct_size != sizeof(o) || o.abi_version != 1)
+        throw NumericError(AXON_BAD_ABI, "invalid numeric ABI");
+    if (o.op < AXON_NUMERIC_MATMUL || o.op > AXON_NUMERIC_IRFFT)
+        throw NumericError(AXON_BAD_LAYOUT, "unknown numeric operation");
+    if (o.precision != 32 && o.precision != 64)
+        throw NumericError(AXON_BAD_LAYOUT, "precision must be 32 or 64");
+    if (o.slots > 64)
+        throw NumericError(AXON_BAD_LAYOUT, "slots must be 0..64 (0 selects one slot)");
+    if (o.inplace > 1 || o.axon_only > 1)
+        throw NumericError(AXON_BAD_LAYOUT, "inplace and axon_only must be 0 or 1");
+
+    if (o.provider > AXON_NUMERIC_ONEMKL)
+        throw NumericError(AXON_BAD_LAYOUT, "unknown numeric provider");
+    if (!o.vendor_threads || o.vendor_threads > INT_MAX)
+        throw NumericError(AXON_BAD_LAYOUT, "vendor_threads must be 1..INT_MAX");
+    if (o.vendor_threads > 1 && (o.provider != AXON_NUMERIC_ONEMKL || o.op != AXON_NUMERIC_MATMUL))
+        throw NumericError(AXON_BAD_LAYOUT, "vendor_threads > 1 requires explicit oneMKL matmul");
+    if (o.provider >= AXON_NUMERIC_OPENBLAS && (o.kernel || o.axon_only))
+        throw NumericError(AXON_BAD_LAYOUT, "external providers cannot use kernel or axon_only");
+    if (o.provider == AXON_NUMERIC_OPENBLAS && o.op != AXON_NUMERIC_MATMUL)
+        throw NumericError(AXON_BAD_LAYOUT, "OpenBLAS requires matmul");
+}
+
 template<class T>
 void normalize(NumericOptions& o) {
     if (o.op == AXON_NUMERIC_MATMUL) {
@@ -390,16 +414,7 @@ struct Preparation {
 
     void prepare(const RuntimeOptions& options, const RuntimePlan& plan, NumericOptions& o,
                  detail::NumericFiles* files) {
-        if (o.struct_size != sizeof(o) || o.abi_version != 1)
-            throw NumericError(AXON_BAD_ABI, "invalid numeric ABI");
-        if (o.op < AXON_NUMERIC_MATMUL || o.op > AXON_NUMERIC_IRFFT ||
-            (o.precision != 32 && o.precision != 64) || o.provider > AXON_NUMERIC_ONEMKL ||
-            !o.vendor_threads || o.vendor_threads > INT_MAX ||
-            (o.vendor_threads > 1 && (o.provider != AXON_NUMERIC_ONEMKL || o.op != AXON_NUMERIC_MATMUL)) ||
-            o.slots > 64 || o.inplace > 1 || o.axon_only > 1 ||
-            (o.provider >= AXON_NUMERIC_OPENBLAS && (o.kernel || o.axon_only)) ||
-            (o.provider == AXON_NUMERIC_OPENBLAS && o.op != AXON_NUMERIC_MATMUL))
-            throw NumericError(AXON_BAD_LAYOUT, "invalid numeric options");
+        validate_numeric_options(o);
         if (!o.slots) o.slots = 1;
         o.precision == 32 ? normalize<float>(o) : normalize<double>(o);
         if (!detail::valid_alignment(o, alignment))

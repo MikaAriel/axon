@@ -16,12 +16,10 @@ Build the CPU SDK with CMake 3.20+, a C++23 toolchain and OpenSSL development
 headers. The feature is opt-in. CPU builds need no CUDA toolkit.
 
 ```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON \
-  -DAXON_WITH_BULK=OFF -DAXON_WITH_TBB=OFF -DAXON_WITH_INFERENCE=ON \
-  -DAXON_WITH_OPENBLAS=OFF -DAXON_WITH_ONEMKL=OFF
-cmake --build build --parallel 2
-ctest --test-dir build --output-on-failure
-cmake --install build --prefix "$PWD/sdk" --component sdk
+cmake --preset inference -DBUILD_TESTING=ON
+cmake --build --preset inference
+ctest --test-dir build/inference --output-on-failure
+cmake --install build/inference --prefix "$PWD/sdk" --component sdk
 ```
 
 On a conversion machine with NumPy and PyTorch (tested with 2.10), run the
@@ -31,17 +29,17 @@ following in a scratch directory with the SDK path set appropriately.
 export PYTHONPATH="$PWD/sdk/share/axon"
 python3 - <<'PY'
 import torch
-from axon_export import export
+from axon_export import export_model
 
 torch.manual_seed(5)
 net = torch.nn.Sequential(torch.nn.Linear(16, 32), torch.nn.SiLU(),
                           torch.nn.Linear(32, 8)).eval()
 x = torch.randn(4, 16)
-export(torch.export.export(net, (x,)), "demo.axir")
+export_model(net, x, "demo.axir")
 x.numpy().astype("<f4").tofile("input.f32")
 net(x).detach().numpy().astype("<f4").tofile("expected.f32")
 PY
-sdk/bin/axon_infer demo.axir input.f32 output.f32 50 1000 -1
+sdk/bin/axon_infer demo.axir input.f32 output.f32 --device cpu --warmup 50 --repeats 1000
 python3 - <<'PY'
 import numpy as np
 np.testing.assert_allclose(np.fromfile("output.f32", "<f4"),
@@ -49,9 +47,17 @@ np.testing.assert_allclose(np.fromfile("output.f32", "<f4"),
 PY
 ```
 
+`export_model` traces code in a trusted CPU module. Call `eval()` on the
+module first and supply one contiguous CPU FP32 matrix. Pass `packed=True`
+to opt into the [packed tensor operators](#packed-tensor-graphs).
+For an existing program use `export(program, path)` or `export_packed(program, path)`.
 For an existing trusted archive, run `python3 -m axon_export model.pt2 model.axir`.
 The module also ships in the CPU wheel. It imports torch only when converting.
-The CLI accepts `MODEL INPUT OUTPUT [WARMUP REPEATS [DEVICE]] [options]`.
+Use `--help` for each runner's device and timing options. Options with values
+accept both `--name value` and `--name=value`. The direct CLI still accepts
+`MODEL INPUT OUTPUT [WARMUP REPEATS [DEVICE]] [options]`. Specify each setting
+once. The direct runner can overwrite a separate existing output file. The
+session runner requires a new one.
 Raw files contain packed little-endian FP32 values. Omitted counts mean zero
 warmups and one measured repetition after the first call. Each call includes
 a double-precision sum of the complete output. JSON fields and benchmark
@@ -68,7 +74,8 @@ Use `find_package(axon CONFIG REQUIRED COMPONENTS inference)`, link
 
 int main() {
     auto engine = axon::inference::Engine::load("demo.axir");
-    std::vector<float> x(engine.input().size(), 1.f), y(engine.output().size());
+    std::vector<float> x(engine.input().size(), 1.f);
+    auto y = engine.make_output();
     engine.run(x, y);
     x.front() = 2.f;
     engine.run(x, y);
@@ -243,7 +250,7 @@ For the builder and converter tests, configure with
 `-DAXON_TEST_TORCH_EXPORT=ON`, rebuild and run
 `ctest --test-dir build -R '^inference_(packed|tensor)$' --output-on-failure`.
 For the NumPy builder alone, run
-`PYTHONPATH=python python3 -B tests/test_axon_packed.py build/axon_infer`.
+`PYTHONPATH=python python3 -B tests/test_axon_packed.py build/inference/axon_infer`.
 The tests compare synthetic outputs through the native CPU CLI and check
 invalid shapes, slices, operands, weights and unsupported exports.
 
@@ -289,6 +296,10 @@ invalid shapes, slices, operands, weights and unsupported exports.
   maximum. No ordinary graph rewrites apply to this mode.
 * The default CPU mixed-graph arena and CUDA device budget are each 1 GiB.
   The default pin budget is 256 MiB. Adjust `Options` before loading.
+  Use `--prepare-arena-bytes` (`Options::prepare_arena_limit` or
+  `Goal::prepare_arena_bytes`) for a combined cap on concurrently live
+  reference and candidate arenas. The serving lane must still fit
+  `--arena-bytes`. With no combined cap, both use that limit separately.
   `arena_bytes()` covers CPU intermediate and transpose scratch or the
   reserved compact GraphPlan payload. GraphPlan charges metadata to its
   budget too. For CUDA chains it covers the intermediates checked after
@@ -380,10 +391,25 @@ for setup, CLI examples, checks and reproducible comparison steps.
 example and validate a declared shape. The installed runner accepts the
 [synthetic model above](#run-a-synthetic-model).
 
+With `using namespace std::chrono_literals;` in scope, use
+`Goal::for_latency(1ms)` for a target, or
+`Goal::strict_periodic({.period=10ms, .deadline=5ms, .concurrency=2})`
+for periodic admission with qualification. The existing nanosecond fields
+remain available. Allocate `auto y = session.make_output();` before the
+loop and reuse it with `session.run(x, y);`. The caller owns the buffer.
+Linking `axon::inference` also exposes the session API through `<axon/axon.hpp>`.
+
+Set `goal.expected_calls` to the number of calls per prepared engine.
+`goal.samples` controls measurement window size. Both default to 128.
+Latency ranking amortizes setup over the former. Target checks use actual
+latencies. An eligible CPU tile can compete even when an idle GPU is present.
+For a direct measurement including search overhead and all consumed results,
+use [axon_session_total](../benchmarks/inference/total.md).
+
 ```sh
 profiles=$(mktemp -d)
 sdk/bin/axon_infer_session demo.axir input.f32 measured.f32 \
-  --mode latency --latency-us 1000 --profiles "$profiles"
+  --mode latency --latency-us 1000 --expected-calls 1024 --profiles "$profiles"
 sdk/bin/axon_infer_session demo.axir --shape 4x16 --mode strict \
   --deadline-us 100000 --concurrency 2 --async --trace result.jsonl
 ```
@@ -396,6 +422,13 @@ or the single-producer `try_submit(x)` and `try_take()` pair on queued
 sessions. Keep successful results leased until consumption. Profiling,
 printing diagnostics and destruction belong outside the deadline.
 
+`prepare_family(model, canaries, goal)` accepts two distinct, finite FP32
+inputs packed consecutively (`--canaries FILE`). This explicitly binds the
+profile to both ordered examples independently of the subsequent request.
+The default key still binds the exact example. If both recheck windows
+exceed the saved p50 or p99 by over 25%, the planner expands the shortlist
+and reports `cache_drift`. Scheduled validation always checks all candidates.
+
 Specifying both a deadline and a period enables [fixed-arrival
 qualification](../benchmarks/inference/arrivals.md). The planner replays
 every scheduled request, checks the background delivery floor, validates
@@ -403,6 +436,12 @@ each candidate on freshly prepared engines and confirms the serving
 instance. Catch `inference::NotQualified` and inspect `explain()` when no
 route passes. For a delayed producer, use `try_submit_at(arrival, x)` to
 keep the original absolute deadline.
+`try_consume(callback)` measures until a synchronous `noexcept` callback
+returns a validity flag. It skips failed and uncertain outputs. Confirm the
+ticket, success, certainty, worker `late` and `delivery_late` before taking
+action. Strict scheduled reservation sums measured stage maxima after
+removing only demonstrated overlap with older requests. Producer lag
+already reduces the time remaining at admission.
 
 CPU is the default. CUDA enumeration requires explicit permission, a
 single full UUID and an idle-device check. A required SM split fails

@@ -14,6 +14,7 @@ add_library(axon_inference STATIC src/inference.cpp src/inference_options.cpp
     src/inference_session.cpp src/inference_candidates.cpp src/inference_planner.cpp
     src/inference_measure.cpp src/inference_replay.cpp src/inference_profile.cpp src/workload_trace.cpp)
 add_library(axon::inference ALIAS axon_inference)
+target_compile_definitions(axon_inference INTERFACE AXON_HAS_INFERENCE=1)
 target_link_libraries(axon_inference PUBLIC axon_runtime PRIVATE axon_attention OpenSSL::Crypto ${CMAKE_DL_LIBS})
 foreach(target axon_attention axon_inference)
     target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -fno-fast-math -ffp-contract=off)
@@ -41,6 +42,7 @@ if(AXON_WITH_TENSORRT)
     endif()
     add_library(axon_tensorrt STATIC src/inference_tensorrt.cpp)
     add_library(axon::tensorrt ALIAS axon_tensorrt)
+    target_compile_definitions(axon_tensorrt INTERFACE AXON_HAS_TENSORRT=1)
     set_target_properties(axon_tensorrt PROPERTIES POSITION_INDEPENDENT_CODE ON)
     target_include_directories(axon_tensorrt SYSTEM PRIVATE "${AXON_TENSORRT_INCLUDE}"
         "${_axon_cuda_runtime}" "${_axon_cuda_crt}" "${_axon_cuda_cccl}")
@@ -61,6 +63,10 @@ target_compile_options(axon_infer PRIVATE -Wall -Wextra -Wpedantic)
 add_executable(axon_infer_session tools/infer_session.cpp)
 target_link_libraries(axon_infer_session PRIVATE axon_inference)
 target_compile_options(axon_infer_session PRIVATE -Wall -Wextra -Wpedantic)
+add_executable(axon_infer_total tools/infer_total.cpp)
+target_link_libraries(axon_infer_total PRIVATE axon_inference)
+target_include_directories(axon_infer_total PRIVATE src)
+target_compile_options(axon_infer_total PRIVATE -Wall -Wextra -Wpedantic -fno-fast-math)
 add_executable(axon_infer_latency tools/infer_latency.cpp)
 target_link_libraries(axon_infer_latency PRIVATE axon_inference)
 target_compile_options(axon_infer_latency PRIVATE -Wall -Wextra -Wpedantic)
@@ -131,7 +137,9 @@ if(BUILD_TESTING)
         endforeach()
         add_test(NAME inference_cpu_tiles COMMAND "${Python3_EXECUTABLE}" -B
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/inference_cpu_tiles.py" $<TARGET_FILE_DIR:axon_infer>)
-        set_tests_properties(inference_export inference_cpu_tiles inference_warp inference_packed inference_tensor inference_profile_key inference_session_cli inference_session_profile PROPERTIES ENVIRONMENT
+        add_test(NAME inference_session_total COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/inference_session_total.py" $<TARGET_FILE:axon_infer_total>)
+        set_tests_properties(inference_export inference_cpu_tiles inference_warp inference_packed inference_tensor inference_profile_key inference_session_cli inference_session_profile inference_session_total PROPERTIES ENVIRONMENT
             "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/python;CUDA_VISIBLE_DEVICES=;OMP_NUM_THREADS=1;OPENBLAS_NUM_THREADS=1")
     endif()
 endif()

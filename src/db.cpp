@@ -1,4 +1,6 @@
 #include <axon/db.hpp>
+#include <axon/db/trace.hpp>
+#include "db/decode.hpp"
 #include "db/sql.hpp"
 
 #include <condition_variable>
@@ -106,7 +108,11 @@ struct Lease {
     explicit Lease(std::shared_ptr<State> p) : pool(std::move(p)) {}
     ~Lease() {
         if (!reserved) return;
-        const bool lost = conn && (poisoned || !conn->reset());
+        bool lost = poisoned;
+        if (conn && !lost) {
+            trace::Timer timer(trace::Stage::reset);
+            lost = !conn->reset();
+        }
         if (lost) conn.reset();
         {
             std::lock_guard lock(pool->mutex);
@@ -138,11 +144,13 @@ struct Lease {
     }
     void begin() {
         check(false);
+        trace::Timer timer(trace::Stage::begin);
         run([&] { conn->begin(); });
         transaction = true;
     }
     void commit() {
         check(true);
+        trace::Timer timer(trace::Stage::commit);
         run([&] { conn->commit(); });
         transaction = false;
         invalidate();
@@ -179,6 +187,7 @@ struct CursorData {
         if (!stream) return false;
         if (buffered) return true;
         try {
+            trace::Timer timer(trace::Stage::decode);
             buffered = lease->run([&] { return stream->next(pending); });
         } catch (...) {
             close();
@@ -194,6 +203,7 @@ void Lease::rollback() {
     invalidate();
     if (poisoned) throw Error("cannot confirm rollback", {}, ErrorCode::unknown);
     try {
+        trace::Timer timer(trace::Stage::rollback);
         conn->rollback();
     } catch (...) {
         poisoned = true;
@@ -210,6 +220,7 @@ static auto open_cursor(const std::shared_ptr<Lease>& owner, bool tx, std::strin
     auto data = std::make_shared<CursorData>();
     data->lease = owner;
     data->stream = lease.run([&] {
+        trace::Timer timer(trace::Stage::query);
         auto stream = lease.conn->stream(parsed.text, values);
         if (!stream) throw Error("driver has no cursor", {}, ErrorCode::unsupported);
         return stream;
@@ -226,6 +237,7 @@ struct StatementData {
     std::unique_ptr<Prepared> prepared;
     StatementData(std::shared_ptr<Lease> l, bool t, std::string_view s)
         : lease(std::move(l)), tx(t), sql(checked(lease, tx).sql(s)), prepared(lease->run([&] {
+              trace::Timer timer(trace::Stage::prepare);
               auto stmt = lease->conn->prepare(sql.text);
               if (!stmt) throw Error("driver cannot prepare statement", {}, ErrorCode::unsupported);
               return stmt;
@@ -250,6 +262,7 @@ static Result execute(const std::shared_ptr<Lease>& owner, bool tx, std::string_
     auto& lease = checked(owner, tx);
     auto parsed = lease.sql(sql);
     auto args = parsed.resolve(bindings);
+    trace::Timer timer(trace::Stage::query);
     return lease.run([&] { return lease.conn->query(parsed.text, args); });
 }
 
@@ -261,6 +274,7 @@ static Result query(const std::shared_ptr<Lease>& owner, bool tx, std::string_vi
     args.reserve(params.size());
     for (const auto& s : params)
         args.emplace_back(s ? Value{*s} : Value{});
+    trace::Timer timer(trace::Stage::query);
     return lease.run([&] { return lease.conn->query(parsed.text, args); });
 }
 } // namespace detail
@@ -268,6 +282,21 @@ static Result query(const std::shared_ptr<Lease>& owner, bool tx, std::string_vi
 Pool::Pool(std::string dsn, std::size_t capacity)
     : Pool(PoolOptions{.dsn = std::move(dsn), .capacity = capacity}) {}
 Pool::Pool(PoolOptions options) : state_(std::make_shared<detail::State>(std::move(options))) {}
+Pool Pool::sqlite(std::string database, std::size_t capacity) {
+    return Pool(PoolOptions{.driver = Driver::sqlite, .database = std::move(database), .capacity = capacity});
+}
+Pool Pool::postgresql(std::string dsn, std::size_t capacity) {
+    return Pool(std::move(dsn), capacity);
+}
+Result Pool::execute(std::string_view sql, const Bindings& values) const {
+    return acquire().execute(sql, values);
+}
+std::uint64_t Pool::execute_batch(std::string_view sql, std::span<const Row> rows) const {
+    return acquire().prepare(sql).execute_batch(rows);
+}
+Transaction Pool::transaction() const {
+    return acquire().transaction();
+}
 Driver Pool::driver() const noexcept {
     return state_->options.driver;
 }
@@ -277,6 +306,7 @@ Connection Pool::acquire(std::chrono::milliseconds wait) const {
     auto lease = std::make_shared<detail::Lease>(state_);
     auto& state = *state_;
     {
+        trace::Timer timer(trace::Stage::pool_wait);
         std::unique_lock lock(state.mutex);
         if (!state.ready.wait_for(lock, wait,
                                   [&] { return state.counters.checked_out < state.counters.capacity; })) {
@@ -291,7 +321,10 @@ Connection Pool::acquire(std::chrono::milliseconds wait) const {
             state.idle.pop_back();
         }
     }
-    if (!lease->conn) lease->conn = state.factory(state.options);
+    if (!lease->conn) {
+        trace::Timer timer(trace::Stage::connect);
+        lease->conn = state.factory(state.options);
+    }
     if (!lease->conn) throw Error("database connection failed", {}, ErrorCode::connection);
     {
         std::lock_guard lock(state.mutex);
@@ -377,7 +410,32 @@ Result Statement::execute(const Bindings& bindings) {
     if (!data_) throw std::logic_error("empty statement");
     data_->check();
     auto args = data_->sql.resolve(bindings);
+    trace::Timer timer(trace::Stage::query);
     return data_->lease->run([&] { return data_->prepared->execute(args); });
+}
+BatchPrepared& Statement::batch_reader() const {
+    if (!data_) throw std::logic_error("empty statement");
+    data_->check();
+    if (data_->sql.verb != "SELECT" && data_->sql.verb != "VALUES")
+        throw std::invalid_argument("batch read requires SELECT or VALUES");
+    auto* native = dynamic_cast<BatchPrepared*>(data_->prepared.get());
+    if (!native) throw Error("driver has no native FP32 reader", {}, ErrorCode::unsupported);
+    return *native;
+}
+void Statement::read_into(const BatchView& out) {
+    if (!data_) throw std::logic_error("empty statement");
+    read_into(out, data_->args);
+}
+void Statement::read_into(const BatchView& out, const Bindings& bindings) {
+    auto& native = batch_reader();
+    out.validate();
+    auto args = data_->sql.resolve(bindings);
+    detail::check_read_deadline();
+    data_->lease->run([&] {
+        trace::Timer elapsed(trace::Stage::query);
+        native.read_into(args, out);
+        detail::check_read_deadline();
+    });
 }
 std::uint64_t Statement::execute_batch(std::span<const Row> rows) {
     if (!data_) throw std::logic_error("empty statement");
@@ -390,6 +448,8 @@ std::uint64_t Statement::execute_batch(std::span<const Row> rows) {
             for (auto& row : rows)
                 if (row.size() != data_->sql.names.size())
                     throw std::invalid_argument("invalid batch parameter count");
+            trace::Timer timer(trace::Stage::query);
+            if (auto* sample = trace::detail::current) sample->rows_submitted += rows.size();
             return data_->prepared->batch(rows);
         });
         if (!data_->tx) lease.commit();

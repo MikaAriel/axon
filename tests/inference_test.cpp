@@ -101,7 +101,8 @@ void packed() {
          op(AXON_OP_SWAP_GROUPS,4,none,none,2),op(AXON_OP_SLICE_ROWS,5,none,none,2,1),
          op(AXON_OP_GROUP_SUM,6,none,none,2)});
     auto engine=Engine::from_bytes(data);
-    Floats y(2);
+    auto y=engine.make_output();
+    require(y.size()==2);
     engine.run(Floats{1,2,3,4,5,6,7,8},y);
     require(y==Floats{5,13});
     auto sum=Engine::from_bytes(fixture({{3,2},{1,2}},{op(AXON_OP_GROUP_SUM,0,none,none,3)}));

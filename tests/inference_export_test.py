@@ -115,6 +115,28 @@ class Conversion(unittest.TestCase):
     def test_residual_roundtrip(self):
         self.compare(Residual(), cli=True)
 
+    def test_named_cli(self):
+        if not INFER:
+            self.skipTest("native CLI not requested")
+        for flag in ("-h", "--help"):
+            help_text = subprocess.check_output([INFER, flag], text=True)
+            self.assertIn("--device cpu", help_text)
+            self.assertIn("--warmup", help_text)
+            self.assertIn("--repeats", help_text)
+
+        export(torch.export.export(nn.ReLU(), (self.x,)), self.model)
+        digest = self.model.read_bytes()[32:64].hex()
+        src = self.root / "x.raw"
+        self.x.numpy().astype("<f4").tofile(src)
+        for index, args in enumerate((["0", "3", "-1"], ["0", "3", "--device", "cpu"],
+                                      ["--warmup=0", "--device", "cpu", "--repeats", "3"],
+                                      ["--device=cpu", "--payload-sha256", digest, "--repeats=3"])):
+            dst = self.root / f"result{index}"
+            row = json.loads(subprocess.check_output([INFER, self.model, src, dst, *args]))
+            self.assertEqual(row["diagnostics"]["device"], -1)
+            self.assertEqual(row["diagnostics"]["payload_sha256"], digest)
+            np.testing.assert_array_equal(np.fromfile(dst, "<f4"), self.x.relu().numpy().ravel())
+
     def test_cli_errors(self):
         if not INFER:
             self.skipTest("native CLI not requested")
@@ -124,10 +146,12 @@ class Conversion(unittest.TestCase):
         dst.write_bytes(b"unmodified")
         cmd = [INFER, self.model, src, dst]
 
-        def rejected(command):
+        def rejected(command, option=None):
             result = subprocess.run(command, capture_output=True)
             self.assertGreater(result.returncode, 0)
             self.assertTrue(result.stderr)
+            if option:
+                self.assertIn(option.encode(), result.stderr)
             self.assertEqual(dst.read_bytes(), b"unmodified")
 
         rejected(cmd)
@@ -135,7 +159,22 @@ class Conversion(unittest.TestCase):
         src_bytes = src.read_bytes()
         rejected([INFER, self.model, src, src])
         self.assertEqual(src.read_bytes(), src_bytes)
-        rejected(cmd + ["--unknown"])
+        for option, flags in (("--unknown", ["--unknown=3"]),
+                              ("--warmup", ["--warmup=-1"]),
+                              ("--repeats", ["--repeats", "0"]),
+                              ("--warmup", ["--warmup", "--device", "cpu"]),
+                              ("--device", ["--device=cuda"]),
+                              ("--replay", ["--replay", "--device", "cpu"]),
+                              ("--device", ["--device=cuda:0", "--fuse-cpu"]),
+                              ("--device", ["--device", "cuda:-1"]),
+                              ("--warmup", ["0", "2", "--warmup", "1"]),
+                              ("--device", ["0", "2", "-1", "--device=cpu"]),
+                              ("--repeats", ["--repeats=2", "--repeats", "3"]),
+                              ("--fuse-cpu", ["--fuse-cpu=false"]),
+                              ("--cpu-threads", ["--cpu-threads", "2"]),
+                              ("--payload-sha256", ["--payload-sha256", "g"*64])):
+            with self.subTest(flags=flags):
+                rejected(cmd + flags, option)
         data = bytearray(self.model.read_bytes())
         data[-1] ^= 1
         self.model.write_bytes(data)

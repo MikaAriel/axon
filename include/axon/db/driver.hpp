@@ -99,6 +99,13 @@ public:
     std::optional<std::string> get(int row, int column) const;
     Value value(int row, int column) const;
     template <class T> T get(int row, int column) const { return detail::convert<T>(value(row, column)); }
+    // A scalar query must produce exactly one non-NULL cell. Never discard
+    // extra results or substitute a default for a missing value.
+    template <class T> [[nodiscard]] T scalar() const {
+        if (rows() != 1 || columns() != 1)
+            throw Error("scalar query requires exactly one row and one column", {}, ErrorCode::invalid);
+        return get<T>(0, 0);
+    }
     std::uint64_t affected() const;
 
 private:

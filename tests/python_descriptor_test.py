@@ -69,6 +69,34 @@ class Descriptor(unittest.TestCase):
         with self.assertRaises(ValueError):
             rt.prepare(multiply, x, w, constants=(1, 1))
 
+    def test_constant_names_follow_parameters_on_cache_hits(self):
+        rt = axon.Runtime()
+
+        def repeat(weights, frame):
+            return frame @ weights @ weights
+
+        x, w = self.x, self.w
+        expected = repeat(w, x)
+        fixed = rt.prepare(repeat, w, x, constants="weights")
+        self.assertEqual(fixed.selection["arguments"], (1,))
+        for spec in ("frame", 1, (1,), ["frame"]):
+            other = rt.prepare(repeat, w, x, constants=spec)
+            self.assertEqual(other.selection["descriptor_cache"], "hit")
+            self.assertEqual(other.selection["arguments"], (0,))
+            np.testing.assert_array_equal(other(2*w), 4*expected)
+        w.fill(0)
+        np.testing.assert_array_equal(fixed(x), expected)
+
+    def test_constant_names_validate_before_binding(self):
+        rt = axon.Runtime()
+        for spec in ("unknown", "W", ["w", "w"], ("w", 1), ("x", "w"),
+                     True, -1, 2, [None], {"w"}, None):
+            with self.subTest(constants=spec), self.assertRaises(ValueError):
+                rt.prepare(multiply, self.x, self.w, constants=spec)
+            self.assertIsNone(rt.last_selection)
+        with self.assertRaises(ValueError):
+            rt.prepare(None, self.x, self.w, constants="w")
+
     def test_code_replacement_and_no_retained_owners(self):
         rt = axon.Runtime()
         fn = lambda x, w: x @ w

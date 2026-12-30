@@ -517,6 +517,40 @@ std::size_t field(std::string_view json, const std::string& name) {
     return std::stoull(std::string(json.substr(at+key.size())));
 }
 
+#ifdef AXON_INFERENCE_MOCK
+void array_comparison() {
+    axon::RuntimeOptions opts;
+    opts.numeric_only=true;
+    opts.expected_calls=100;
+    opts.profile=axon::Profile::latency;
+    auto ctx=axon::Runtime::start(opts).arrays();
+    std::array<float,5> x{1,2,999,3,4};
+    const std::array<float,4> identity{1,0,0,1};
+    std::array<float,4> y{-1,-1,-1,-1};
+    auto a=ctx.borrow({x.data(),sizeof(x),2,2,3,32,0,-1,0});
+    auto b=ctx.constant(ctx.borrow_host(identity,2));
+    auto out=ctx.borrow_host(y,2);
+    auto op=axon::numeric_options(AXON_NUMERIC_MATMUL,32,2);
+    op.m=op.k=2;
+    auto p=ctx.prepare_tuned(op,a,b,out,false,0,3);
+    auto diag=p.diagnostics();
+    check(diag.contains("measured_comparison") && diag.contains("synthetic_host_fp64_sum"));
+    check(diag.contains("\"calibration_statistic\":\"maximum\""));
+    check(field(diag,"calibration_rounds")==3 && field(diag,"validation_rounds")==3);
+    check(field(diag,"validation_ns")<=field(diag,"calibration_ns"));
+    // Each window runs four pairs and uploads a fresh constant only once.
+    const auto traffic=ctx.diagnostics();
+    check(field(traffic,"h2d_bytes")==10*sizeof(y) && field(traffic,"d2h_bytes")==8*sizeof(y));
+    auto cached=ctx.prepare_tuned(op,a,b,out,false,0,3);
+    check(cached.calibration_reused() && cached.diagnostics().contains("cached_comparison"));
+    check(field(cached.diagnostics(),"validation_ns")==0);
+    check(field(ctx.diagnostics(),"h2d_bytes")==10*sizeof(y) && field(ctx.diagnostics(),"d2h_bytes")==8*sizeof(y));
+    check(out.generation()==0 && y[0]==-1 && x[2]==999);
+    cached.execute(a,b,out);
+    check(y==std::array<float,4>{1,2,3,4});
+}
+#endif
+
 void shared_lanes(unsigned sms) {
     auto m=product_model();
     const auto page=std::size_t(std::max<long>(4096,sysconf(_SC_PAGESIZE)));
@@ -608,6 +642,7 @@ int main() try {
     compact_rows();
     linear();
 #ifdef AXON_INFERENCE_MOCK
+    array_comparison();
     external_references();
     linear_workspace();
 #endif

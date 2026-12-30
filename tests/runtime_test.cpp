@@ -47,8 +47,10 @@ struct Temp {
 void numeric_startup() {
     Temp dir;
     RuntimeOptions o{.cache_directory = dir.path, .numeric_only = true};
-    Runtime rt(o);
-    const auto& p = rt.initialize();
+    auto rt = Runtime::start(o);
+    const auto& p = rt.plan();
+    check(&rt.initialize() == &p);
+    rejects([] { (void)Runtime::start({.columns = 0}); });
     check(p.math_skipped && !p.math_samples.pairs && !p.shape_count && p.tbb_version.empty());
     check(!p.calibration_peak_bytes && p.thread_limit == 1 && fs::is_empty(dir.path));
     check(!p.calibration_incomplete && p.cache == CacheStatus::disabled);

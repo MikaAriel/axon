@@ -1,4 +1,4 @@
-#include "inference_arrivals.hpp"
+#include "inference_session_detail.hpp"
 #include <source_location>
 #include <stdexcept>
 #include <string>
@@ -10,9 +10,48 @@ using axon::status;
 void check(bool ok,std::source_location where=std::source_location::current()) {
     if (!ok) throw std::logic_error("arrival accounting failed at line "+std::to_string(where.line()));
 }
+
+void reservation() {
+    using axon::inference::DeadlineCompletion;
+    using axon::inference::detail::Window;
+    using Time=axon::clock::time_point;
+    auto at=[](std::int64_t ns) { return Time{}+std::chrono::nanoseconds(ns); };
+    Window w;
+    // Only the timing fields are used. The producer is 1,000 ns late and
+    // offers two requests before taking either ticket.
+    auto tick=[&](int offer,int first,int published,unsigned queue,unsigned service,int taken,int end) {
+        DeadlineCompletion stamp{{},std::unexpected(axon::failure{status::invalid,axon::delivery::not_sent}),
+                                 queue,service,false,false,at(first)};
+        w.observe_delivery(at(offer),at(published),stamp,at(taken),at(end));
+    };
+    w.foreground.observe(1000);
+    tick(1000,1010,1011,10,100,1160,1260);
+    check(w.reservation_ns==260);
+    tick(1012,1022,1024,110,80,1270,1310);
+    check(w.max_submit_ns==10 && w.max_queue_ns==110 && w.max_service_ns==100 &&
+          w.max_collect_ns==58 && w.max_consume_ns==100);
+    // 96 ns of queue overlap are certain even at the latest enqueue.
+    // Collection overlaps by at least 46 ns, leaving the earlier 40 ns peak.
+    check(w.max_dispatch_ns==14 && w.max_unshared_collect_ns==40 && w.reservation_ns==264);
+    tick(2000,2010,2012,120,80,2270,2280);
+    check(w.max_dispatch_ns==120 && w.max_unshared_collect_ns==60 && w.reservation_ns==390);
+    try {
+        tick(3000,3010,3011,100,10,3050,3060);
+        check(false);
+    } catch (const std::logic_error& e) {
+        check(std::string_view(e.what()).contains("inconsistent arrival timing"));
+    }
+    w={};
+    tick(1,1,1,0,0,1,1);
+    check(w.reservation_ns==1);
+    w.max_service_ns=INT64_MAX;
+    tick(100,101,102,10,100,250,300);
+    check(w.reservation_ns==INT64_MAX);
+}
 } // namespace
 
 int main() {
+    reservation();
     ArrivalStats a;
     check(a.balanced() && !a.meets_rate(0,0) && !a.meets_rate(1,1));
     check(a.meets_rate(0,INT64_MAX) && !a.meets_rate(0,UINT64_MAX));

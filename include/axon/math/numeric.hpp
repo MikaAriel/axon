@@ -8,7 +8,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <ranges>
 #include <span>
+#include <stdexcept>
 #include <string_view>
 #include <type_traits>
 
@@ -29,6 +31,23 @@ struct MatrixView {
     std::size_t rows, cols;
     std::size_t stride = cols;
 };
+
+// Accept lvalue containers and borrowed views such as std::span. An owning
+// temporary would leave the returned matrix or array pointing to freed data.
+template<class R>
+concept RealBuffer = std::ranges::contiguous_range<R> && std::ranges::sized_range<R> &&
+                     std::ranges::borrowed_range<R> && Real<std::ranges::range_value_t<R>> &&
+                     !std::is_volatile_v<std::remove_reference_t<std::ranges::range_reference_t<R>>>;
+
+// A packed, non-owning matrix. Use MatrixView directly for padded rows.
+template<RealBuffer R>
+[[nodiscard]] constexpr auto matrix(R&& data, std::size_t columns) {
+    using T = std::ranges::range_value_t<R>;
+    const std::span<const T> values{data};
+    if (!columns || values.empty() || values.size() % columns)
+        throw std::invalid_argument("expected a nonempty whole number of matrix rows");
+    return MatrixView<T>{values, values.size() / columns, columns};
+}
 
 template<Real T>
 [[nodiscard]] std::int32_t matmul(MatrixView<T> a, MatrixView<T> b, std::span<T> out,

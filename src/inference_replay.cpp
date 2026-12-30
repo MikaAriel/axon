@@ -56,6 +56,44 @@ Arrivals::Arrivals(const Goal& g) {
     for (unsigned i=0;i<g.samples;++i) foreground.push_back((i/g.burst)*g.period_ns);
 }
 
+void Window::observe_delivery(Time offered,Time published,const DeadlineCompletion& done,
+                              Time taken,Time consumed) {
+    // Actual enqueue lies in [publish_begin, published]. Queue and service
+    // are measured inside SlotWorker. Charge any unmeasured enqueue preamble
+    // to collection so that the five raw intervals cover offer to consumption.
+    const auto first=done.publish_begin;
+    if (first<offered || published<first || taken<published || consumed<taken ||
+        done.queue_ns>ns(taken-first) || done.service_ns>ns(taken-first)-done.queue_ns)
+        throw std::logic_error("inconsistent arrival timing");
+    const auto work=done.queue_ns+done.service_ns;
+    const auto collect=ns(taken-first)-work;
+    max_submit_ns=std::max(max_submit_ns,ns(first-offered));
+    max_queue_ns=std::max(max_queue_ns,done.queue_ns);
+    max_service_ns=std::max(max_service_ns,done.service_ns);
+    max_collect_ns=std::max(max_collect_ns,collect);
+    max_consume_ns=std::max(max_consume_ns,ns(consumed-taken));
+
+    // The FIFO worker cannot start this ticket until the preceding one
+    // finishes. Likewise the producer cannot take it until the previous
+    // consumption finishes. Subtract only overlap guaranteed even at the
+    // latest possible enqueue. Do not charge producer lag a second time,
+    // since admission already checks the remaining absolute deadline.
+    const auto queued=previous_finish_floor>published ? ns(previous_finish_floor-published) : 0;
+    const auto held=previous_consumed>published ? ns(previous_consumed-published) : 0;
+    max_dispatch_ns=std::max(max_dispatch_ns,done.queue_ns-std::min(done.queue_ns,queued));
+    max_unshared_collect_ns=std::max(max_unshared_collect_ns,
+                                    collect-std::min(collect,held>work ? held-work : 0));
+    previous_finish_floor=first+Ns(work);
+    previous_consumed=consumed;
+
+    // Reserve the sum of stage maxima per uncollected request. Overflow
+    // denies admission, and zero-duration clock ticks cannot disable it.
+    reservation_ns=0;
+    for (auto cost:{max_submit_ns,max_dispatch_ns,max_service_ns,max_unshared_collect_ns,max_consume_ns})
+        reservation_ns+=std::min<Count>(cost,INT64_MAX-reservation_ns);
+    if (!reservation_ns) reservation_ns=1;
+}
+
 namespace {
 void warm(Prepared& engine,const Goal& g,Input x,Input expected) {
     for (unsigned i=0;i<g.warmup;++i) {
@@ -109,7 +147,7 @@ Window replay_arrivals(Prepared& engine,const Candidate& plan,const Goal& g,cons
     w.horizon=a.horizon;
     auto& fg=w.foreground;
     auto& bg=w.background;
-    struct Pending { Time release; unsigned index; task::SlotTicket ticket; };
+    struct Pending { Time release,offered,published; unsigned index; task::SlotTicket ticket; };
     std::vector<Pending> pending(plan.slots);
     std::vector<float> y(expected.size()), bulk(g.background ? bulk_expected.size() : 0);
     std::vector<Count> latencies(g.samples);
@@ -171,7 +209,7 @@ Window replay_arrivals(Prepared& engine,const Candidate& plan,const Goal& g,cons
                     auto id=gate.submit(*engine.worker,{due},x,release,
                                         g.mode==Mode::strict ? g.period_ns : 0,g.burst);
                     if (id) {
-                        pending[fg.submitted%plan.slots]={release,index,*id};
+                        pending[fg.submitted%plan.slots]={release,now,clock::now(),index,*id};
                         ++fg.submitted;
                     } else {
                         fg.reject(id.error().reason);
@@ -189,7 +227,8 @@ Window replay_arrivals(Prepared& engine,const Candidate& plan,const Goal& g,cons
             const auto& p=pending[collected++%plan.slots];
             if (p.ticket!=done->ticket) throw std::runtime_error("out-of-order arrival completion");
             bool ok=false;
-            auto consumed=clock::now();
+            const auto taken=clock::now();
+            auto consumed=taken;
             if (done->outcome && !done->uncertain) {
                 auto values=done->outcome->values();
                 if (values.size()==y.size()) {
@@ -199,7 +238,10 @@ Window replay_arrivals(Prepared& engine,const Candidate& plan,const Goal& g,cons
                     ok=std::isfinite(sum) && matches_reference(y,expected);
                 }
             }
-            if (ok) latencies[fg.delivered]=std::max<Count>(1,ns(consumed-p.release));
+            if (ok) {
+                w.observe_delivery(p.offered,p.published,*done,taken,consumed);
+                latencies[fg.delivered]=std::max<Count>(1,ns(consumed-p.release));
+            }
             const auto error=done->outcome ? status::internal : done->outcome.error().reason;
             fg.complete(ok,error,done->uncertain,done->late,consumed>=p.release+Ns(g.deadline_ns),consumed<stop);
             record(p.index,p.release,ok);

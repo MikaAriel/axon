@@ -12,7 +12,7 @@ import numpy as np
 import torch
 from torch import nn
 
-from axon_export import export, export_packed
+from axon_export import export, export_model, export_packed
 from axon_packed import Op
 
 
@@ -72,6 +72,37 @@ class TensorExport(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
         self.model = self.root / "sample.axir"
+
+    def test_export_model_matches_explicit_export(self):
+        x = torch.randn(6, 5)
+        for module, packed, convert in ((nn.Linear(5, 3), False, export),
+                                        (Columns(), True, export_packed)):
+            module.eval()
+            convert(torch.export.export(module, (x,)), self.model)
+            expected = self.model.read_bytes()
+            self.model.unlink()
+            export_model(module, x, self.model, packed=packed)
+            self.assertEqual(self.model.read_bytes(), expected)
+            self.assertFalse(module.training)
+
+    def test_export_model_preflight(self):
+        x = torch.randn(6, 5)
+        module = nn.Sequential(nn.Linear(5, 3)).eval()
+        module[0].train()
+        with self.assertRaisesRegex(ValueError, "model.eval"):
+            export_model(module, x, self.model)
+        self.assertTrue(module[0].training)
+        module.eval()
+        for invalid in (x.double(), x.T, x.unsqueeze(0), x.to("meta")):
+            with self.assertRaises(ValueError):
+                export_model(module, invalid, self.model)
+        with self.assertRaisesRegex(ValueError, "packed must"):
+            export_model(module, x, self.model, packed="false")
+        with self.assertRaisesRegex(ValueError, "parameters and buffers"):
+            export_model(module.to("meta"), x, self.model)
+        with self.assertRaisesRegex(ValueError, "unsupported operator"):
+            export_model(Function(torch.sin).eval(), x, self.model)
+        self.assertFalse(self.model.exists())
 
     def compare(self, module, x, required, *, cli=False, sequence=None):
         module.eval()

@@ -17,6 +17,7 @@ from _axon_environment import get_boot_token, get_environment, provider_identity
 
 SCHEMA = "axon.python-policy.v1"
 PROVIDERS = ("axon", "openblas", "onemkl")
+_DEFAULT_BUDGETS = (0, 4 * 1024 * 1024)  # preparation µs, calibration bytes
 
 
 def digest(doc):
@@ -27,6 +28,20 @@ def digest(doc):
 def require(condition, message):
     if not condition:
         raise ValueError(message)
+
+
+def _check_expected_calls(calls):
+    require(type(calls) is int and 0 < calls <= sys.maxsize,
+            "expected_calls must be a positive integer")
+
+
+def _cache_directory(directory):
+    if directory is None:
+        return ""
+    path = Path(directory).resolve(strict=True)
+    require(path.is_dir() and path.stat().st_uid == os.geteuid()
+            and not path.stat().st_mode & 0o022, "use an existing private cache directory")
+    return str(path)
 
 
 def check_policy(policy, *, allow_local=False):
@@ -111,9 +126,9 @@ class Runtime:
 
     def __init__(self, profile="auto", *, pool=None, device="cpu", realtime=False,
                  cache_directory=None, cache_only=False, calibrate=False, cache_size=32,
-                 prepare_budget_us=0, calibration_budget_bytes=4 * 1024 * 1024, tune_kernels=False,
-                 cuda_ordinal=0, tune_rounds=7, policy="auto", memory_limit=None, deadline_us=None,
-                 defer_cuda_retry=False, gpu_profile=None):
+                 prepare_budget_us=_DEFAULT_BUDGETS[0], calibration_budget_bytes=_DEFAULT_BUDGETS[1],
+                 tune_kernels=False, cuda_ordinal=0, tune_rounds=7, policy="auto", memory_limit=None,
+                 deadline_us=None, defer_cuda_retry=False, gpu_profile=None):
         import axon
         require(policy in ("auto", "latency", "throughput", "realtime"), "unknown runtime policy")
         require(type(realtime) is bool and not (realtime and policy not in ("auto", "realtime")),
@@ -138,12 +153,7 @@ class Runtime:
         require(not (calibrate and cache_only), "calibration conflicts with cache_only")
         require(not realtime or not (calibrate or cache_directory is not None or tune_kernels),
                 "realtime preparation forbids calibration and persistent caching")
-        directory = ""
-        if cache_directory is not None:
-            path = Path(cache_directory).resolve(strict=True)
-            require(path.is_dir() and path.stat().st_uid == os.geteuid()
-                    and not path.stat().st_mode & 0o022, "use an existing private cache directory")
-            directory = str(path)
+        directory = _cache_directory(cache_directory)
         self._adaptive = None
         if not isinstance(profile, (str, os.PathLike, type(None))):
             from axon_adaptive import Profiles, _ProfileIndex
@@ -193,9 +203,7 @@ class Runtime:
         self._gpu_directory = None
         if self._panel_enabled and deadline_us is None and not self._gpu_profile:
             self._gpu_directory = os.environ.get("AXON_GPU_PROFILE_DIR") or Path(__file__).with_name("axon-gpu-policies")
-        self._gpu_pid = None
-        self._gpu_rules = None
-        self.gpu_profile_status = "pending" if self._gpu_profile or self._gpu_directory else "disabled"
+        self._reset_gpu_profile()
         self._cost_environment = None
         self._cache_size = cache_size
         self._directory = directory
@@ -286,7 +294,7 @@ class Runtime:
                 and self.pool is None and self._limit is None and self._hardware_cache is None
                 and not self._contexts and not self._only and not self._directory
                 and not self._tune and not self._calibrate and self._policy is None
-                and self._budgets == (0, 4 * 1024 * 1024)):
+                and self._budgets == _DEFAULT_BUDGETS):
             import axon
             cpu, budget, hardware_ns = axon._cpu_arena(self._cache_size)
             arena = HostArena(axon._budget_stats(budget)["limit_bytes"], None, budget=budget)
@@ -388,6 +396,14 @@ class Runtime:
         layout = _layout(a, b, out)
         return next((r for r in self._policy["rules"] if r["layout"] == layout), None)
 
+    def _profile_warm(self, read_only):
+        """Configured CPU plans use a runtime-local context for the warm threshold."""
+        if (self._budget is not None or self._directory or self._only or self._tune
+                or self._budgets != _DEFAULT_BUDGETS):
+            return read_only in self._contexts
+        import axon
+        return axon._runtime_ready()
+
     def _cpu(self, read_only):
         import axon
         if read_only not in self._contexts:
@@ -473,6 +489,11 @@ class Runtime:
         from _axon_resident import row
         return row(self, "masked_pool", scores, mask, values, out, scale, expected_calls)
 
+    def _reset_gpu_profile(self):
+        self._gpu_pid = None
+        self._gpu_rules = None
+        self.gpu_profile_status = "pending" if self._gpu_profile or self._gpu_directory else "disabled"
+
     def clear_cache(self):
         """Drop cached selections. Live plans and explicit CUDA storage remain usable."""
         self._contexts.clear()
@@ -480,9 +501,7 @@ class Runtime:
         self._resident_cache.clear()
         with self._expression_lock:
             self._expression_cache.clear()
-        self._gpu_pid = None
-        self._gpu_rules = None
-        self.gpu_profile_status = "pending" if self._gpu_profile or self._gpu_directory else "disabled"
+        self._reset_gpu_profile()
         self._resident_deferred.clear()
         self._last_panel = None
         for b in list(self._constants):
@@ -601,8 +620,7 @@ class Runtime:
             require(constant._owner is self._identity, "constant belongs to a different Runtime")
             require(pack_b is None, "packing is managed by the constant")
             b = constant._array
-        require(type(expected_calls) is int and 0 < expected_calls <= sys.maxsize,
-                "expected_calls must be a positive integer")
+        _check_expected_calls(expected_calls)
         require(method in ("auto", "prepared", "direct"), "invalid method")
         target = self.device if device is None else device
         require(target in ("cpu", "auto", "cuda"), "invalid device")
@@ -635,7 +653,7 @@ class Runtime:
                   self.policy == "auto" and self._panel_enabled and self._policy is None and
                   not read_only and not self._directory and not self._calibrate and not self._tune and
                   self._limit is None and self.pool is None and self.deadline_us is None and
-                  self._budgets == (0, 4 * 1024 * 1024) and pack_b is None and tuning_costs is None and
+                  self._budgets == _DEFAULT_BUDGETS and pack_b is None and tuning_costs is None and
                   expected_calls >= 8 and getattr(axon, "_cpu_blas", False) and
                   a.ndim == b.ndim == 2 and a.dtype == np.float32 and
                   a.shape[0] >= 32768 and expected_calls * a.shape[0] >= (1 << 21) and
@@ -698,8 +716,7 @@ class Runtime:
         if method == "auto":
             rule = self._match(a, b, out) if provider is None else None
             if rule and expected_calls <= rule["counts"][-1]:
-                configured = self._budget is not None or self._directory or self._only or self._tune or self._budgets != (0, 4 * 1024 * 1024)
-                ready = read_only in self._contexts if configured else axon._runtime_ready()
+                ready = self._profile_warm(read_only)
                 reason = "profile_warm" if ready else "profile_cold"
                 threshold = rule["warm_calls" if ready else "cold_calls"]
                 method = "prepared" if threshold is not None and expected_calls >= threshold else "direct"
@@ -728,7 +745,7 @@ class Runtime:
                     reason = "cache_only" if read_only else "calibration"
             elif (method == "prepared" and expected_calls >= 20 and self._panel_enabled
                   and self.policy == "auto" and self.pool is None and self._budget is None
-                  and self.deadline_us is None and not read_only and self._budgets == (0, 4 * 1024 * 1024)
+                  and self.deadline_us is None and not read_only and self._budgets == _DEFAULT_BUDGETS
                   and a.ndim == b.ndim == 2 and min(*a.shape, *b.shape) >= 256 and axon._dense_blas):
                 provider, reason = "auto", "dense_default"
         context = self._cpu(read_only) if method == "prepared" else None
@@ -764,8 +781,7 @@ class Runtime:
         import numpy as np
         operands = tuple(matrices)
         self.last_selection = self._last_panel = None
-        require(type(expected_calls) is int and 0 < expected_calls <= sys.maxsize,
-                "expected_calls must be a positive integer")
+        _check_expected_calls(expected_calls)
         require(len(operands) >= 2, "expected two or more matrices")
         if any(isinstance(x, axon.DeviceArray) for x in operands):
             require(all(isinstance(x, axon.DeviceArray) for x in operands) and
@@ -829,8 +845,7 @@ class Runtime:
         require(not self.realtime and self.deadline_us is None, "unsupported CUDA slot policy")
         require(type(slots) is int and 0 < slots <= sys.maxsize, "slots must be a positive integer")
         require(type(stage_host) is bool, "stage_host must be a boolean")
-        require(type(expected_calls) is int and 0 < expected_calls <= sys.maxsize,
-                "expected_calls must be a positive integer")
+        _check_expected_calls(expected_calls)
         require(mode in ("auto", "chained", "replay", "staged"), "unknown CUDA slot mode")
         operands = tuple(matrices)
         dynamic = [i for i, x in enumerate(operands) if type(x) is np.ndarray]

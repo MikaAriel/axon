@@ -1,5 +1,6 @@
 """Exercise the native Session runner, including an installed SDK executable."""
 
+import hashlib
 import itertools
 import json
 import os
@@ -74,6 +75,9 @@ class SessionCLI(unittest.TestCase):
         self.assertFalse(info["machine"]["cuda"])
         self.assertFalse(info["machine"]["scheduler_changed"])
         self.assertEqual(info["validation"]["n"], samples)
+        self.assertEqual(info["samples"], samples)
+        self.assertEqual(info["binding"]["calls"], info["expected_calls"])
+        self.assertIs(info["total_measured"], False)
         chosen, = [c for c in info["candidates"] if c["name"] == info["selected"]]
         self.assertEqual(chosen["reason"], "selected")
         self.assertEqual([r["n"] for r in chosen["rounds"]], [samples, samples])
@@ -89,6 +93,34 @@ class SessionCLI(unittest.TestCase):
         np.testing.assert_allclose(got, self.refs[model, index], atol=compare.ATOL,
                                    rtol=compare.RTOL, equal_nan=False)
         return row
+
+    def test_option_forms(self):
+        for flag in ("--help", "-h"):
+            help_result = self.invoke(flag)
+            self.assertEqual(help_result.returncode, 0)
+            self.assertIn("--samples", help_result.stdout)
+            self.assertIn("--repeats", help_result.stdout)
+            self.assertIn("--cuda-idle", help_result.stdout)
+        direct = self.infer("--device", "cpu", "--mode", "latency", "--shape", "8x64")
+        inline = self.infer("--device=cpu", "--mode=latency", "--shape=8x64")
+        self.assertEqual(inline["explain"]["key"], direct["explain"]["key"])
+        for option, flags in (("--samples", ["--samples=1"]),
+                              ("--expected-calls", ["--expected-calls=0"]),
+                              ("--expected-calls", ["--expected-calls=9223372036854775808"]),
+                              ("--samples", ["--samples=2", "--samples", "3"]),
+                              ("--mode", ["--mode", "--async"]),
+                              ("--period-us", ["--period-us=18446744073709552"]),
+                              ("--device", ["--device=cuda:0"]),
+                              ("--async", ["--async=no"]),
+                              ("--deadline-us", ["--mode=strict"]),
+                              ("--trace", ["--trace="]),
+                              ("--misspelled", ["--misspelled"])):
+            with self.subTest(flags=flags):
+                p = self.invoke("model.axir", "x0", "bad", *flags)
+                self.assertEqual(p.returncode, 1)
+                self.assertIn(option, p.stderr)
+                self.assertFalse(p.stdout)
+                self.assertFalse((self.root / "bad").exists())
 
     def test_real_requests(self):
         direct = self.infer("--shape", "8x64", "--mode", "latency", "--latency-us", "100000")
@@ -119,6 +151,9 @@ class SessionCLI(unittest.TestCase):
             if flags:
                 self.assertGreater(row["service_ns"], 0)
                 self.assertGreaterEqual(row["queue_ns"], 0)
+                self.assertGreaterEqual(row["delivery_ns"], row["service_ns"])
+                self.assertEqual(row["explain"]["trace"]["app_consumed"], 1)
+                self.assertFalse(row["delivery_late"])
             event, = map(json.loads, trace.read_text().splitlines())
             self.assertEqual(event["kind"], 5)
             analysis = axon_adaptive.analyze([event], seen=1, dropped=0)
@@ -132,6 +167,27 @@ class SessionCLI(unittest.TestCase):
             self.assertEqual(event["device"], -1)
             self.assertGreaterEqual(event["end_ns"], event["begin_ns"])
 
+    def test_horizon_and_canaries(self):
+        first = self.infer("--expected-calls=1000")["explain"]
+        second = self.infer("--expected-calls", "1000", samples=2)["explain"]
+        self.assertEqual(first["expected_calls"], second["expected_calls"])
+        self.assertNotEqual(first["key"], second["key"])
+        self.assertEqual(first["input_binding"], "example")
+        self.assertNotEqual(first["key"], self.infer("--expected-calls=1")["explain"]["key"])
+        a, b = [(self.root / name).read_bytes() for name in ("x0", "x1")]
+        pair = self.root / "canaries"
+        pair.write_bytes(a + b)
+        opts = ("--canaries", pair, "--expected-calls=1000")
+        family = self.infer(*opts)["explain"]
+        self.assertEqual(family["input_binding"], "canary_pair")
+        self.assertNotEqual(first["key"], family["key"])
+        self.assertEqual(self.infer(*opts, index=1)["explain"]["key"], family["key"])
+        pair.write_bytes(b + a)
+        self.assertNotEqual(self.infer(*opts)["explain"]["key"], family["key"])
+        for bad in (a, a+a, b+a+b, a+np.full(512, np.inf, np.float32).tobytes()):
+            pair.write_bytes(bad)
+            self.assertEqual(self.invoke("model.axir", *opts).returncode, 1)
+
     def test_local_profile(self):
         profiles = self.root / "cache"
         profiles.mkdir(mode=0o700)
@@ -142,7 +198,17 @@ class SessionCLI(unittest.TestCase):
         self.assertEqual(receipt.stat().st_mode & 0o077, 0)
         reloaded = self.infer(*opts)["explain"]
         self.assertEqual(reloaded["key"], first["key"])
-        self.assertEqual(reloaded["cache"], "hit")
+        self.assertEqual(reloaded["cache"], "stale" if reloaded["cache_drift"] else "hit")
+        # Valid checksum, impossibly fast reference. Even with no target the
+        # cached shortlist must be rejected after two degraded windows.
+        lines = receipt.read_bytes().splitlines(keepends=True)
+        lines[2] = b"cpu 1 1 1 0 0\n"
+        body = b"".join(lines[:3])
+        receipt.write_bytes(body + hashlib.sha256(body).hexdigest().encode() + b"\n")
+        stale = self.infer(*opts)["explain"]
+        self.assertEqual(stale["cache"], "stale")
+        self.assertTrue(stale["cache_drift"])
+        self.assertEqual(stale["evidence"], "measured_survey")
         for other in (self.infer(*opts, "--contention", "mixed"),
                       self.infer(*opts, "--period-us", "100"),
                       self.infer(*opts, index=1), self.infer(*opts, model="other")):
@@ -182,6 +248,9 @@ class SessionCLI(unittest.TestCase):
                 self.assertEqual(w["misses"], 0)
                 self.assertEqual(w["foreground"]["offered"], 4)
                 self.assertEqual(w["foreground"]["on_time"], 4)
+                self.assertEqual(w["reservation_ns"], sum(w[k] for k in (
+                    "max_submit_ns", "max_dispatch_ns", "max_service_ns",
+                    "max_unshared_collect_ns", "max_consume_ns")))
                 self.assertEqual(w["background"]["offered"], 0)
         partial = self.infer(*fixed, "--concurrency", "2", "--burst", "2", samples=3)["explain"]
         self.assertEqual(partial["slots"], 2)

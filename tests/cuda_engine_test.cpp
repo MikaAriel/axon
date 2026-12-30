@@ -234,7 +234,12 @@ void device_selection() {
     for (auto& plan : pending) {
         auto bound=plan.get();
         calibrated+=!bound.calibration_reused();
-        expect(bound.diagnostics().find("\"calibration_revision\":1")!=std::string::npos);
+        const auto info=bound.diagnostics();
+        expect(info.contains("\"calibration_revision\":1"));
+        expect(info.contains("\"validation_rounds\":3"));
+        expect(info.contains("\"calibration_consumer\":\"synthetic_host_fp64_sum\""));
+        expect(info.contains(bound.calibration_reused() ? "cached_comparison" : "measured_comparison"));
+        if (bound.device()>=0) expect(info.contains("\"validation_agrees\":true"));
     }
     expect(calibrated==1);
     // An unprofitable search must not discard an existing validated choice.

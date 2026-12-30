@@ -16,4 +16,4 @@ trap cleanup EXIT
 "$bindir/pg_ctl" -D "$base/data" -l "$base/database.log" \
     -o "-c listen_addresses='' -k $base -p 55439 -c max_connections=12" -w start >/dev/null
 # No inherited libpq endpoint, service file, role or startup options.
-env -i PATH="$PATH" LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}" "$1" "${@:2}" "$base"
+env -i AXON_DB_FIXTURE="$base" PATH="$PATH" LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}" "$1" "${@:2}" "$base"

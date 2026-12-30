@@ -1,4 +1,4 @@
-#include <axon/db/driver.hpp>
+#include "../decode.hpp"
 #include <sqlite3.h>
 #include <climits>
 
@@ -114,8 +114,76 @@ Value column(sqlite3_stmt* st, int col) {
     }
 }
 
-class SQLiteStatement final : public Prepared {
+class SQLiteStatement final : public BatchPrepared {
     Stmt stmt_;
+
+    void read_into(std::span<const Value> args, const BatchView& out) override {
+        auto st = stmt_.get();
+        if (!sqlite3_stmt_readonly(st)) throw Error("batch requires a read-only statement");
+        auto db = sqlite3_db_handle(st);
+        const auto keys = out.key_columns();
+        const auto width = keys + out.columns;
+        const bool timed = trace::deadline() != std::chrono::steady_clock::time_point::max();
+        if (timed) {
+            // Interrupt long scans/sorts even if they produce no rows.
+            // SQLite's separate busy timeout can still delay a lock wait.
+            sqlite3_progress_handler(db, 256, [](void*) -> int {
+                return std::chrono::steady_clock::now() >= trace::deadline();
+            }, nullptr);
+        }
+        try {
+            bind_all(st, args);
+            std::size_t row = 0;
+            for (;;) {
+                const auto rc = sqlite3_step(st);
+                if (timed) detail::check_read_deadline();
+                if (rc == SQLITE_DONE) break;
+                if (rc != SQLITE_ROW) fail(rc);
+                trace::Timer decode(trace::Stage::decode);
+                if (row >= out.rows) detail::invalid_batch("too many SQLite rows");
+                if (!row) {
+                    // Check after the first step, which can reprepare the SQL.
+                    if (sqlite3_column_count(st) != static_cast<int>(width))
+                        detail::invalid_batch("SQLite batch column count mismatch");
+                    for (std::size_t j = 0; j < out.names.size(); ++j) {
+                        auto name = sqlite3_column_name(st, static_cast<int>(j));
+                        if (!name) fail(SQLITE_NOMEM);
+                        if (out.names[j] != name) detail::invalid_batch("SQLite column name mismatch");
+                    }
+                }
+                for (std::size_t j = 0; j < keys; ++j) {
+                    const int k = static_cast<int>(j);
+                    if (sqlite3_column_type(st, k) != SQLITE_INTEGER ||
+                        sqlite3_column_int64(st, k) != out.expected_keys[row * keys + j])
+                        detail::invalid_batch("SQLite batch key mismatch");
+                }
+                auto dst = out.values.data() + row * out.pitch();
+                for (std::size_t j = 0; j < out.columns; ++j) {
+                    const int k = static_cast<int>(keys + j);
+                    switch (sqlite3_column_type(st, k)) {
+                    case SQLITE_INTEGER:
+                        dst[j] = static_cast<float>(sqlite3_column_int64(st, k));
+                        break;
+                    case SQLITE_FLOAT:
+                        dst[j] = detail::feature(sqlite3_column_double(st, k));
+                        break;
+                    default:
+                        detail::invalid_batch("SQLite batch requires a numeric non-NULL value");
+                    }
+                }
+                ++row;
+            }
+            if (row != out.rows) detail::invalid_batch("too few SQLite rows");
+            if (timed) sqlite3_progress_handler(db, 0, nullptr, nullptr);
+            check(sqlite3_reset(st));
+            check(sqlite3_clear_bindings(st));
+        } catch (...) {
+            if (timed) sqlite3_progress_handler(db, 0, nullptr, nullptr);
+            sqlite3_reset(st);
+            sqlite3_clear_bindings(st);
+            throw;
+        }
+    }
 
 public:
     explicit SQLiteStatement(Stmt s) : stmt_(std::move(s)) {}

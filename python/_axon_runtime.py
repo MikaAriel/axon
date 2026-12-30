@@ -14,11 +14,9 @@ from _axon_policy import Runtime as _Policy, require
 from _axon_resident import _CudaSlot
 
 
-def _operands(rt, fn, count):
+def _operands(rt, code, count):
     """Only the immutable operand order belongs to a code object, never its bindings."""
     message = "expected a function containing only left-associated @ operations"
-    require(type(fn) is FunctionType, message)
-    code = fn.__code__
     require(code.co_argcount == count and not code.co_kwonlyargcount and not code.co_flags & 12,
             "provide one example per positional parameter")
     if not rt._cache_size:
@@ -65,6 +63,24 @@ def _decode_operands(code, count, message):
         else:
             raise ValueError(message)
     raise ValueError(message)
+
+
+def _changing_arguments(constants, names):
+    """Resolve names against formal parameters, independently of product order."""
+    if type(constants) in (int, str):
+        constants = (constants,)
+    require(type(constants) in (tuple, list), "expected constant parameter names or indices")
+    fixed = set()
+    for key in constants:
+        if type(key) is str:
+            require(key in names, f"unknown constant parameter {key!r}")
+            key = names.index(key)
+        require(type(key) is int and 0 <= key < len(names), "invalid constant index")
+        require(key not in fixed, "duplicate constant parameter")
+        fixed.add(key)
+    changing = tuple(i for i in range(len(names)) if i not in fixed)
+    require(changing, "at least one input must change")
+    return changing
 
 
 def _matrix(a, shape, dtype, output=False):
@@ -189,10 +205,46 @@ class _CudaExecution:
             self._lock.release()
 
 
+def _probe_pairs(plans, outputs, args, stop, probe, *, reverse=False):
+    """Time host-visible results. Check each pair outside its sample, inside the budget."""
+    timings = [[], []]
+    reference, candidate = (out.reshape(-1) for out in outputs)
+    # Match the native ArrayContext calibration tolerance. Chunk the comparison
+    # to avoid allocating full-size temporary arrays for large outputs.
+    eps = 2e-4 if reference.dtype == np.float32 else 1e-10
+    for j in range(4):
+        first = (j + reverse) % 2
+        for k in (first, 1 - first):
+            outputs[k].fill(np.nan)  # a skipped or partial write must fail
+            before = perf_counter_ns()
+            if before >= stop:
+                return None
+            result = plans[k](*args)
+            if result is not outputs[k]:
+                raise RuntimeError("expression probe returned unexpected storage")
+            checksum = result.sum(dtype=np.float64)
+            timings[k].append(perf_counter_ns() - before)
+            if not np.isfinite(checksum):
+                raise RuntimeError("non-finite expression probe result or sum")
+        for offset in range(0, reference.size, 16384):
+            block = slice(offset, offset + 16384)
+            if not np.allclose(candidate[block], reference[block], rtol=eps, atol=eps):
+                raise RuntimeError("CUDA expression probe numerical mismatch")
+        probe["checked_pairs"] += 1
+        if perf_counter_ns() >= stop:
+            return None
+    return timings
+
+
 def _choose(rt, arrays, order, changing, calls, start):
     cpu = _Execution(rt, arrays, order, changing, "cpu", calls)
     micros, limit = rt._budgets
     stop = start + (micros or 50000) * 1000
+    # This is a local dispatch estimate, never an independent lifecycle qualification.
+    probe = dict(origin="local_cpu_cuda_probe", scope="same_plans_default_output",
+                 lifecycle="unmeasured", consumer="host_fp64_sum", budget_us=micros or 50000,
+                 checked_pairs=0, validation="not_run")
+    cpu.selection["probe"] = probe
     size = sum(a.nbytes for a in arrays)
     size += sum(arrays[order[0]].shape[0] * arrays[i].shape[1] * arrays[i].itemsize for i in order[1:])
     def fallback(reason):
@@ -232,27 +284,50 @@ def _choose(rt, arrays, order, changing, calls, start):
         if not workspace_exhausted(exc):
             raise
         return fallback("memory_budget")
+    # The slot binding is provisional until both plans have passed the checks.
+    rt.last_selection = None
+    plans = cpu, gpu
+    outputs = cpu._dest, gpu._dest
+    shape = arrays[order[0]].shape[0], arrays[order[-1]].shape[1]
+    for k, dest in enumerate(outputs):
+        _matrix(dest, shape, arrays[0].dtype, True)
+        if any(np.shares_memory(dest, a) for a in arrays + outputs[:k]):
+            raise RuntimeError("expression probe requires disjoint output storage")
     args = tuple(arrays[i] for i in changing)
-    timings = [[], []]
-    for j in range(4):
-        for k in (j % 2, 1 - j % 2):
-            plan = (cpu, gpu)[k]
-            before = perf_counter_ns()
-            if before >= stop:
-                return fallback("time_budget")
-            plan(*args)
-            timings[k].append(perf_counter_ns() - before)
-    if perf_counter_ns() >= stop:
+    timings = _probe_pairs(plans, outputs, args, stop, probe)
+    if timings is None:
         return fallback("time_budget")
-    projected = [p.selection["binding_ns"] + t[0] + median(t[1:]) * (calls - 1)
-                 for p, t in zip((cpu, gpu), timings)]
-    # The initial context lookup precedes GPU binding. Include it once
-    # in the cold projection, and only charge lookup time on later binds.
-    projected[1] += context_ns
+
+    def project(samples):
+        # Charge context creation or lookup exactly once per projected route.
+        return [p.selection["binding_ns"] + (context_ns if i else 0)
+                + t[0] + median(t[1:]) * (calls - 1)
+                for i, (p, t) in enumerate(zip(plans, samples))]
+
+    projected = project(timings)
+    if projected[1] <= .95 * projected[0]:
+        # Confirm a proposed GPU win in reverse order with a fresh, private
+        # first argument. Never modify shared or read-only caller storage.
+        probe["validation"] = "incomplete"
+        try:
+            changed = rt._allocate(args[0].shape, args[0].dtype, optional=True)
+        except (MemoryError, BlockingIOError):
+            return fallback("memory_budget")
+        if any(np.shares_memory(changed, a) for a in arrays + outputs):
+            raise RuntimeError("expression probe requires private validation input")
+        np.negative(args[0], out=changed)
+        fresh = _probe_pairs(plans, outputs, (changed, *args[1:]), stop, probe, reverse=True)
+        if fresh is None:
+            return fallback("time_budget")
+        # Require the slower CUDA estimate to beat the faster CPU estimate.
+        checked = project(fresh)
+        projected = [min(projected[0], checked[0]), max(projected[1], checked[1])]
+        probe.update(validation="negated_first_argument", validation_samples_ns=fresh,
+                     projection="min_cpu_max_cuda")
     winner = gpu if projected[1] <= .95 * projected[0] else cpu
     winner.selection.update(reason="measured", cpu_projected_ns=projected[0],
                             cuda_projected_ns=projected[1], cuda_context_ns=context_ns,
-                            samples_ns=timings)
+                            samples_ns=timings, probe=probe)
     return winner
 
 
@@ -378,24 +453,43 @@ class Runtime(_Policy):
     def prepare(self, fn, *examples, constants=(), expected_calls=1, device=None, tile_rows=None):
         """Bind a plain Python function containing a left-to-right matrix product.
 
-        Every argument is refreshed on each call unless its zero-based index is
-        in constants. The default result is reused at the next call. Supply
-        out= for independent storage. No reassociation or general Python tracing.
+        Snapshot fixed arguments by name or zero-based index, for example
+        constants="w", constants=("w", "v") or constants=(1, 2). Pass the
+        remaining arguments in parameter order on each call. The plan reuses
+        its output. Supply out= for independent storage. Only left-associated
+        matrix products are supported.
         Optional tile_rows limits intermediate storage for a two-product CPU
         chain with a changing first operand and no repeated left parameter.
         """
+        return self._prepare_expression(examples, expected_calls, device, tile_rows, (fn, constants))
+
+    def prepare_product(self, example, weight, *weights, expected_calls=1, device=None, tile_rows=None):
+        """Snapshot one or more weight matrices for repeated left-to-right products.
+
+        plan = rt.prepare_product(x, w, v) computes (frame @ w) @ v on
+        plan(frame). Use aligned C-contiguous 2-D NumPy arrays with one
+        native float32 or float64 dtype. Each frame must match the example.
+        The plan reuses its output. Use plan(frame, out=dest) to retain it.
+        Use prepare() for changing weights or repeated parameters.
+        """
+        return self._prepare_expression((example, weight, *weights), expected_calls, device, tile_rows)
+
+    def _prepare_expression(self, examples, expected_calls, device, tile_rows, expression=None):
         self.last_selection = None
         start = perf_counter_ns()
         target = self.device if device is None else device
         require(target in ("cpu", "cuda", "auto"), "unknown device")
         require(not self.realtime and self.deadline_us is None, "use fixed plans for deadlines")
         require(type(expected_calls) is int and 0 < expected_calls <= sys.maxsize, "invalid expected_calls")
-        order, descriptor_cache = _operands(self, fn, len(examples))
-        require(type(constants) in (tuple, list) and
-                all(type(i) is int and 0 <= i < len(examples) for i in constants)
-                and len(set(constants)) == len(constants), "invalid constant indices")
-        changing = tuple(i for i in range(len(examples)) if i not in constants)
-        require(changing, "at least one input must change")
+        if expression is None:
+            order = tuple(range(len(examples)))
+            changing, descriptor_cache = (0,), "bypass"
+        else:
+            fn, constants = expression
+            require(type(fn) is FunctionType, "expected a plain Python function")
+            code = fn.__code__
+            order, descriptor_cache = _operands(self, code, len(examples))
+            changing = _changing_arguments(constants, code.co_varnames[:len(examples)])
         if tile_rows is not None:
             require(type(tile_rows) is int and 0 < tile_rows <= sys.maxsize, "invalid tile_rows")
             require(target == "cpu" and len(order) == 3 and order[0] in changing and

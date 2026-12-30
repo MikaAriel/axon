@@ -1,0 +1,46 @@
+{
+  "version": 2,
+  "configurePresets": [
+    {
+      "name": "cpu",
+      "displayName": "CPU SDK with built-in kernels",
+      "generator": "Unix Makefiles",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_INSTALL_LIBDIR": "lib",
+        "CMAKE_INSTALL_PREFIX": "${sourceDir}/build/${presetName}/sdk",
+        "BUILD_TESTING": "OFF",
+        "AXON_WITH_BULK": "OFF",
+        "AXON_WITH_TBB": "OFF",
+        "AXON_WITH_OPENBLAS": "OFF",
+        "AXON_WITH_ONEMKL": "OFF",
+        "AXON_WITH_CUDA": "OFF",
+        "AXON_WITH_CUDA_OPS": "OFF",
+        "AXON_WITH_INFERENCE": "OFF"
+      }
+    },
+    {
+      "name": "inference",
+      "displayName": "CPU SDK with AXIR inference and command-line runners",
+      "inherits": "cpu",
+      "cacheVariables": {
+        "AXON_WITH_INFERENCE": "ON"
+      }
+    },
+    {
+      "name": "cuda-inference",
+      "displayName": "AXIR inference with the CUDA operator engine",
+      "inherits": "inference",
+      "cacheVariables": {
+        "AXON_WITH_CUDA": "ON",
+        "AXON_WITH_CUDA_OPS": "ON"
+      }
+    }
+  ],
+  "buildPresets": [
+    { "name": "cpu", "configurePreset": "cpu", "jobs": 2 },
+    { "name": "inference", "configurePreset": "inference", "jobs": 2 },
+    { "name": "cuda-inference", "configurePreset": "cuda-inference", "jobs": 2 }
+  ]
+}

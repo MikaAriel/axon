@@ -28,6 +28,7 @@
   <a href="#モデル推論とメモリの再利用">モデル推論</a> ·
   <a href="#cuda-のデータ転送">CUDA</a> ·
   <a href="#協調計算と分散実行">協調計算と分散実行</a> ·
+  <a href="#データベース">データベース</a> ·
   <a href="#ビルド">ビルド</a> ·
   <a href="#テスト済みハードウェア">ハードウェア</a> ·
   <a href="#プロファイル">プロファイル</a>
@@ -44,7 +45,7 @@
 
 | アプリケーションでの用途 | 最初に使う API | 再利用するリソース |
 |---|---|---|
-| 毎回異なる NumPy 配列で同じ式を計算する | [`rt.prepare(lambda x, w: x @ w, …)`](#python-と-numpy-の連携) | 演算順序、作業領域、定数に指定した値 |
+| 毎回異なる NumPy 配列に同じ重みを掛ける | [`rt.prepare_product(x, w)`](#python-と-numpy-の連携) | 重みのコピー、作業領域、出力配列 |
 | 同じ配列の入力値だけを更新する | [`rt.prepare_matmul`](#固定バッファと-fft)、`rt.prepare_chain` | 入出力のバインディングと中間バッファ |
 | 静的な FP32 モデルを C++ で実行する | [推論 SDK の使い方](#モデル推論とメモリの再利用)・[AXIR への変換](docs/inference.md) | 常駐する重み、最後の読み出し後に再利用する作業領域 |
 | 目標遅延に応じて実行経路を選ぶ | [`Session` の準備と検証](docs/inference-session.ko.md)・[リソースと期限の管理](docs/inference-latency.ko.md) | デバイス別プロファイル、固定スロット |
@@ -52,6 +53,8 @@
 | C++ でフレームを周期的に処理する | [`Runtime::prepare_gemv`](#cpp-sdk)、[`SlotWorker`](docs/rt-slots.ko.md) | 数値計算の実行計画、固定スロット、メモリプール |
 | 重みを GPU に常駐させて入力を入れ替える | [`rt.prepare_cuda_slots`](#cuda-のデータ転送) | GPU 配列、転送バッファ、実行ストリーム |
 | プロセス間やサーバー間でリクエストを渡す | [`Peer`, `Server`](#転送経路) | リクエスト用スロットと通信チャネル |
+| 値の取得と一括書き込み | [`db::Pool`](#データベース) の `execute()` と `execute_batch()` | 接続プール |
+| DB の入力で推論し、結果の受け取りを確認 | [`db::InferencePipeline`](docs/database-inference.ko.md) | プリペアドステートメント、FP32 入力バッファ、推論セッション |
 | 周期タスクから別スレッドに DB 書き込みを依頼する | [`db::Worker`](#データベース) | 固定スロットと DB 接続 |
 
 ### Python パッケージのインストール
@@ -74,14 +77,13 @@ python -m pip check
 <details>
 <summary>CPU 用 SDK のインストールから行列ベクトル積の実行まで</summary>
 
-Linux 上で CMake 3.20 以上と C++23 対応のコンパイラおよび標準ライブラリを使用します。AXON リポジトリのルートで次のコマンドを実行すると、gRPC を使わずに CPU 用 SDK を `build/sdk` にインストールし、利用可能な CPU と命令セットを表示します。
+Linux 上で CMake 3.20 以上、Make、C++23 対応のコンパイラと標準ライブラリを使用します。リポジトリのルートで次のコマンドを実行すると、CPU 用 SDK を `build/cpu/sdk` にインストールし、利用可能な CPU と命令セットを表示します。`cpu` プリセットは Unix Makefiles を使い、gRPC を必要としません。
 
 ```bash
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
-  -DAXON_WITH_BULK=OFF -DBUILD_TESTING=OFF -DCMAKE_INSTALL_LIBDIR=lib
-cmake --build build --parallel 2
-cmake --install build --prefix "$PWD/build/sdk"
-./build/sdk/bin/axon_profile --inspect
+cmake --preset cpu
+cmake --build --preset cpu
+cmake --install build/cpu --component sdk
+./build/cpu/sdk/bin/axon_profile --inspect
 mkdir -p build/example
 ```
 
@@ -102,12 +104,11 @@ target_link_libraries(axon_demo PRIVATE axon::axon)
 #include <cstdio>
 
 int main() {
-    axon::Runtime runtime({.profile = axon::Profile::embedded, .numeric_only = true});
-    runtime.initialize();
+    auto runtime = axon::Runtime::start({.profile = axon::Profile::embedded, .numeric_only = true});
 
     const float a[]{1, 2, 3, 4, 5, 6}, x[]{1, 2, 3};
     float y[2]{};
-    const axon::math::MatrixView<float> matrix{a, 2, 3};
+    const auto matrix = axon::math::matrix(a, 3);
     auto plan = runtime.prepare_gemv(matrix, x, y);
     if (plan.execute(matrix, x, y) != AXON_OK) return 1;
     std::printf("%g %g\n", y[0], y[1]);
@@ -118,12 +119,14 @@ int main() {
 
 ```bash
 cmake -S build/example -B build/demo -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_PREFIX_PATH="$PWD/build/sdk"
+  -DCMAKE_PREFIX_PATH="$PWD/build/cpu/sdk"
 cmake --build build/demo --parallel 2
 ./build/demo/axon_demo
 ```
 
-行列のサイズとメモリ配置が同じなら `plan` を再利用できます。`numeric_only` は整数演算の調整と oneTBB の初期化を省きます。バッチを並列実行する場合はこの指定を外してください。
+`Runtime::start` は初期化済みのランタイムを返します。`math::matrix(a, 3)` は連続した要素を 3 列ずつ読み、行数を求めます。行列のサイズとメモリ配置が同じなら `plan` を再利用できます。`numeric_only` は整数演算の調整と oneTBB の初期化を省きます。バッチを並列実行する場合はこの指定を外してください。
+
+配列 API では `auto ctx = runtime.arrays();` の後、`ctx.borrow_host(a, 3)` で既存の配列をコピーせずに参照し、`ctx.empty_host<float>(2)` で 2 要素の列ベクトルを確保できます。参照元は最後のスライスを使い終わるまで同じアドレスで保持してください。
 
 </details>
 
@@ -138,18 +141,18 @@ import numpy as np
 rt = axon.Runtime(device="cpu")
 x = np.ones((256, 3), dtype=np.float32)
 w = np.array([[1], [2], [3]], dtype=x.dtype)
-out = np.empty((256, 1), dtype=x.dtype)
-plan = rt.prepare(lambda x, w: x @ w, x, w, constants=(1,), expected_calls=1000)
+plan = rt.prepare_product(x, w, expected_calls=1000)
 
 for frame in (x, 2 * x):
-    plan(frame, out=out)
-    print(out[0, 0])  # 6.0, 12.0
+    print(plan(frame)[0, 0])  # 6.0, 12.0
 ```
 
-- `constants=(1,)` は準備時に第 2 引数の値をコピーします。重みも変わる場合はこの指定を外し、`plan(frame, w, out=out)` を呼び出します。`expected_calls` は実行経路の選択に使う予想呼び出し回数です。
+- `prepare_product` は準備時に重み `w` をコピーするので、元の配列を書き換えても計算に使う値は変わりません。`expected_calls` は経路の選択に使う予想呼び出し回数です。
+- `plan(frame)` は既定の出力配列を再利用します。結果を残すには `out = np.empty((256, 1), dtype=x.dtype)` のように別の配列を用意し、`plan(frame, out=out)` と指定します。
+- 式を渡す場合は `rt.prepare(lambda frame, weights: frame @ weights, x, w, constants="weights")` でも重みを固定できます。`constants=(1,)` も同じ第 2 引数を指します。毎回重みを変える場合は `constants` を省いて準備し、`plan(frame, w)` を呼び出します。
 - `prepare` は、2 次元行列を左から順に掛ける式に対応しています。CPU では C++ 側で形状、データ型、アラインメント、出力の書き込み可否を確認し、GIL を解放して計算します。任意の Python 関数全体をコンパイルする機能はありません。
 - ネイティブバイトオーダーの `float32` または `float64` で、アラインメントを満たす C 連続配列を使ってください。上の式では、可変入力のうち出力と重なるものだけを作業領域にコピーします。コピーしたバイト数は `plan.transfer_stats["last_snapshot_bytes"]` で確認できます。
-- `out` を省略すると、既定の出力配列は次の呼び出しで上書きされます。実行中に配列を変更したり解放したりしないでください。同時に呼び出す場合は、呼び出しごとに実行計画と出力を用意します。
+- 実行中に配列を変更したり解放したりしないでください。同時に呼び出す場合は、呼び出しごとに実行計画と出力を用意します。
 
 [入出力の要件](docs/python-boundary.ko.md) · [デバイスの自動選択](docs/automatic-runtime.ko.md) · [フレームへの直接書き込み](docs/cpu-frames.ko.md)
 
@@ -265,7 +268,7 @@ Python の既定値は `device="cpu"` と `policy="auto"` です。[実行ポリ
 
 ### CPU で呼び出しごとに新しい配列を受け取る
 
-最初の例の `rt.prepare(lambda x, w: x @ w, …)` は式とバッファを準備します。[Runtime の式キャッシュ](python/_axon_runtime.py)にはオペランドの順序だけを記録します。重みのコピー、既定の出力、入力を退避する領域は実行計画が所有します。 準備時には入力例の `x` も退避領域にコピーします。図の条件付きコピーは、その後の呼び出しごとに判定します。
+最初の例の `rt.prepare_product(x, w, expected_calls=1000)` は引数の順に行列を掛けるため、式の解析を省きます。`rt.prepare(fn, …)` が使う [Runtime の式キャッシュ](python/_axon_runtime.py)にはオペランドの順序だけを記録します。どちらの場合も重みのコピー、既定の出力、入力を退避する領域は実行計画が所有します。準備時には入力例の `x` も退避領域にコピーします。図の条件付きコピーは、その後の呼び出しごとに判定します。
 
 ```mermaid
 sequenceDiagram
@@ -273,11 +276,12 @@ sequenceDiagram
     participant Plan as Runtime / plan
     participant Mem as CPU buffers
     participant Op as C++ kernel
-    App->>Plan: prepare(fn, x, w, constants=(1,))
+    App->>Plan: prepare_product(x, w, expected_calls=1000)
     Plan->>Mem: copy x and w, reserve default out
     Plan->>Op: bind product
     loop per frame
-        App->>Plan: plan(frame, out=out)
+        App->>Plan: plan(frame)
+        Plan->>Plan: use default out unless out= supplied
         Plan->>Plan: busy, shape, dtype, strides, access
         alt frame overlaps out
             Plan->>Mem: memcpy frame to input slot
@@ -329,18 +333,39 @@ out[8]    ←  storeu(s2)
 
 信頼できる `torch.export` モデルを [AXIR に変換](docs/inference.md#run-a-synthetic-model)すると、実行時に Python や PyTorch は不要です。対象は固定形状の FP32 推論です。学習や動的形状には対応せず、未対応の演算は拒否します。
 
-OpenSSL の開発用ヘッダーを用意し、リポジトリのルートで CPU 版 SDK をビルドします。下の実行例ではリンク先の合成モデル `demo.axir` と入力 `input.f32` を使います。出力には新しいファイル名を指定してください。
+OpenSSL の開発用ヘッダーを用意し、リポジトリのルートで CPU 版の推論ツールをビルドします。合成モデルの変換には PyTorch と NumPy が必要です。`export_model` には `.eval()` 済みの信頼できる CPU モデルと、CPU 上の連続した 2 次元 FP32 入力を 1 個渡します。[高次元の中間テンソルを扱う変換](docs/inference.md#packed-tensor-graphs)には `packed=True` を指定できます。出力には新しいファイル名を使ってください。
 
 ```sh
-cmake -S . -B build-infer -DCMAKE_BUILD_TYPE=Release -DAXON_WITH_BULK=OFF -DAXON_WITH_INFERENCE=ON
-cmake --build build-infer --parallel 2
-cmake --install build-infer --prefix "$PWD/sdk" --component sdk
-sdk/bin/axon_infer_session demo.axir input.f32 result.f32 --device cpu --cpu-threads 2 --mode latency
-sdk/bin/axon_infer_session demo.axir input.f32 strict.f32 --device cpu --mode strict \
-  --deadline-us 10000 --period-us 2000 --concurrency 2 --burst 2 --async
+cmake --preset inference
+cmake --build --preset inference
+
+root=$PWD
+(
+  cd "$(mktemp -d)" || exit 1
+  PYTHONPATH="$root/python" python3 - <<'PY'
+import torch
+from axon_export import export_model
+
+torch.manual_seed(5)
+model = torch.nn.Sequential(torch.nn.Linear(16, 32), torch.nn.SiLU(),
+                            torch.nn.Linear(32, 8)).eval()
+x = torch.randn(4, 16)
+export_model(model, x, "demo.axir")
+x.numpy().astype("<f4").tofile("input.f32")
+PY
+
+  "$root/build/inference/axon_infer" demo.axir input.f32 output.f32 --device cpu --warmup 5 --repeats 100
+  "$root/build/inference/axon_infer_session" demo.axir input.f32 result.f32 --device cpu --cpu-threads 2 --mode latency
+  "$root/build/inference/axon_infer_session" demo.axir input.f32 strict.f32 --device cpu --mode strict \
+    --deadline-us 10000 --period-us 2000 --concurrency 2 --burst 2 --async
+)
 ```
 
 C++ では `axon::inference` をリンクします。`Engine::load` で準備したモデルを `run` で繰り返し実行できます。経路を選ぶ場合は `Session::prepare` を使います。`latency` は遅延、`throughput` は処理量を重視し、`strict` は期限までの残り時間に応じて受付を制限します。`Session::explain()` は選択理由と除外理由を JSON で返します。
+
+[`axon::inference` の Session API](include/axon/inference_session.hpp) で `using namespace std::chrono_literals;` を宣言すると、`auto session = axon::inference::Session::prepare("demo.axir", axon::inference::Goal::for_latency(1ms));` で目標遅延を指定できます。`auto y = session.make_output();` でループの前に出力を確保し、毎回 `session.run(x, y)` で再利用します。
+
+`--expected-calls` は準備後の予想実行回数、`--samples` は計測区間ごとの標本数です。初期値はそれぞれ 128 です。[別プロセスでの総時間の比較](benchmarks/inference/total.md)には準備と全出力の消費を含めます。`Session::try_consume` でアプリの処理完了まで計測し、`delivery_late` で期限超過を確認できます。
 
 **CPU と CUDA**　[CPU 版](docs/inference-cpu.ko.md)は形状に応じて行分割やスレッド数を比較します。[合成アテンションの実測](benchmarks/inference/grouped.md)では、AVX2/FMA の 1 スレッドで入力から得た K の転置コピーを省きました。出力全体の FP64 合計までの p50 は、6 グループ × 5 トークン × 幅 64 で 25.04～25.06 µs から 13.64～13.66 µs に短縮しました。2 × 64 × 64 では一時領域を 16,384 バイト節約できても、199.27～199.34 µs から 240.04～241.66 µs に延びました。
 
@@ -424,8 +449,33 @@ flowchart TD
 
 必要なドライバーを有効にすると `axon::db` を利用できます。`db::Pool` ごとにドライバーと接続先を 1 つずつ指定します。接続の取得、`:name` パラメーターのバインド、トランザクション、一括書き込みには共通 API を使い、SQL 構文は各データベースに従います。
 
+`AXON_WITH_SQLITE=ON` で `axon::db` をリンクすると、次の例をメモリ上で実行できます。PostgreSQL では `Pool::postgresql(dsn)` を使います。同じ SQL を繰り返す場合は接続とプリペアドステートメントを再利用してください。[推論パイプライン](docs/database-inference.ko.md) では `run()` と `run_at()` で完了を待てます。
+
+```cpp
+#include <axon/db.hpp>
+
+int main() {
+    auto db = axon::db::Pool::sqlite(":memory:");
+    db.execute("CREATE TABLE samples(id INTEGER PRIMARY KEY, value REAL)");
+    db.execute_batch("INSERT INTO samples VALUES (:id, :value)", {{1, 21.5}, {2, 22.0}});
+    auto value = db.execute("SELECT value FROM samples WHERE id = :id", {{"id", 2}}).scalar<double>();
+    return value == 22.0 ? 0 : 1;
+}
+```
+
 - [`db::query_array()`](include/axon/db/array.hpp) は取得したデータをプールのブロックに書き込み、同じ領域を読み取り専用の FP64 配列として公開します。プールが枯渇すると行を読む前に `status::busy` を返します。
 - [`db::Worker`](include/axon/db/worker.hpp) は専用スレッドで書き込みを行います。周期タスクでは `try_submit()` で固定スロットに投入し、`try_take()` でコミット結果を確認します。
+
+DB と推論を有効にして `axon::db_inference` をリンクします。`auto result = app.run(cycle, std::chrono::milliseconds{50});` は受理後に期限を過ぎても完了を待ちます。`result && result->on_time()` は新しい結果の保存と受け取り確認が期限内に完了した場合にのみ真になります。配信状態が不明な場合は再送前に `ReceiptStore` で確認してください。
+
+[合成データによる CPU 試験](benchmarks/db/20261230/README.md) では、256 行 × 4 列の入力で毎秒 50 件の要求と 100 件のバックグラウンド書き込みを行い、準備済みの全件取得 → 差分取得の順で示しました。全体の時間は到着予定時刻から推論・保存を経て受け取り確認を記録するまでです。単位は ms です。
+
+| DB | 読み取り p50 | 全体 p50 | 全体 p99 |
+|---|---:|---:|---:|
+| PostgreSQL | 0.634 → 0.239 | 2.441 → 1.923 | 3.254 → 2.585 |
+| SQLite | 0.368 → 0.056 | 3.295 → 2.959 | 4.025 → 3.468 |
+
+どちらの DB も検証 1 回あたり 64 件で、自動選択に必要な 10,000 件に届かず、判定は `not_qualified` です。別の PostgreSQL 1,024 行の試験では差分取得で全体の p50 が増加しました。
 
 ### 転送経路
 
@@ -436,7 +486,7 @@ flowchart TD
 
 ## ビルド
 
-単独ビルドでは標準の Bulk 構成と軽量構成のどちらでも [CMake SDK](docs/packaging.ko.md) をインストールできます。SDK のみをインストールするには `cmake --install build --component sdk --prefix "$PWD/build/sdk"` を実行します。ソースから組み込む場合は、アプリケーションの `axon/` にリポジトリを配置し、上の例の `find_package` を次の 2 行に置き換えます。[統合ヘッダー](include/axon/axon.hpp) から有効なモジュールを利用できます。
+単独ビルドでは標準の Bulk 構成と軽量構成のどちらでも [CMake SDK](docs/packaging.ko.md) をインストールできます。`inference` プリセットの場合は `cmake --install build/inference --component sdk` で SDK を `build/inference/sdk` にインストールします。ソースから組み込む場合は、アプリケーションの `axon/` にリポジトリを配置し、上の例の `find_package` を次の 2 行に置き換えます。[統合ヘッダー](include/axon/axon.hpp) から有効なモジュールを利用できます。
 
 ```cmake
 set(AXON_WITH_BULK OFF)

@@ -2,6 +2,7 @@
 #include "inference_detail.hpp"
 #include "inference_arrivals.hpp"
 #include <axon/inference_session.hpp>
+#include <array>
 
 namespace axon::inference::detail {
 struct Machine {
@@ -26,6 +27,7 @@ struct Menu {
     std::vector<std::string> rejected;
 };
 Machine detect_machine(const Model&,const Goal&,bool cuda_only=false);
+std::string host_identity(const Model&);
 Menu enumerate(const Model&,const Goal&,const Machine&,bool cuda_only=false);
 struct Binding {
     std::string graph; // 64 lowercase hex AXIR digest
@@ -54,7 +56,7 @@ struct Prepared {
     std::optional<Engine> direct;
     std::unique_ptr<DeadlineService> worker;
     Shape output{};
-    std::size_t arena{}, storage{};
+    std::size_t arena{}, storage{}, prepare_arena{};
     std::uint64_t setup_ns{};
     Prepared(std::span<const std::byte>,const Candidate&,const Goal&,std::uint64_t admission,
              std::optional<std::span<const float>> references=std::nullopt);
@@ -66,7 +68,16 @@ struct Window {
     std::uint64_t horizon{};
     ArrivalStats foreground{}, background{};
     bool passed{};
+    // Foreground stage maxima over valid scheduled deliveries. The last
+    // two stage bounds remove only proven overlap with older tickets.
+    std::uint64_t max_submit_ns{}, max_queue_ns{}, max_service_ns{}, max_collect_ns{}, max_consume_ns{};
+    std::uint64_t max_dispatch_ns{}, max_unshared_collect_ns{}, reservation_ns{};
+    clock::time_point previous_finish_floor{}, previous_consumed{};
+    void observe_delivery(clock::time_point offered,clock::time_point published,
+                          const DeadlineCompletion&,clock::time_point taken,clock::time_point consumed);
 };
+bool prefer(const Goal&,const std::array<Window,2>&,const std::array<Window,2>&);
+bool drifted(const Saved&,const std::array<Window,2>&) noexcept;
 bool matches_reference(std::span<const float>,std::span<const float>) noexcept;
 struct Arrivals {
     std::uint64_t horizon{};
@@ -85,6 +96,7 @@ struct Decision {
     int device{-1};
     unsigned slots{};
     std::uint64_t admission{};
+    std::string key, selected;
     std::string json; // setup diagnostics object without closing brace
 };
 struct CudaReferences {
@@ -92,5 +104,6 @@ struct CudaReferences {
     std::span<const float> values;
 };
 Decision plan(const std::filesystem::path&, std::optional<std::span<const float>>, const Goal&,
-              std::optional<CudaReferences> external=std::nullopt);
+              std::optional<CudaReferences> external=std::nullopt,
+              std::optional<std::span<const float>> canaries=std::nullopt);
 } // namespace axon::inference::detail

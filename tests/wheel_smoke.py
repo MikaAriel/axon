@@ -51,6 +51,18 @@ class InstalledWheel(unittest.TestCase):
             view = axon_frames.FrameWriter(x.shape, x.dtype).read(fd)
         np.testing.assert_array_equal(plan(view), view @ view)
 
+    def test_prepare_product(self):
+        rt = axon.Runtime(device="cpu")
+        x = np.ones((4, 3), dtype=np.float32)
+        w = np.arange(6, dtype=x.dtype).reshape(3, 2)
+        product = rt.prepare_product(x, w)
+        named = rt.prepare(lambda frame, weights: frame @ weights, x, w, constants="weights")
+        reference = (2 * x) @ w
+        w.fill(0)
+        for plan in (product, named):
+            np.testing.assert_array_equal(plan(2 * x), reference)
+        self.assertTrue(callable(axon_export.export_model))
+
     def test_reused_cpu_buffers(self):
         for dtype in ("float32", "float64"):
             pool = axon.BufferPool(4096, slots=3)

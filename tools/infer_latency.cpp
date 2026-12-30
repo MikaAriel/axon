@@ -3,9 +3,10 @@
 #include <axon/inference_rt.hpp>
 #include <axon/task/thread.hpp>
 
+#include "inference_cli.hpp"
+
 #include <algorithm>
 #include <atomic>
-#include <charconv>
 #include <cmath>
 #include <fstream>
 #include <future>
@@ -30,57 +31,63 @@ struct Config {
     std::string bg_input, bg_output;
 };
 
+constexpr std::string_view usage=R"(usage: axon_infer_latency MODEL.axir INPUT.f32 OUTPUT.f32 [options]
+  Closed-loop benchmark. For fixed arrivals use axon_infer_session --help.
+  Use new output files. Results include the host checksum.
+
+  --device cpu|cuda:N   Default cpu. Check GPU reservations and idleness first.
+  --samples N           Timed requests (default 2000)
+  --warmup N            Untimed requests (default 50)
+  --deadline-ns N       Deadline in nanoseconds (default 100000)
+  --service [--queue N] [--admission-ns N]
+  --mixed BG_INPUT.f32 BG_OUTPUT.f32 [--background-period-ns N]
+  --payload-sha256 HEX
+CUDA
+  --lanes  --latency-sms N  --latency-polls N  --bulk-polls N
+  --chunk-bytes N  --chunks-per-wait N  --device-bytes N  --pinned-bytes N
+  --blas-lt [--lt-slot N --lt-workspace-mib N]  --replay
+)";
+
 Config parse(int argc, char** argv) {
-    if (argc<4) throw std::invalid_argument("usage: axon_infer_latency MODEL INPUT.f32 OUTPUT.f32 [options]");
+    if (argc<4) throw std::invalid_argument(std::string(usage));
     Config c;
     auto& o=c.engine;
-    for (int i=4; i<argc; ++i) {
-        std::string_view arg=argv[i];
-        auto number=[&](int lo, int hi) {
-            if (++i>=argc) throw std::invalid_argument("missing option value");
-            std::string_view text=argv[i];
-            int v{};
-            auto end=text.data()+text.size();
-            auto parsed=std::from_chars(text.data(),end,v);
-            if (parsed.ptr!=end || parsed.ec!=std::errc{} || v<lo || v>hi)
-                throw std::invalid_argument("invalid latency option value");
-            return v;
-        };
-        if (arg=="--service") c.service=true;
-        else if (arg=="--samples") c.samples=number(1,1000000);
-        else if (arg=="--warmup") c.warmup=number(0,100000);
-        else if (arg=="--queue") c.slots=number(1,256);
-        else if (arg=="--deadline-ns") c.deadline=Ns(number(1,1000000000));
-        else if (arg=="--admission-ns") c.admission=number(0,1000000000);
-        else if (arg=="--mixed" && i+2<argc) {
+    cli::Arguments args(argc,argv,4);
+    while (args.next()) {
+        const auto key=args.key();
+        if (args.flag("--service")) c.service=true;
+        else if (key=="--samples") c.samples=args.number(1,1000000);
+        else if (key=="--warmup") c.warmup=args.number(0,100000);
+        else if (key=="--queue") c.slots=args.number(1,256);
+        else if (key=="--deadline-ns") c.deadline=Ns(args.number(1,1000000000));
+        else if (key=="--admission-ns") c.admission=args.number(0,1000000000);
+        else if (key=="--mixed") {
             o.background=true;
-            c.bg_input=argv[++i];
-            c.bg_output=argv[++i];
-        } else if (arg=="--background-period-ns") c.period=Ns(number(0,1000000000));
-        else if (arg=="--device") o.device=number(-1,1023);
-        else if (arg=="--payload-sha256" && i+1<argc) {
-            const std::string_view hash=argv[++i];
-            if (hash.size()!=64 || hash.find_first_not_of("0123456789abcdef")!=std::string_view::npos)
-                throw std::invalid_argument("invalid payload hash option");
-            o.expected_payload_sha256=hash;
-        }
-        else if (arg=="--lanes") o.lanes=true;
-        else if (arg=="--blas-lt") o.flags=axon::cuda_options::blas_lt;
-        else if (arg=="--lt-slot") o.lt_slot=number(0,8);
-        else if (arg=="--lt-workspace-mib") o.lt_workspace_mib=number(-1,32);
-        else if (arg=="--replay") o.replay=true;
-        else if (arg=="--latency-sms") o.latency_sms=number(0,65535);
-        else if (arg=="--latency-polls") o.latency_polls=number(-1,256);
-        else if (arg=="--bulk-polls") o.bulk_polls=number(-1,256);
-        else if (arg=="--chunk-bytes") o.chunk_bytes=number(0,INT_MAX);
-        else if (arg=="--chunks-per-wait") o.chunks_per_wait=number(1,64);
-        else if (arg=="--device-bytes") o.device_bytes=number(0,INT_MAX);
-        else if (arg=="--pinned-bytes") o.pinned_bytes=number(0,INT_MAX);
-        else throw std::invalid_argument("unknown latency option");
+            c.bg_input=args.value();
+            c.bg_output=args.value();
+        } else if (key=="--background-period-ns") c.period=Ns(args.number(0,1000000000));
+        else if (key=="--device") o.device=args.device(1023);
+        else if (key=="--payload-sha256") o.expected_payload_sha256=args.digest();
+        else if (args.flag("--lanes")) o.lanes=true;
+        else if (args.flag("--blas-lt")) o.flags=axon::cuda_options::blas_lt;
+        else if (key=="--lt-slot") o.lt_slot=args.number(0,8);
+        else if (key=="--lt-workspace-mib") o.lt_workspace_mib=args.number(-1,32);
+        else if (args.flag("--replay")) o.replay=true;
+        else if (key=="--latency-sms") o.latency_sms=args.number(0,65535);
+        else if (key=="--latency-polls") o.latency_polls=args.number(-1,256);
+        else if (key=="--bulk-polls") o.bulk_polls=args.number(-1,256);
+        else if (key=="--chunk-bytes") o.chunk_bytes=args.number(0,INT_MAX);
+        else if (key=="--chunks-per-wait") o.chunks_per_wait=args.number(1,64);
+        else if (key=="--device-bytes") o.device_bytes=args.number(0,INT_MAX);
+        else if (key=="--pinned-bytes") o.pinned_bytes=args.number(0,INT_MAX);
+        else args.unknown();
     }
-    if ((!c.service && (c.slots!=1 || c.admission)) || (c.service && o.replay) ||
-        (!o.background && c.period.count()))
-        throw std::invalid_argument("incompatible latency options");
+    if (!c.service && (c.slots!=1 || c.admission))
+        throw std::invalid_argument("options --queue and --admission-ns require --service");
+    if (c.service && o.replay)
+        throw std::invalid_argument("option --replay conflicts with --service");
+    if (!o.background && c.period.count())
+        throw std::invalid_argument("option --background-period-ns requires --mixed");
     if (std::filesystem::exists(argv[3]) || (o.background &&
         (std::filesystem::exists(c.bg_output) || std::filesystem::weakly_canonical(argv[3])==
                                                  std::filesystem::weakly_canonical(c.bg_output))))
@@ -202,6 +209,10 @@ void exercise(const Config& c, Engine& engine, DeadlineService* service, const B
 } // namespace
 
 int main(int argc, char** argv) try {
+    if (cli::help(argc,argv)) {
+        std::cout << usage;
+        return 0;
+    }
     const auto c=parse(argc,argv);
     const auto cpus=axon::task::allowed_cpus();
     const int producer=cpus.at(0), worker=cpus.size()>1 ? cpus[1] : producer;

@@ -42,6 +42,12 @@ struct DeadlineCompletion {
     // Preserve the outcome independently of execution crossing the deadline
     // or a cancellation with uncertain delivery. Check observation time too.
     bool late, uncertain;
+    // Dispatch starts no earlier than this host-side attempt to enqueue.
+    clock::time_point publish_begin{};
+    // Submission to collection for DeadlineService. Session includes producer
+    // lag from try_submit_at and any try_consume application callback.
+    std::uint64_t elapsed_ns{};
+    bool delivery_late{};
 };
 
 // Construct on the sole producer thread outside a deadline. try_submit copies

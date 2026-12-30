@@ -7,6 +7,8 @@
 #include <iostream>
 #include <stdexcept>
 #include <type_traits>
+#include <utility>
+#include <vector>
 using namespace axon;
 #define CHECK(x) do { if (!(x)) throw std::runtime_error(#x); } while (false)
 template<class F> void rejected(F fn) {
@@ -27,6 +29,12 @@ void selection_policy() {
     CHECK(select_device(2,cpu,{0,80,80},1,-1)==2);
     CHECK(select_device(2,cpu,{0,124,124},1,2)==2);
     CHECK(select_device(2,cpu,{0,125,125},1,2)==-1);
+    CHECK(detail::confirm_device(2,2,-2)==2);
+    CHECK(detail::confirm_device(2,-1,-2)==-1);
+    CHECK(detail::confirm_device(-1,2,-2)==-1);
+    CHECK(detail::confirm_device(2,-1,-1)==-1);
+    CHECK(detail::confirm_device(-1,2,2)==2);
+    CHECK(detail::confirm_device(-1,-1,2)==-1);
     const DeviceFeedback::Clock::time_point now{};
     DeviceFeedback slow(now,100,200);
     for (auto ns : {210,220,190,230,240}) slow.observe(ns);
@@ -36,6 +44,24 @@ void selection_policy() {
     DeviceFeedback current(now,100,100);
     for (int i=0;i<10;++i) current.observe(149);
     CHECK(!current.due(now+29s) && current.due(now+30s));
+}
+
+template<class T> void calibration_samples() {
+    std::array<T,4> control{1,2,3,4}, result=control;
+    const auto sample=detail::measure_device_call<T>(result,[&] {
+        for (T value : result) CHECK(std::isnan(value));
+        result=control;
+    });
+    CHECK(sample.consumed_ns>=sample.execution_ns);
+    CHECK(detail::device_results_match<T>(control,result));
+    std::swap(result[1],result[3]); // same checksum, wrong elements
+    CHECK(!detail::device_results_match<T>(control,result));
+    detail::measure_device_call<T>(result,[&] { std::copy_n(control.begin(),3,result.begin()); });
+    CHECK(!detail::device_results_match<T>(control,result));
+    CHECK(!detail::device_results_match<T>(result,result));
+    result.back()=std::numeric_limits<T>::infinity();
+    CHECK(!detail::device_results_match<T>(result,result));
+    CHECK(!detail::device_results_match<T>(control,std::span(control).first(3)));
 }
 
 void calibration_guards() {
@@ -68,6 +94,9 @@ void calibration_guards() {
     TuningCosts cost{100,40,0};
     auto unknown=ctx.prepare_tuned(o,input,{},output,cost);
     CHECK(unknown.device()==ArrayOptions::cpu);
+    CHECK(unknown.diagnostics().contains(R"("placement_evidence":"cost_estimate")"));
+    CHECK(!unknown.diagnostics().contains("validation_rounds"));
+    CHECK(ctx.prepare(o,input,{},output).diagnostics().contains(R"("placement_evidence":"host_default")"));
     CHECK(unknown.diagnostics().contains(R"("calibration_action":"cost_unknown")"));
     cost.transfer_ns=61;
     auto skipped=ctx.prepare_tuned(o,input,{},output,cost);
@@ -153,6 +182,40 @@ void write_leases(const ArrayContext& ctx, const ArrayContext& other) {
     *static_cast<float*>(lease.data())=1;
     lease.commit();
     CHECK(weak.expired());
+}
+
+template<class R> concept CanBorrowHost = requires(const ArrayContext& ctx, R&& r) {
+    ctx.borrow_host(std::forward<R>(r));
+};
+template<class R> concept CanViewMatrix = requires(R&& r) {
+    math::matrix(std::forward<R>(r), 1);
+};
+static_assert(!CanBorrowHost<std::vector<float>> && !CanViewMatrix<std::vector<float>>);
+static_assert(!CanBorrowHost<std::array<double,2>> && !CanViewMatrix<std::array<double,2>>);
+static_assert(!CanBorrowHost<std::vector<int>&> && !CanViewMatrix<volatile float(&)[2]>);
+
+template<class T> void host_arrays(const ArrayContext& ctx) {
+    const std::vector<T> weights{1,2,3,4,5,6};
+    const T x[]{1,2,3};
+    std::array<T,2> y{};
+    auto a=ctx.borrow_host(weights,3);
+    auto in=ctx.borrow_host(std::span{x});
+    auto out=ctx.borrow_host(y);
+    const auto& d=a.descriptor();
+    CHECK(d.data==weights.data() && d.rows==2 && d.columns==3 && d.stride==3);
+    CHECK(d.precision==sizeof(T)*8 && !d.writable && !in.descriptor().writable);
+    CHECK(out.descriptor().writable && out.descriptor().columns==1);
+    int status;
+    CHECK(!a.try_write(status) && status==AXON_BAD_LAYOUT);
+    ctx.prepare_gemv(a,in,out).execute(a,in,out);
+    CHECK(y[0]==14 && y[1]==32 && out.generation()==1);
+    auto owned=ctx.empty_host<T>(2,3);
+    ctx.copy(a,owned);
+    CHECK(owned.try_host_view().size()==weights.size()*sizeof(T) && owned.generation()==1);
+    rejected([&]{ ctx.copy(owned,a); });
+    rejected([&]{ (void)ctx.empty_host<T>(SIZE_MAX,2); });
+    try { (void)ctx.borrow_host(weights,4); CHECK(false); }
+    catch (const std::invalid_argument&) {}
 }
 
 template<class T> void exercise(ArrayContext& ctx) {
@@ -251,6 +314,8 @@ template<class T> void exercise(ArrayContext& ctx) {
 }
 int main() try {
     selection_policy();
+    calibration_samples<float>();
+    calibration_samples<double>();
     calibration_guards();
     auto budget=std::make_shared<memory::MemoryBudget>(1024*1024);
     RuntimeOptions options;
@@ -262,6 +327,8 @@ int main() try {
     auto ctx=rt.arrays();
     auto baseline=budget->stats().reserved_bytes;
     write_leases(ctx,rt.arrays());
+    host_arrays<float>(ctx);
+    host_arrays<double>(ctx);
     exercise<float>(ctx);
     exercise<double>(ctx);
     CHECK(budget->stats().reserved_bytes==baseline);

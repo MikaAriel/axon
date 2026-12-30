@@ -33,7 +33,8 @@ Machine gpu() {
 }
 Menu menu(const Model& m,const Goal& g,const Machine& h) {
     auto result=enumerate(m,g,h);
-    check(result.candidates.size()<=16);
+    const auto cpu=std::ranges::count_if(result.candidates,[](auto& c){ return c.options.device<0; });
+    check(cpu<=16 && result.candidates.size()-cpu<=16);
     std::set<std::string> names;
     for (auto& c:result.candidates) {
         check(c.options.expected_payload_sha256==m.digest);
@@ -80,7 +81,15 @@ int main() {
         check(cpu_only(fallback) && !fallback.rejected.empty());
         check(any(fallback,[](auto& c){ return c.options.cpu_threads==2 && c.options.cpu_tile_rows==168; }));
         check(!any(fallback,[](auto& c){ return c.options.cpu_threads>2; }));
+        host.cuda=true;
+        const auto together=menu(tall,cpu,host);
+        check(any(together,[](auto& c){return c.options.device==0;}));
+        for (const auto& c:fallback.candidates)
+            check(any(together,[&](auto& v){ return c.name==v.name; }));
+        check(!any(enumerate(tall,cpu,host,true),[](auto& c){ return c.options.device<0; }));
         cpu.require_split=true;
+        check(!any(menu(tall,cpu,host),[](auto& c){return c.options.device<0;}));
+        host.cuda=false;
         check(menu(tall,cpu,host).candidates.empty());
         cpu.require_split=false;
         cpu.affinity=true;
@@ -90,6 +99,10 @@ int main() {
         host.host.cpus.resize(16);
         cpu.cpu_threads=16;
         check(any(menu(tall,cpu,host),[](auto& c){return c.options.cpu_threads==16 && c.slots==1;}));
+        host.cuda=true;
+        const auto many=menu(tall,cpu,host);
+        check(many.candidates.size()>16 && any(many,[](auto& c){ return c.options.cpu_threads==16; }));
+        check(any(many,[](auto& c){ return c.options.latency_sms==16; }));
         cpu.background=true;
         check(!any(menu(tall,cpu,host),[](auto& c){return c.options.cpu_tile_rows;}));
     }

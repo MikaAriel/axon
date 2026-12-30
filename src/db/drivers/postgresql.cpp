@@ -1,7 +1,10 @@
-#include <axon/db/driver.hpp>
+#include <axon/db/trace.hpp>
+#include "../decode.hpp"
 #include <libpq-fe.h>
 
+#include <bit>
 #include <cerrno>
+#include <exception>
 #include <climits>
 #include <poll.h>
 
@@ -109,6 +112,10 @@ public:
         if (!conn_ || PQstatus(conn_.get()) != CONNECTION_OK)
             throw Error("PostgreSQL connection failed", {}, ErrorCode::connection);
     }
+    void discard() noexcept {
+        dead = true;
+        conn_.reset();
+    }
     PGconn* db() const {
         if (dead || PQstatus(conn_.get()) != CONNECTION_OK)
             throw Error("PostgreSQL connection unavailable", {}, ErrorCode::connection);
@@ -179,9 +186,137 @@ public:
     }
 };
 
-class PgStatement final : public Prepared {
+// Unaligned binary fields use network byte order. Accept only the declared
+// wire widths of int2, int4, int8, float4 and float8. Never parse text cells.
+template <class T> T binary(PGresult* r, int column) {
+    if (PQgetlength(r, 0, column) != static_cast<int>(sizeof(T)))
+        detail::invalid_batch("NULL or invalid PostgreSQL binary field length");
+    auto p = reinterpret_cast<const unsigned char*>(PQgetvalue(r, 0, column));
+    using Word = std::conditional_t<sizeof(T) == 8, std::uint64_t,
+                    std::conditional_t<sizeof(T) == 4, std::uint32_t, std::uint16_t>>;
+    Word bits{};
+    for (std::size_t i = 0; i < sizeof(T); ++i)
+        bits = static_cast<Word>((bits << 8) | p[i]);
+    return std::bit_cast<T>(bits);
+}
+
+std::int64_t integer(PGresult* r, int column, Oid type) {
+    switch (type) {
+    case 21: return binary<std::int16_t>(r, column);
+    case 23: return binary<std::int32_t>(r, column);
+    case 20: return binary<std::int64_t>(r, column);
+    default: detail::invalid_batch("PostgreSQL batch requires integer keys and numeric features");
+    }
+}
+
+void decode_row(PGresult* r, const BatchView& out, std::size_t row) {
+    trace::Timer decode(trace::Stage::decode);
+    const auto keys = out.key_columns();
+    if (row >= out.rows) detail::invalid_batch("too many PostgreSQL rows");
+    if (PQntuples(r) != 1 || PQnfields(r) != static_cast<int>(keys + out.columns))
+        detail::invalid_batch("PostgreSQL batch column count mismatch");
+    if (!row) {
+        for (int j = 0; j < PQnfields(r); ++j) {
+            if (PQfformat(r, j) != 1) detail::invalid_batch("expected PostgreSQL binary results");
+            if (!out.names.empty() && (!PQfname(r, j) || out.names[j] != PQfname(r, j)))
+                detail::invalid_batch("PostgreSQL column name mismatch");
+        }
+    }
+    for (std::size_t j = 0; j < keys; ++j) {
+        const int k = static_cast<int>(j);
+        if (integer(r, k, PQftype(r, k)) != out.expected_keys[row * keys + j])
+            detail::invalid_batch("PostgreSQL batch key mismatch");
+    }
+    auto dst = out.values.data() + row * out.pitch();
+    for (std::size_t j = 0; j < out.columns; ++j) {
+        const int k = static_cast<int>(keys + j);
+        const auto type = PQftype(r, k);
+        if (type == 700)
+            dst[j] = detail::feature(binary<float>(r, k));
+        else if (type == 701)
+            dst[j] = detail::feature(binary<double>(r, k));
+        else
+            dst[j] = static_cast<float>(integer(r, k, type));
+    }
+}
+
+// Flush and consume together, also when the server sends a reply before
+// the request is fully flushed. Only libpq touches its (possibly TLS) socket.
+Reply next_reply(PGconn* c) {
+    for (;;) {
+        int timeout = trace::poll_timeout_ms();
+        if (timeout == 0) throw Error("PostgreSQL read deadline expired", {}, ErrorCode::timeout);
+        const int flush = PQflush(c);
+        if (flush < 0) throw Error("PostgreSQL flush failed", {}, ErrorCode::connection);
+        if (!flush && !PQisBusy(c)) return own(PQgetResult(c));
+        pollfd fd{PQsocket(c), static_cast<short>(POLLIN | (flush ? POLLOUT : 0)), 0};
+        if (fd.fd < 0) throw Error("PostgreSQL socket unavailable", {}, ErrorCode::connection);
+        const int rc = ::poll(&fd, 1, timeout);
+        if (rc == 0 || (rc < 0 && errno == EINTR)) continue;
+        if (rc < 0 || (fd.revents & POLLNVAL))
+            throw Error("PostgreSQL poll failed", {}, ErrorCode::connection);
+        if ((fd.revents & (POLLIN | POLLERR | POLLHUP)) && !PQconsumeInput(c))
+            throw Error("PostgreSQL receive failed", {}, ErrorCode::connection);
+    }
+}
+
+class PgStatement final : public BatchPrepared {
     Pg& session;
     std::string name, drop;
+
+    void read_into(std::span<const Value> args, const BatchView& out) override {
+        Arguments p(args);
+        auto c = session.db();
+        std::size_t rows = 0;
+        std::exception_ptr invalid;
+        std::optional<Error> error;
+        bool complete = false;
+        detail::check_read_deadline();
+        try {
+            if (PQsetnonblocking(c, 1) != 0 ||
+                !PQsendQueryPrepared(c, name.c_str(), p.count, p.values.data(),
+                                     p.lengths.data(), p.formats.data(), 1) ||
+                !PQsetSingleRowMode(c))
+                throw Error("PostgreSQL binary stream unavailable", {}, ErrorCode::connection);
+            while (auto r = next_reply(c)) {
+                if (complete || error)
+                    throw Error("unexpected PostgreSQL result", {}, ErrorCode::connection);
+                switch (PQresultStatus(r.get())) {
+                case PGRES_SINGLE_TUPLE:
+                    // Even a client-side validation error must drain the
+                    // remaining replies before this lease can be reused.
+                    if (!invalid) {
+                        try {
+                            decode_row(r.get(), out, rows);
+                            ++rows;
+                        } catch (...) {
+                            invalid = std::current_exception();
+                        }
+                    }
+                    break;
+                case PGRES_TUPLES_OK:
+                    complete = true;
+                    break;
+                case PGRES_FATAL_ERROR:
+                    error = failure(r.get());
+                    break;
+                default:
+                    throw Error("invalid PostgreSQL stream status", {}, ErrorCode::connection);
+                }
+            }
+            if ((!complete && !error) || PQstatus(c) != CONNECTION_OK || PQsetnonblocking(c, 0) != 0)
+                throw Error("incomplete PostgreSQL binary stream", {}, ErrorCode::connection);
+        } catch (...) {
+            // Includes an in-flight timeout. Closing the transport cannot
+            // certify cancellation on the server. Never pool this session.
+            session.discard();
+            throw;
+        }
+        if (error) throw *error;
+        session.status();
+        if (invalid) std::rethrow_exception(invalid);
+        if (rows != out.rows) detail::invalid_batch("too few PostgreSQL rows");
+    }
 
 public:
     PgStatement(Pg& owner, std::string_view sql)
@@ -229,6 +364,8 @@ public:
             auto require = [](bool ok) {
                 if (!ok) throw Error("PostgreSQL pipeline interrupted", {}, ErrorCode::unknown);
             };
+            if (trace::poll_timeout_ms() == 0)
+                throw Error("pipeline expired before send", {}, ErrorCode::timeout);
             try {
                 std::size_t replies = end - start;
                 bool separator = false;
@@ -239,7 +376,9 @@ public:
                                                 p.formats.data(), 0));
                 }
                 require(PQpipelineSync(c));
+                if (auto* sample = trace::detail::current) ++sample->pipeline_syncs;
                 for (;;) {
+                    require(trace::poll_timeout_ms() != 0);
                     const int flush = PQflush(c);
                     require(flush >= 0);
                     if (flush || PQisBusy(c)) {
@@ -247,7 +386,9 @@ public:
                         require(fd.fd >= 0);
                         int rc;
                         do {
-                            rc = ::poll(&fd, 1, -1);
+                            const int timeout = trace::poll_timeout_ms();
+                            require(timeout != 0);
+                            rc = ::poll(&fd, 1, timeout);
                         } while (rc < 0 && errno == EINTR);
                         require(rc > 0 && !(fd.revents & POLLNVAL));
                         if (fd.revents & (POLLIN | POLLERR | POLLHUP)) require(PQconsumeInput(c));

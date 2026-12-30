@@ -28,6 +28,7 @@
   <a href="#模型推理与内存复用">模型推理</a> ·
   <a href="#cuda-数据传输">CUDA</a> ·
   <a href="#协同计算与分布式执行">协同计算与分布式执行</a> ·
+  <a href="#数据库">数据库</a> ·
   <a href="#构建">构建</a> ·
   <a href="#已测试的硬件">硬件</a> ·
   <a href="#运行配置与性能档案">性能档案</a>
@@ -44,7 +45,7 @@
 
 | 应用场景 | 推荐 API | 复用的资源 |
 |---|---|---|
-| 每次用新的 NumPy 数组计算同一表达式 | [`rt.prepare(lambda x, w: x @ w, …)`](#python-与-numpy-集成) | 运算顺序、工作区、指定的常量 |
+| 将相同权重应用于每次传入的 NumPy 数组 | [`rt.prepare_product(x, w)`](#python-与-numpy-集成) | 权重副本、工作区、输出数组 |
 | 在固定数组中仅更新输入值 | [`rt.prepare_matmul`](#固定缓冲区与-fft)、`rt.prepare_chain` | 输入输出绑定、中间缓冲区 |
 | 用 C++ 执行静态 FP32 模型 | [推理 SDK 用法](#模型推理与内存复用) · [转换为 AXIR](docs/inference.md) | 常驻权重、最后一次读取后可复用的工作区 |
 | 按延迟目标选择执行路径 | [`Session` 的准备与验证](docs/inference-session.ko.md) · [资源与截止时间管理](docs/inference-latency.ko.md) | 设备性能档案、固定槽位 |
@@ -52,6 +53,8 @@
 | 在 C++ 中按周期处理帧 | [`Runtime::prepare_gemv`](#cpp-sdk)、[`SlotWorker`](docs/rt-slots.ko.md) | 数值计算计划、固定槽位、内存池 |
 | 让权重常驻 GPU，每次更换输入 | [`rt.prepare_cuda_slots`](#cuda-数据传输) | GPU 数组、传输缓冲区、执行流 |
 | 在进程或服务器之间传递请求 | [`Peer`、`Server`](#传输路径) | 请求槽位和通信通道 |
+| 读取单个值或批量写入 | [`db::Pool`](#数据库) 的 `execute()` 和 `execute_batch()` | 连接池 |
+| 从数据库读取输入并确认推理结果已被消费 | [`db::InferencePipeline`](docs/database-inference.ko.md) | 预处理语句、FP32 输入缓冲区和推理会话 |
 | 将周期任务中的数据库写入交给专用线程 | [`db::Worker`](#数据库) | 固定槽位和数据库连接 |
 
 ### 安装 Python 包
@@ -74,14 +77,13 @@ python -m pip check
 <details>
 <summary>从安装 CPU SDK 到运行矩阵向量乘法</summary>
 
-在 Linux 上使用 CMake 3.20 或更高版本，以及支持 C++23 的编译器和标准库。在 AXON 仓库根目录运行以下命令，将无需 gRPC 的 CPU 版 SDK 安装到 `build/sdk`，并查看可用的 CPU 和指令集。
+在 Linux 上准备 CMake 3.20 或更高版本、Make，以及支持 C++23 的编译器和标准库。在仓库根目录运行以下命令，将 CPU 版 SDK 安装到 `build/cpu/sdk`，并查看可用的 CPU 和指令集。`cpu` 预设使用 Unix Makefiles，无需 gRPC。
 
 ```bash
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
-  -DAXON_WITH_BULK=OFF -DBUILD_TESTING=OFF -DCMAKE_INSTALL_LIBDIR=lib
-cmake --build build --parallel 2
-cmake --install build --prefix "$PWD/build/sdk"
-./build/sdk/bin/axon_profile --inspect
+cmake --preset cpu
+cmake --build --preset cpu
+cmake --install build/cpu --component sdk
+./build/cpu/sdk/bin/axon_profile --inspect
 mkdir -p build/example
 ```
 
@@ -102,12 +104,11 @@ target_link_libraries(axon_demo PRIVATE axon::axon)
 #include <cstdio>
 
 int main() {
-    axon::Runtime runtime({.profile = axon::Profile::embedded, .numeric_only = true});
-    runtime.initialize();
+    auto runtime = axon::Runtime::start({.profile = axon::Profile::embedded, .numeric_only = true});
 
     const float a[]{1, 2, 3, 4, 5, 6}, x[]{1, 2, 3};
     float y[2]{};
-    const axon::math::MatrixView<float> matrix{a, 2, 3};
+    const auto matrix = axon::math::matrix(a, 3);
     auto plan = runtime.prepare_gemv(matrix, x, y);
     if (plan.execute(matrix, x, y) != AXON_OK) return 1;
     std::printf("%g %g\n", y[0], y[1]);
@@ -118,12 +119,14 @@ int main() {
 
 ```bash
 cmake -S build/example -B build/demo -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_PREFIX_PATH="$PWD/build/sdk"
+  -DCMAKE_PREFIX_PATH="$PWD/build/cpu/sdk"
 cmake --build build/demo --parallel 2
 ./build/demo/axon_demo
 ```
 
-矩阵尺寸和内存布局相同时，可以复用 `plan`。`numeric_only` 会跳过整数运算校准和 oneTBB 初始化。如需并行执行批处理，请省略此选项。
+`Runtime::start` 返回已初始化的运行时。`math::matrix(a, 3)` 将连续存储的元素按 3 列排列，自动推算行数。矩阵尺寸和内存布局相同时，可以复用 `plan`。`numeric_only` 会跳过整数运算校准和 oneTBB 初始化。如需并行执行批处理，请省略此选项。
+
+使用数组 API 时，先调用 `auto ctx = runtime.arrays();`。通过 `ctx.borrow_host(a, 3)` 可直接引用现有数组，无需复制。`ctx.empty_host<float>(2)` 则分配一个含两个元素的列向量。在所有切片使用完毕之前，须保持原数组有效且地址不变。
 
 </details>
 
@@ -138,18 +141,18 @@ import numpy as np
 rt = axon.Runtime(device="cpu")
 x = np.ones((256, 3), dtype=np.float32)
 w = np.array([[1], [2], [3]], dtype=x.dtype)
-out = np.empty((256, 1), dtype=x.dtype)
-plan = rt.prepare(lambda x, w: x @ w, x, w, constants=(1,), expected_calls=1000)
+plan = rt.prepare_product(x, w, expected_calls=1000)
 
 for frame in (x, 2 * x):
-    plan(frame, out=out)
-    print(out[0, 0])  # 6.0, 12.0
+    print(plan(frame)[0, 0])  # 6.0, 12.0
 ```
 
-- `constants=(1,)` 在准备时复制第二个参数的值。如果权重也会变化，请省略此选项，改用 `plan(frame, w, out=out)` 调用。`expected_calls` 指定预计调用次数，供选择执行路径时参考。
+- `prepare_product` 在准备时复制权重 `w`，之后修改原数组不会影响计算结果。`expected_calls` 指定预计调用次数，供选择执行路径时参考。
+- `plan(frame)` 会复用默认输出数组。若要保留结果，可以用 `out = np.empty((256, 1), dtype=x.dtype)` 分配独立数组，再调用 `plan(frame, out=out)`。
+- 使用表达式时，也可通过 `rt.prepare(lambda frame, weights: frame @ weights, x, w, constants="weights")` 固定权重。`constants=(1,)` 同样指定第二个参数。如果每次都要更换权重，准备计划时省略 `constants`，执行时调用 `plan(frame, w)`。
 - `prepare` 支持从左到右求值的二维矩阵乘法表达式。在 CPU 上，C++ 先检查形状、数据类型、内存对齐和输出写权限，然后释放 GIL 执行计算。此接口不编译任意 Python 函数。
 - 请使用按要求对齐、采用本机字节序且按 C 顺序连续存储的 `float32` 或 `float64` 数组。表达式接口仅将与输出重叠的可变输入复制到工作区。可通过 `plan.transfer_stats["last_snapshot_bytes"]` 查看复制的字节数。
-- 省略 `out` 时，下次调用会覆盖默认输出。执行期间请勿修改或释放数组。并发调用时，请为每个调用分别准备计划和输出。
+- 执行期间请勿修改或释放数组。并发调用时，请为每个调用分别准备计划和输出。
 
 [输入输出约定](docs/python-boundary.ko.md) · [自动选择设备](docs/automatic-runtime.ko.md) · [直接写入帧](docs/cpu-frames.ko.md)
 
@@ -265,7 +268,7 @@ Python 的默认设置为 `device="cpu"` 和 `policy="auto"`。还可以将[执�
 
 ### 每次接收新数组的 CPU 调用
 
-第一个示例中的 `rt.prepare(lambda x, w: x @ w, …)` 负责准备表达式和缓冲区。[运行时表达式缓存](python/_axon_runtime.py)只记录操作数顺序。权重副本、默认输出和用于保留输入的空间均由计划持有。 准备时还会将示例输入 `x` 复制到预留的槽位。下图中的条件复制适用于之后的每次调用。
+第一个示例中的 `rt.prepare_product(x, w, expected_calls=1000)` 按参数顺序执行矩阵乘法，无需解析表达式。`rt.prepare(fn, …)` 使用的[运行时表达式缓存](python/_axon_runtime.py)只记录操作数顺序。这两种方式都由计划持有权重副本、默认输出和输入暂存区。准备时还会将示例输入 `x` 复制到预留的槽位。下图中的条件复制适用于之后的每次调用。
 
 ```mermaid
 sequenceDiagram
@@ -273,11 +276,12 @@ sequenceDiagram
     participant Plan as Runtime / plan
     participant Mem as CPU buffers
     participant Op as C++ kernel
-    App->>Plan: prepare(fn, x, w, constants=(1,))
+    App->>Plan: prepare_product(x, w, expected_calls=1000)
     Plan->>Mem: copy x and w, reserve default out
     Plan->>Op: bind product
     loop per frame
-        App->>Plan: plan(frame, out=out)
+        App->>Plan: plan(frame)
+        Plan->>Plan: use default out unless out= supplied
         Plan->>Plan: busy, shape, dtype, strides, access
         alt frame overlaps out
             Plan->>Mem: memcpy frame to input slot
@@ -329,18 +333,39 @@ out[8]    ←  storeu(s2)
 
 将可信的 `torch.export` 模型[转换为 AXIR](docs/inference.md#run-a-synthetic-model) 后，运行时无需 Python 或 PyTorch。推理模块支持固定形状的 FP32 模型，不支持训练和动态形状，遇到不支持的算子会拒绝加载。
 
-安装 OpenSSL 开发头文件后，在仓库根目录构建 CPU 版 SDK。下面的命令使用上方链接中的合成模型 `demo.axir` 和输入 `input.f32`。请指定尚不存在的输出文件。
+安装 OpenSSL 开发头文件后，在仓库根目录构建 CPU 版推理工具。转换合成模型需要 PyTorch 和 NumPy。请向 `export_model` 传入已调用 `.eval()` 的可信 CPU 模型，以及一个在 CPU 上连续存储的二维 FP32 输入矩阵。[转换含高维中间张量的模型](docs/inference.md#packed-tensor-graphs)时可指定 `packed=True`。请使用尚不存在的输出文件。
 
 ```sh
-cmake -S . -B build-infer -DCMAKE_BUILD_TYPE=Release -DAXON_WITH_BULK=OFF -DAXON_WITH_INFERENCE=ON
-cmake --build build-infer --parallel 2
-cmake --install build-infer --prefix "$PWD/sdk" --component sdk
-sdk/bin/axon_infer_session demo.axir input.f32 result.f32 --device cpu --cpu-threads 2 --mode latency
-sdk/bin/axon_infer_session demo.axir input.f32 strict.f32 --device cpu --mode strict \
-  --deadline-us 10000 --period-us 2000 --concurrency 2 --burst 2 --async
+cmake --preset inference
+cmake --build --preset inference
+
+root=$PWD
+(
+  cd "$(mktemp -d)" || exit 1
+  PYTHONPATH="$root/python" python3 - <<'PY'
+import torch
+from axon_export import export_model
+
+torch.manual_seed(5)
+model = torch.nn.Sequential(torch.nn.Linear(16, 32), torch.nn.SiLU(),
+                            torch.nn.Linear(32, 8)).eval()
+x = torch.randn(4, 16)
+export_model(model, x, "demo.axir")
+x.numpy().astype("<f4").tofile("input.f32")
+PY
+
+  "$root/build/inference/axon_infer" demo.axir input.f32 output.f32 --device cpu --warmup 5 --repeats 100
+  "$root/build/inference/axon_infer_session" demo.axir input.f32 result.f32 --device cpu --cpu-threads 2 --mode latency
+  "$root/build/inference/axon_infer_session" demo.axir input.f32 strict.f32 --device cpu --mode strict \
+    --deadline-us 10000 --period-us 2000 --concurrency 2 --burst 2 --async
+)
 ```
 
 C++ 应用链接 `axon::inference` 后，可通过 `Engine::load` 加载模型并反复调用 `run`。如需自动选择路径，使用 `Session::prepare`。`latency` 优先考虑延迟，`throughput` 优先考虑吞吐量，`strict` 根据截止前的剩余时间限制请求准入。`Session::explain()` 以 JSON 返回选中和排除各条路径的原因。
+
+使用 [`axon::inference` 的 Session API](include/axon/inference_session.hpp) 时，声明 `using namespace std::chrono_literals;` 后，可用 `auto session = axon::inference::Session::prepare("demo.axir", axon::inference::Goal::for_latency(1ms));` 指定目标延迟。在循环外用 `auto y = session.make_output();` 分配输出缓冲区，再反复调用 `session.run(x, y)`。
+
+`--expected-calls` 指每次准备后的预计调用次数，`--samples` 指每个测量窗口的样本数，两者默认为 128。[独立进程的总耗时比较](benchmarks/inference/total.md)包括准备和消费所有输出的时间。使用 `Session::try_consume` 可测量到应用回调结束，通过 `delivery_late` 检查是否超过截止时间。
 
 **CPU 与 CUDA**　[CPU 版](docs/inference-cpu.ko.md)根据形状比较按行分块方案和线程数。[合成注意力测试](benchmarks/inference/grouped.md)使用单个 AVX2/FMA 线程，直接读取从输入生成的 K，省去转置复制。计时包含对全部输出进行 FP64 求和。对于 6 组 × 5 个词元 × 宽度 64，p50 从 25.04～25.06 µs 降至 13.64～13.66 µs。对于 2 × 64 × 64，虽然节省了 16,384 字节临时空间，p50 却从 199.27～199.34 µs 升至 240.04～241.66 µs。
 
@@ -424,8 +449,33 @@ flowchart TD
 
 启用所需的驱动即可构建 `axon::db`。每个 `db::Pool` 使用一个驱动并连接一个数据库。连接借用、`:name` 参数绑定、事务和批量写入使用统一接口。SQL 语法由所选数据库决定。
 
+开启 `AXON_WITH_SQLITE=ON` 并链接 `axon::db`，即可在内存中运行以下示例。使用 PostgreSQL 时可调用 `Pool::postgresql(dsn)`。重复执行同一条 SQL 时，请复用连接和预处理语句。[推理流水线](docs/database-inference.ko.md) 支持通过 `run()` 和 `run_at()` 等待执行完成。
+
+```cpp
+#include <axon/db.hpp>
+
+int main() {
+    auto db = axon::db::Pool::sqlite(":memory:");
+    db.execute("CREATE TABLE samples(id INTEGER PRIMARY KEY, value REAL)");
+    db.execute_batch("INSERT INTO samples VALUES (:id, :value)", {{1, 21.5}, {2, 22.0}});
+    auto value = db.execute("SELECT value FROM samples WHERE id = :id", {{"id", 2}}).scalar<double>();
+    return value == 22.0 ? 0 : 1;
+}
+```
+
 - [`db::query_array()`](include/axon/db/array.hpp) 将查询结果写入池中的内存块，直接以只读 FP64 数组的形式提供。内存池耗尽时会在读取下一行前返回 `status::busy`。
 - [`db::Worker`](include/axon/db/worker.hpp) 在专用线程中执行写入。周期任务通过 `try_submit()` 将请求提交到固定槽位，再通过 `try_take()` 获取提交结果。
+
+同时启用数据库和推理功能并链接 `axon::db_inference`。`auto result = app.run(cycle, std::chrono::milliseconds{50});` 提交成功后，即使超过截止时间也会等待最终状态。仅当新结果在期限内完成提交和消费确认时，`result && result->on_time()` 才为真。若投递状态不明，请先用 `ReceiptStore` 核对再决定是否重试。
+
+[合成数据 CPU 测试](benchmarks/db/20261230/README.md) 的输入为 256 行 × 4 列，每秒提供 50 个请求和 100 次后台写入。表中按预处理语句全量读取 → 增量读取排列。总延迟从计划到达时刻算起，涵盖推理、保存结果和记录消费确认，单位为 ms。
+
+| 数据库 | 读取 p50 | 总延迟 p50 | 总延迟 p99 |
+|---|---:|---:|---:|
+| PostgreSQL | 0.634 → 0.239 | 2.441 → 1.923 | 3.254 → 2.585 |
+| SQLite | 0.368 → 0.056 | 3.295 → 2.959 | 4.025 → 3.468 |
+
+两个数据库每次验证仅有 64 个请求，低于自动选择所需的 10,000 个，判定均为 `not_qualified`。另一次 PostgreSQL 1,024 行测试中，增量读取使总延迟 p50 上升。
 
 ### 传输路径
 
@@ -436,7 +486,7 @@ flowchart TD
 
 ## 构建
 
-独立构建的默认 Bulk 配置和轻量配置均支持安装 [CMake SDK](docs/packaging.ko.md)。运行 `cmake --install build --component sdk --prefix "$PWD/build/sdk"` 即可单独安装 SDK。如需直接集成源码，请将仓库放在应用的 `axon/` 目录下，并将示例中的 `find_package` 替换为以下两行。[统一头文件](include/axon/axon.hpp)会引入已启用的模块。
+独立构建的默认 Bulk 配置和轻量配置均支持安装 [CMake SDK](docs/packaging.ko.md)。使用 `inference` 预设构建后，运行 `cmake --install build/inference --component sdk` 即可将 SDK 安装到 `build/inference/sdk`。如需直接集成源码，请将仓库放在应用的 `axon/` 目录下，并将示例中的 `find_package` 替换为以下两行。[统一头文件](include/axon/axon.hpp)会引入已启用的模块。
 
 ```cmake
 set(AXON_WITH_BULK OFF)

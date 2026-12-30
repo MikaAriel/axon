@@ -72,7 +72,11 @@ std::span<const float> ResultLease::values() const & noexcept {
 }
 
 struct DeadlineService::State {
-    struct Request { Index buffer{}; bool uncertain{}; };
+    struct Request {
+        Index buffer{};
+        bool uncertain{};
+        clock::time_point offered{},publish_begin{},deadline{};
+    };
     Engine engine;
     std::uint64_t admission; // read only by the producer
     const std::size_t width, slots;
@@ -105,10 +109,9 @@ struct DeadlineService::State {
         return storage->bytes()+inputs.bytes()+pending.bytes()+worker.reserved_bytes();
     }
 
-    std::optional<status> refuse(const context& ctx) const noexcept {
+    std::optional<status> refuse(const context& ctx,clock::time_point now) const noexcept {
         if (closed) return status::closed;
         if (ctx.stop.stop_requested()) return status::cancelled;
-        const auto now=clock::now();
         if (now>=ctx.deadline) return status::expired;
         if (outstanding==slots) return status::busy;
         const auto left=std::chrono::duration_cast<std::chrono::nanoseconds>(ctx.deadline-now).count();
@@ -135,7 +138,8 @@ result<task::SlotTicket> DeadlineService::try_submit(const context& ctx,
     const auto address=reinterpret_cast<std::uintptr_t>(x.data());
     if (s.producer!=task::detail::slot_producer || x.size()!=s.width || !address ||
         address%alignof(float) || address>UINTPTR_MAX-x.size_bytes()) return reject(status::invalid);
-    if (auto reason=s.refuse(ctx)) return reject(*reason);
+    const auto offered=clock::now();
+    if (auto reason=s.refuse(ctx,offered)) return reject(*reason);
 
     // Pool indices are independent of ticket indices. Retaining one old
     // result does not stall reuse of the other slots after the queue wraps.
@@ -145,11 +149,14 @@ result<task::SlotTicket> DeadlineService::try_submit(const context& ctx,
         if (i==s.next) return reject(status::busy);
     }
     std::memcpy(s.input(i).data(),x.data(),x.size_bytes());
-    if (auto reason=s.refuse(ctx)) return reject(*reason);
+    // The worker owns its exact enqueue timestamp. Bracket it here and
+    // at the producer's return without delaying publication on the worker.
+    const auto publish_begin=clock::now();
+    if (auto reason=s.refuse(ctx,publish_begin)) return reject(*reason);
     // Only this thread can take completions or make another submission.
     auto ticket=s.worker.try_submit(ctx,i);
     if (ticket) {
-        s.pending[ticket->index]={i,false};
+        s.pending[ticket->index]={i,false,offered,publish_begin,ctx.deadline};
         s.storage->occupied[i].store(true,std::memory_order_relaxed);
         s.next=i+1==s.slots ? 0 : i+1;
         ++s.outstanding;
@@ -163,14 +170,19 @@ std::expected<DeadlineCompletion,status> DeadlineService::try_take() noexcept {
     if (!c) return std::unexpected(c.error());
     --s.outstanding;
     const auto pending=s.pending[c->ticket.index];
+    const auto taken=clock::now();
+    const auto elapsed=std::uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+        taken-pending.offered).count());
     if (!c->outcome) {
         s.storage->release(pending.buffer);
         auto error=c->outcome.error();
         return DeadlineCompletion{c->ticket,std::unexpected(error),c->queue_ns,c->service_ns,
-                                  c->late,pending.uncertain || error.sent==delivery::uncertain};
+                                  c->late,pending.uncertain || error.sent==delivery::uncertain,
+                                  pending.publish_begin,elapsed,taken>=pending.deadline};
     }
     return DeadlineCompletion{c->ticket,ResultLease(s.storage,pending.buffer),
-                              c->queue_ns,c->service_ns,c->late,pending.uncertain};
+                              c->queue_ns,c->service_ns,c->late,pending.uncertain,
+                              pending.publish_begin,elapsed,taken>=pending.deadline};
 }
 
 result<void> DeadlineService::cancel(task::SlotTicket ticket) noexcept {

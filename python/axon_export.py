@@ -2,7 +2,8 @@
 
 Only tensor *values* cross the native boundary. A transpose is materialized,
 and all results are packed, including results of operations on views. The
-exporter neither runs the model nor records Python code, names or source paths.
+program converter records no Python code, names or source paths. The optional
+export_model helper traces a trusted module via torch.export before conversion.
 Loading a .pt2 file with PyTorch requires trusting its producer.
 """
 import argparse
@@ -236,6 +237,25 @@ def export_packed(program, path):
     """Lower static tensor operations to packed AXIR. Requires one rank-2 input and output."""
     from axon_tensor import lower
     lower(program, path)
+
+
+def export_model(model, example, path, *, packed=False):
+    """Trace a trusted CPU eval module with one FP32 matrix and write AXIR.
+
+    Tracing executes user code. No device, dtype or training mode is changed
+    by this helper. For an existing ExportedProgram use export or export_packed.
+    """
+    import torch
+    _check(isinstance(model, torch.nn.Module), "expected a torch.nn.Module")
+    _check(not any(module.training for module in model.modules()),
+           "call model.eval() before export_model")
+    _check(isinstance(packed, bool), "packed must be True or False")
+    _shape(example, external=True)
+    for tensors in (model.parameters(), model.buffers()):
+        _check(all(t.device.type == "cpu" for t in tensors),
+               "expected all model parameters and buffers on CPU")
+    convert = export_packed if packed else export
+    convert(torch.export.export(model, (example,)), path)
 
 
 if __name__ == "__main__":

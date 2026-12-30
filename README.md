@@ -28,6 +28,7 @@
   <a href="#메모리-구조와-명령-순서">메모리와 실행 순서</a> ·
   <a href="#cuda-데이터-이동">CUDA</a> ·
   <a href="#공동-연산과-분산-실행">공동 연산과 분산 실행</a> ·
+  <a href="#데이터베이스">데이터베이스</a> ·
   <a href="#빌드">빌드</a> ·
   <a href="#테스트한-하드웨어">하드웨어</a> ·
   <a href="#프로파일">프로파일</a>
@@ -42,9 +43,11 @@
 
 ## 빠른 시작
 
+처음 쓴다면 [NumPy 계산](#python과-numpy-연동), [C++ SDK](#cpp-sdk), [모델 추론](#cpu에서-첫-모델-실행하기), [DB 조회와 저장](#데이터베이스) 중 필요한 예제부터 실행하세요. 기존의 명시적 초기화, 배열 서술자, 인덱스 기반 상수와 CLI 위치 인자도 계속 사용할 수 있습니다.
+
 | 앱에서 하려는 일 | 시작할 API | 재사용하는 자원 |
 |---|---|---|
-| 매번 새 NumPy 배열로 같은 식 계산 | [`rt.prepare(lambda x, w: x @ w, …)`](#python과-numpy-연동) | 연산 순서, 작업 공간, 선택한 상수 |
+| 새 NumPy 배열에 같은 가중치 적용 | [`rt.prepare_product(x, w)`](#python과-numpy-연동) | 가중치 사본, 작업 공간, 기본 출력 |
 | 고정된 배열에 입력값만 갱신 | [`rt.prepare_matmul`](#고정-버퍼와-fft), `rt.prepare_chain` | 입력·출력 바인딩과 중간 버퍼 |
 | 정적 FP32 모델을 C++로 추론 | [`inference::Engine`과 AXIR 변환](docs/inference.md) · [정적 텐서 변환과 CUDA 참조 검증](docs/inference.md#packed-tensor-graphs) · [재현 벤치마크](benchmarks/inference/) | 상주 가중치, 마지막 사용 시점에 맞춰 재사용하는 버퍼 |
 | GPU 없이 CPU로 모델 실행 | [CPU 실행·선택 기준과 TensorRT 연동 설계](docs/inference-cpu.ko.md) · [합성 실험](benchmarks/inference/cpu_tiles.py) | 단일 입력 내적, 캐시 크기에 맞춘 행 분할, 스레드 상한 |
@@ -54,6 +57,8 @@
 | C++에서 주기적으로 프레임 처리 | [`Runtime::prepare_gemv`](#cpp-sdk), [`SlotWorker`](docs/rt-slots.ko.md) | 수치 연산 계획, 고정 슬롯, 메모리 풀 |
 | GPU에 가중치를 유지하며 입력 교체 | [`rt.prepare_cuda_slots`](#cuda-데이터-이동) | GPU 배열, 전송 버퍼, 실행 스트림 |
 | 프로세스나 서버 사이에 요청 전달 | [`Peer`, `Server`](#전송-경로) | 요청 슬롯과 통신 채널 |
+| DB에서 한 값 읽기·여러 행 저장하기 | [`db::Pool`](#데이터베이스)의 `execute()`와 `execute_batch()` | 연결 풀 |
+| DB 입력으로 추론하고 결과 소비 확인하기 | [`db::InferencePipeline`](docs/database-inference.ko.md) | 준비문, FP32 입력 버퍼, 추론 세션 |
 | 주기 작업에서 DB 쓰기를 별도 스레드로 넘기기 | [`db::Worker`](#데이터베이스) | 고정 슬롯과 DB 연결 |
 
 ### Python 설치
@@ -76,14 +81,13 @@ python -m pip check
 <details>
 <summary>CPU SDK 설치부터 행렬·벡터 곱 실행까지</summary>
 
-Linux에서 CMake 3.20 이상과 C++23을 지원하는 컴파일러 및 표준 라이브러리를 사용합니다. AXON 저장소 루트에서 다음 명령을 실행하면 gRPC 없이 CPU용 SDK를 `build/sdk`에 설치하고 사용 가능한 CPU와 명령어를 표시합니다.
+Linux에서 CMake 3.20 이상, Make, C++23을 지원하는 컴파일러와 표준 라이브러리를 사용합니다. 저장소 루트에서 [`cpu` 프리셋](CMakePresets.json)으로 빌드하면 gRPC 없이 CPU용 SDK를 `build/cpu/sdk`에 설치할 수 있습니다.
 
 ```bash
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
-  -DAXON_WITH_BULK=OFF -DBUILD_TESTING=OFF -DCMAKE_INSTALL_LIBDIR=lib
-cmake --build build --parallel 2
-cmake --install build --prefix "$PWD/build/sdk"
-./build/sdk/bin/axon_profile --inspect
+cmake --preset cpu
+cmake --build --preset cpu
+cmake --install build/cpu --component sdk
+./build/cpu/sdk/bin/axon_profile --inspect
 mkdir -p build/example
 ```
 
@@ -104,12 +108,11 @@ target_link_libraries(axon_demo PRIVATE axon::axon)
 #include <cstdio>
 
 int main() {
-    axon::Runtime runtime({.profile = axon::Profile::embedded, .numeric_only = true});
-    runtime.initialize();
+    auto runtime = axon::Runtime::start({.profile = axon::Profile::embedded, .numeric_only = true});
 
     const float a[]{1, 2, 3, 4, 5, 6}, x[]{1, 2, 3};
     float y[2]{};
-    const axon::math::MatrixView<float> matrix{a, 2, 3};
+    const auto matrix = axon::math::matrix(a, 3);
     auto plan = runtime.prepare_gemv(matrix, x, y);
     if (plan.execute(matrix, x, y) != AXON_OK) return 1;
     std::printf("%g %g\n", y[0], y[1]);
@@ -120,12 +123,25 @@ int main() {
 
 ```bash
 cmake -S build/example -B build/demo -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_PREFIX_PATH="$PWD/build/sdk"
+  -DCMAKE_PREFIX_PATH="$PWD/build/cpu/sdk"
 cmake --build build/demo --parallel 2
 ./build/demo/axon_demo
 ```
 
 입력 행렬의 크기와 메모리 배치가 같으면 `plan`을 재사용할 수 있습니다. `numeric_only`를 켜면 정수 연산 보정과 oneTBB 초기화를 건너뜁니다. 병렬 배치가 필요하면 이 옵션을 빼세요.
+
+`math::matrix(a, 3)`은 원소 수를 열 수 3으로 나눠 행 수를 구합니다. 빈 배열과 불완전한 행은 거부합니다. 행 끝에 패딩이 있으면 기존 `MatrixView`에 stride를 지정하세요.
+
+`ArrayContext`로 작업할 때도 같은 입력을 쓸 수 있습니다. `borrow_host`는 복사 없이 연속된 FP32·FP64 버퍼를 빌립니다. 열 수를 생략하면 열 벡터입니다. 빌린 배열과 모든 슬라이스를 다 쓸 때까지 원본을 해제하거나 재할당하지 마세요.
+
+```cpp
+auto ctx = runtime.arrays();
+auto m = ctx.borrow_host(a, 3);
+auto v = ctx.borrow_host(x);
+auto result = ctx.empty_host<float>(2);
+auto product = ctx.prepare_gemv(m, v, result);
+product.execute(m, v, result);
+```
 
 </details>
 
@@ -140,18 +156,17 @@ import numpy as np
 rt = axon.Runtime(device="cpu")
 x = np.ones((256, 3), dtype=np.float32)
 w = np.array([[1], [2], [3]], dtype=x.dtype)
-out = np.empty((256, 1), dtype=x.dtype)
-plan = rt.prepare(lambda x, w: x @ w, x, w, constants=(1,), expected_calls=1000)
+plan = rt.prepare_product(x, w, expected_calls=1000)
 
 for frame in (x, 2 * x):
-    plan(frame, out=out)
-    print(out[0, 0])  # 6.0, 12.0
+    print(plan(frame)[0, 0])  # 6.0, 12.0
 ```
 
-- `constants=(1,)`은 두 번째 인수의 값을 준비 시 복사합니다. 가중치도 바뀌면 이 옵션을 빼고 `plan(frame, w, out=out)`으로 호출합니다. `expected_calls`는 경로 선택에 쓸 예상 횟수입니다.
+- `prepare_product`는 준비할 때 가중치를 복사합니다. 원본 `w`를 바꿔도 계획은 그대로입니다. `(frame @ w) @ v`는 `rt.prepare_product(x, w, v)`로 준비합니다. `expected_calls`는 경로 선택에 쓸 예상 횟수입니다.
+- 가중치도 매번 바뀌면 `plan = rt.prepare(lambda x, w: x @ w, x, w)`로 준비한 뒤 `plan(frame, w)`로 호출하세요. 고정할 인수는 함수 매개변수 이름 `constants="w"` 또는 기존 순번 `constants=(1,)`으로 지정할 수 있습니다.
 - `prepare`는 왼쪽부터 계산하는 2차원 행렬곱 식을 지원합니다. CPU에서는 C++이 형상·자료형·정렬·출력 권한을 확인하고 GIL을 해제해 계산합니다. 일반 Python 함수 전체를 컴파일하지 않습니다.
 - 기본 바이트 순서의 `float32` 또는 `float64` 배열을 사용하세요. 메모리는 정렬되어 있고 C 순서로 연속돼야 합니다. CPU에서 `rt.prepare`로 만든 계획은 출력과 겹친 가변 입력만 작업 공간에 복사합니다. `plan.transfer_stats["last_snapshot_bytes"]`에서 이 복사량을 확인합니다.
-- `out`을 생략하면 기본 출력이 다음 호출에서 덮어써집니다. 실행 중에는 배열을 수정하거나 해제하지 마세요. 동시 호출에는 계획과 출력을 각각 준비합니다.
+- `plan(frame)`은 다음 기본 출력 호출에서 같은 메모리를 덮어씁니다. 결과를 보관하려면 `plan(frame, out=dest)`에 별도 배열을 넘기거나 결과를 복사하세요. 실행 중에는 배열을 수정하거나 해제하지 마세요. 동시 호출에는 계획과 출력을 각각 준비합니다.
 
 [입력과 출력 계약](docs/python-boundary.ko.md) · [장치 자동 선택](docs/automatic-runtime.ko.md) · [프레임에 직접 쓰기](docs/cpu-frames.ko.md)
 
@@ -208,7 +223,7 @@ for weights in ((1, 2, 3), (3, 2, 1)):
 
 ## AXON Inference
 
-**고정된 FP32 모델을 한 번 준비하고 입력만 바꿔 실행합니다.** GPU가 없는 Linux 장비에서는 CPU SDK만 설치하면 됩니다. PyTorch 모델은 변환 환경에서 AXIR로 내보냅니다. 추론 호스트에는 Python과 PyTorch가 필요 없습니다. C++ 실행 파일은 학습을 수행하지 않습니다.
+**고정된 FP32 모델을 한 번 준비하고 입력만 바꿔 실행합니다.** GPU가 없는 Linux 장비에서는 `inference` 프리셋으로 CPU 추론 SDK를 설치하세요. PyTorch 모델은 변환 환경에서 AXIR로 내보냅니다. 추론 호스트에는 Python과 PyTorch가 필요 없습니다. C++ 실행 파일은 학습을 수행하지 않습니다.
 
 | 가지고 있는 모델 | 시작점 | 준비하는 자원 |
 |---|---|---|
@@ -224,37 +239,43 @@ AXIR 입출력은 연속된 행 우선 FP32 행렬 한 개씩입니다. 행렬�
 <details>
 <summary>저장소 루트에서 SDK 빌드, 예제 모델 변환, 결과 검증까지</summary>
 
-Linux에서 CMake 3.20 이상, C++23 컴파일러와 OpenSSL 개발 파일을 준비합니다. 아래 예제는 NumPy와 PyTorch가 설치된 변환 환경에서 실행합니다.
+Linux에서 CMake 3.20 이상, Make, C++23 컴파일러와 OpenSSL 개발 파일을 준비합니다. 아래 예제는 NumPy와 PyTorch가 설치된 변환 환경에서 실행합니다. `export_model`은 변환 중 모델 코드를 실행합니다. 신뢰하는 CPU 모델을 `eval()`로 전환하고 연속된 2차원 CPU FP32 입력을 하나 전달하세요.
 
 ```sh
-cmake -S . -B build-infer -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
-  -DAXON_WITH_INFERENCE=ON -DAXON_WITH_BULK=OFF -DAXON_WITH_CUDA=OFF \
-  -DAXON_WITH_TBB=OFF -DAXON_WITH_OPENBLAS=OFF -DAXON_WITH_ONEMKL=OFF
-cmake --build build-infer --parallel 2
-cmake --install build-infer --component sdk --prefix "$PWD/build-infer/sdk"
-sdk="$PWD/build-infer/sdk"
+cmake --preset inference
+cmake --build --preset inference
+cmake --install build/inference --component sdk
+sdk="$PWD/build/inference/sdk"
 work=$(mktemp -d)
 cd "$work"
 PYTHONPATH="$sdk/share/axon" python3 -B - <<'PY'
 import torch
-from axon_export import export
+from axon_export import export_model
 
 torch.manual_seed(5)
 model = torch.nn.Sequential(torch.nn.Linear(16, 32), torch.nn.SiLU(),
                             torch.nn.Linear(32, 8)).eval()
 x = torch.randn(4, 16)
-export(torch.export.export(model, (x,)), "demo.axir")
+export_model(model, x, "demo.axir")
 x.numpy().astype("<f4").tofile("input.f32")
 model(x).detach().numpy().astype("<f4").tofile("expected.f32")
 PY
 ```
 
-설치한 C++ 실행 파일에 모델, 입력과 결과 경로를 전달합니다. 새 출력 파일 이름을 지정하세요. `--profiles`에는 현재 사용자만 접근하는 디렉터리를 사용합니다.
+고차원 중간 텐서는 `export_model(model, x, "demo.axir", packed=True)`를 사용하세요. 이미 변환한 `ExportedProgram`은 `export(program, path)` 또는 `export_packed(program, path)`로 저장합니다.
+
+바로 실행하려면 `axon_infer`에 모델, 입력과 새 출력 경로를 전달합니다. 이 도구는 기존 출력 파일을 덮어쓸 수 있습니다. 장치와 반복 횟수를 생략하면 CPU에서 첫 호출 후 한 번 측정합니다. 기존의 `5 100 -1`도 아래 옵션과 같습니다.
+
+```sh
+"$sdk/bin/axon_infer" demo.axir input.f32 direct.f32 --device cpu --warmup 5 --repeats 100
+```
+
+실행 경로를 비교하고 선택 근거를 보려면 `axon_infer_session`을 사용합니다. 이 도구는 새 출력 파일만 만듭니다. `--profiles`에는 현재 사용자만 접근하는 디렉터리를 지정하세요. 두 도구 모두 `--device cpu`와 `--device=cpu`를 받으며, `--help`에서 각 도구가 허용하는 장치를 확인할 수 있습니다.
 
 ```sh
 profiles=$(mktemp -d)
 "$sdk/bin/axon_infer_session" demo.axir input.f32 output.f32 \
-  --device cpu --cpu-threads 2 --mode latency --profiles "$profiles"
+  --device cpu --cpu-threads 2 --mode latency --expected-calls 1024 --profiles "$profiles"
 ```
 
 변환 환경에서 모든 출력 원소를 대조할 수 있습니다.
@@ -262,8 +283,9 @@ profiles=$(mktemp -d)
 ```sh
 python3 -B - <<'PY'
 import numpy as np
-np.testing.assert_allclose(np.fromfile("output.f32", "<f4"),
-                           np.fromfile("expected.f32", "<f4"), atol=1e-5, rtol=1e-4)
+expected = np.fromfile("expected.f32", "<f4")
+for path in ("direct.f32", "output.f32"):
+    np.testing.assert_allclose(np.fromfile(path, "<f4"), expected, atol=1e-5, rtol=1e-4)
 PY
 ```
 
@@ -272,22 +294,44 @@ PY
 반복 호출하는 앱은 `find_package(axon CONFIG REQUIRED COMPONENTS inference)`와 `axon::inference`를 사용합니다. 아래 예제는 `demo.axir`이 있는 디렉터리에서 실행합니다. 모델과 출력 공간은 한 번 준비하며, 입력과 출력은 겹치지 않아야 합니다.
 
 ```cpp
-#include <axon/inference_session.hpp>
+#include <axon/axon.hpp>
+#include <chrono>
 #include <iostream>
 #include <vector>
 
 int main() {
     using namespace axon::inference;
+    using namespace std::chrono_literals;
     std::vector<float> x(4 * 16, 1.f);
-    Goal goal{.input={4, 16}, .mode=Mode::latency, .latency_ns=1'000'000};
+    auto goal = Goal::for_latency(1ms);
+    goal.expected_calls = 1024;
     auto session = Session::prepare("demo.axir", x, goal);
     std::cout << session.explain() << '\n';
-    std::vector<float> y(session.output().size());
+    auto y = session.make_output();
     session.run(x, y);
     x.front() = 2.f;
     session.run(x, y);
 }
 ```
+
+`1ms`는 후보 선택에 쓰는 목표입니다. `make_output()`은 호출자가 소유하는 버퍼를 할당하므로 반복문 밖에서 한 번 호출하세요. `Engine`에서도 같은 방법으로 출력을 준비할 수 있습니다. 입력 형상 자체를 검사하려면 `goal.input = {4, 16}`을 지정합니다.
+
+### CPU와 GPU를 비교할 때
+
+`--expected-calls`에는 준비한 모델을 몇 번 사용할지, `--samples`에는 한 번의 측정에서 처리할 요청 수를 넣습니다. 둘의 기본값은 각각 128입니다. 지연 모드는 준비 비용을 예상 호출 수로 나눠 비교합니다. GPU가 보여도 허용되는 CPU 타일과 스레드 수를 함께 비교합니다. `explain()`의 `evidence`와 `cache_drift`에서 전체 탐색, 저장 후보 재측정과 성능 저하 여부를 확인할 수 있습니다.
+
+준비와 결과 소비까지 포함한 [총시간 비교](benchmarks/inference/total.md)는 별도 프로세스에서 실행합니다. 아래 예시는 합성 입력으로 기본 CPU와 자동 선택을 비교합니다. 종료 코드 2는 채택 조건 미달입니다. 측정만으로 서비스 설정을 변경하지 않습니다.
+
+```sh
+PYTHONPATH="$sdk/share/axon" python3 -B -m axon_session_total demo.axir \
+  --binary "$sdk/bin/axon_infer_total" --calls 1024 --samples 8
+```
+
+공유 CPU의 합성 모델에서 자동 선택의 총시간은 8표본으로 준비했을 때 기본 CPU 대비 128건에서 2.446배, 1,024건에서 0.734배였습니다. 1,024건을 결합 CPU와 비교한 값은 1.043배였습니다. 각각 독립 검증 6쌍의 비율 중앙값입니다. 세 경우 모두 선택 경로가 달라져 자동 승인을 거절했습니다. 같은 모델의 256행·2스레드 고정 경로는 1,024건에서 결합 CPU 대비 0.698배로 통과했고 4,096건에서는 첫 비교의 p99 악화로 탈락했습니다.
+
+[실제 GPU를 포함한 별도 시험](benchmarks/inference/total.md#device-search-on-2026-12-29)에서는 같은 합성 모델로 CPU 4개와 CUDA 10개 경로를 비교했습니다. 1,024건에서 준비 후 p99 중앙값은 낮아졌지만 전체 탐색까지 포함한 총시간은 결합 CPU 대비 RTX A4000에서 3.824배, RTX PRO 4000 Blackwell에서 3.456배였습니다. 각 장비에서 6쌍 모두 총시간이 늘었고 일부 실행은 CPU를 선택했습니다. 두 조건 모두 탈락했습니다. 짧은 작업에서 매번 탐색하는 비용을 확인하고, 반복 요청에는 준비한 세션을 재사용하세요.
+
+별도 8×64 행렬곱에서 마감 1 ms, 주기 2 ms, 동시 2건, 배경 1,000건/초를 적용한 [고정 도착 시험](benchmarks/inference/total.md#scheduled-device-check)에서 결과 소비까지의 p99는 CPU 89.713 µs, A4000 241.294 µs, Blackwell 261.066 µs였습니다. 세 경로 모두 128건을 기한 안에 처리했습니다. 두 슬롯에 3건을 동시 요청한 조건은 모두 탈락했습니다. 이 표본은 하드 실시간을 보장하지 않습니다.
 
 ### 실행 경로와 메모리 선택
 
@@ -298,6 +342,8 @@ int main() {
 
 ### 주기 요청과 지연 검증
 
+`try_submit_at`의 예정 시각부터 앱의 결과 처리까지 재려면 [`Session::try_consume`](docs/inference-session.ko.md#앱의-소비-시간)에서 복사나 집계를 수행합니다. 반환된 티켓과 성공 여부, `uncertain`, `late`, `delivery_late`를 확인한 뒤 결과를 사용하세요.
+
 위 예제와 같은 셸에서 다음 명령을 실행하면 5 ms마다 두 요청을 동시에 보냅니다. 각 요청의 예정 시각부터 5 ms 안에 결과를 소비하는지 검사합니다. `--concurrency`는 미회수 티켓 수의 상한입니다.
 
 ```sh
@@ -306,12 +352,14 @@ int main() {
   --concurrency 2 --burst 2 --samples 128 --repeats 2 --async
 ```
 
+C++에서는 `Goal::strict_periodic({.period=5ms, .deadline=5ms, .concurrency=2, .burst=2})`를 `Session::prepare`에 전달하세요. 일정과 마감을 따로 지정할 수 있습니다. 검증은 시험한 부하에서의 관측 결과이며 하드 실시간을 보장하지 않습니다.
+
 `strict`는 예상 처리 시간과 남은 마감을 비교해 접수합니다. [고정 도착 시험](benchmarks/inference/arrivals.md)은 빈 슬롯을 기다리지 않습니다. 모든 예정 요청을 분모에 넣고 제출 지연, 슬롯 부족, 건너뜀, 거부, 만료, 늦은 완료, 완료 여부 불명과 실행 오류를 구분합니다. 같은 전경·배경 도착표로 튜닝과 독립 검증을 나눕니다. 배경 처리량 하한까지 만족하는 후보가 없으면 C++은 `NotQualified` 예외를 던지고 CLI는 종료 코드 2와 `qualified=false`를 반환하며 새 출력 파일을 만들지 않습니다. [비동기 API](docs/inference-latency.ko.md#마감과-소유권)에서는 `try_submit_at`으로 원래 도착 시각을 전달합니다. 취소를 요청한 티켓도 `try_take`로 회수해야 합니다.
 
 <details>
 <summary>모델별 자원 예산, SM 분할과 보장 범위</summary>
 
-- [`ResourcePool`과 `DeadlineService`](docs/inference-latency.ko.md)는 참여하는 모델의 인스턴스 수, 장치·pinned 메모리와 슬롯 사용을 제한합니다. CPU 중간 버퍼는 `--arena-bytes`로, IR 연산당 논리 연산량과 전송 크기는 `--max-work`와 `--max-dma-bytes`로 제한합니다. 드라이버와 라이브러리 내부 할당은 별도로 계측합니다.
+- [`ResourcePool`과 `DeadlineService`](docs/inference-latency.ko.md)는 참여하는 모델의 인스턴스 수, 장치·pinned 메모리와 슬롯 사용을 제한합니다. 실행 시 중간 버퍼는 `--arena-bytes`로, 검증 기준과 실행 후보가 동시에 쓰는 arena 합은 `--prepare-arena-bytes`로 제한합니다. IR 연산과 전송에는 `--max-work`와 `--max-dma-bytes`를 사용합니다. 가중치와 드라이버 내부 할당 등은 arena 한도에서 제외됩니다.
 - 단일 고정 가중치 행렬곱은 전경·배경의 실제 SM 수와 스트림 소속을 확인하고 스트림별 cuBLAS 작업 공간을 확보합니다. 배경 DMA는 `chunk_bytes`와 `chunks_per_wait`로 선행 제출량을 제한합니다. 전용 큐, Green Context 또는 분할 전송을 쓰는 경로에서는 [그래프 재생을 허용하지 않습니다](docs/inference-latency.ko.md#실행-경로-선택).
 - Green Context로 SM을 나눠도 L2, HBM, PCIe와 복사 엔진을 공유합니다. 스트림 우선순위는 DMA에 적용되지 않으며 실행 중인 작업을 선점하지 않습니다. `--affinity`는 CPU 고정을, `--require-rt-kernel`은 PREEMPT_RT 확인을 요청합니다. `SCHED_DEADLINE`을 자동으로 적용하지 않습니다. [Triton 언어의 AOT 시험과 NVIDIA Triton Inference Server](docs/inference-latency.ko.md#두-가지-triton의-적용-범위)는 별개이며 자동 실행 경로에 포함하지 않았습니다.
 
@@ -415,7 +463,7 @@ Python의 기본 설정은 `device="cpu"`와 `policy="auto"`입니다. [실행 �
 
 ### 새 배열을 받는 CPU 호출
 
-첫 예제의 `rt.prepare(lambda x, w: x @ w, …)`는 식과 버퍼를 준비합니다. [Runtime의 식 캐시](python/_axon_runtime.py)는 피연산자 순서만 기억하고, 가중치 사본과 기본 출력, 입력 보존 공간은 계획이 소유합니다. 준비할 때는 예제 입력 `x`도 보존 공간에 복사합니다. 아래의 조건부 복사는 이후 프레임마다 적용됩니다.
+첫 예제의 `rt.prepare_product(x, w)`는 전달한 순서대로 행렬을 곱합니다. 함수를 받는 `rt.prepare`에서는 [식 캐시](python/_axon_runtime.py)가 피연산자 순서만 기억합니다. 두 경우 모두 가중치 사본과 기본 출력, 입력 보존 공간은 계획이 소유합니다. 준비할 때는 예제 입력 `x`도 보존 공간에 복사합니다. 아래는 이후 호출에서 직접 `out`을 지정한 경우입니다.
 
 ```mermaid
 sequenceDiagram
@@ -423,7 +471,7 @@ sequenceDiagram
     participant Plan as Runtime / plan
     participant Mem as CPU buffers
     participant Op as C++ kernel
-    App->>Plan: prepare(fn, x, w, constants=(1,))
+    App->>Plan: prepare_product(x, w, expected_calls=1000)
     Plan->>Mem: copy x and w, reserve default out
     Plan->>Op: bind product
     loop per frame
@@ -547,10 +595,41 @@ flowchart TD
 
 ### 데이터베이스
 
-필요한 드라이버를 빌드에 포함하면 `axon::db`를 사용할 수 있습니다. `db::Pool` 하나에 드라이버와 저장소를 하나씩 지정합니다. 연결 대여, `:name` 매개변수 바인딩, 트랜잭션과 배치 쓰기는 공통 API를 사용하며 SQL 문법은 각 DB를 따릅니다.
+SQLite로 시작하려면 `AXON_WITH_SQLITE=ON`을 켜고 `axon::db`를 링크하세요. 아래 예제는 메모리에 두 행을 저장한 뒤 값 하나를 읽습니다.
 
-- [`db::query_array()`](include/axon/db/array.hpp)는 조회 결과를 풀 블록에 채우고 같은 메모리를 읽기 전용 FP64 배열로 제공합니다. 사용 가능한 블록이 없으면 행을 읽기 전에 `status::busy`를 반환합니다.
-- [`db::Worker`](include/axon/db/worker.hpp)는 전용 스레드에서 쓰기를 처리합니다. 주기 작업에서는 `try_submit()`으로 고정 슬롯에 제출하고 `try_take()`로 커밋 결과를 확인합니다.
+```cpp
+#include <axon/db.hpp>
+
+int main() {
+    auto db = axon::db::Pool::sqlite(":memory:");
+    db.execute("CREATE TABLE samples(id INTEGER PRIMARY KEY, value REAL)");
+    db.execute_batch("INSERT INTO samples VALUES (:id, :value)", {{1, 21.5}, {2, 22.0}});
+    auto value = db.execute("SELECT value FROM samples WHERE id = :id", {{"id", 2}}).scalar<double>();
+    return value == 22.0 ? 0 : 1;
+}
+```
+
+PostgreSQL은 `AXON_WITH_POSTGRESQL=ON`을 켜고 풀 생성 코드를 `auto db = axon::db::Pool::postgresql(dsn);`으로 바꿉니다. 실제 테이블과 운영 데이터를 사용하는 환경에서는 예제 DDL과 INSERT를 실행하지 마세요.
+
+| 작업 | 사용할 API |
+|---|---|
+| 단건 조회·일괄 저장·트랜잭션 | [`db.execute()`, `db.execute_batch()`, `db.transaction()`](docs/database.ko.md) |
+| 같은 SQL을 반복 실행 | `auto conn = db.acquire();` 후 `conn.prepare(sql)`을 한 번 호출 |
+| 모델 입력 읽기 | [`db::Reader`와 `BatchView::dense`](docs/database-inference.ko.md), 버전 정보가 완전하면 `SnapshotWindow`로 증분 읽기 |
+| 추론 후 결과 저장·소비 확인 | [`InferencePipeline::run()`과 `run_at()`](docs/database-inference.ko.md), 비동기는 `try_submit_at()`과 `try_take()` |
+| 풀에서 FP64 입력 배열 확보 | [`db::query_array()`](include/axon/db/array.hpp), 블록이 부족하면 행을 읽기 전에 `status::busy` 반환 |
+| 주기 스레드 밖에서 DB 쓰기 | [`db::Worker`](include/axon/db/worker.hpp)의 `try_submit()`과 `try_take()` |
+
+DB와 추론을 함께 켜고 `axon::db_inference`를 링크하세요. [준비한 파이프라인](docs/database-inference.ko.md)에서 `auto result = app.run(cycle, std::chrono::milliseconds{50});`를 호출하면 마감이 지나도 제출한 작업의 최종 상태를 기다립니다. `result && result->on_time()`은 새 결과의 저장과 소비 확인까지 기한 안에 끝난 경우에만 참입니다. `ReceiptStore`는 중복과 내용 충돌을 구분합니다. 소비 여부가 불명확하면 자동 재전송을 피하고 저장 상태를 확인하세요.
+
+[합성 CPU 실험](benchmarks/db/20261230/README.md)에서 준비문 전체 조회 → 증분 조회 순으로 비교했습니다. 입력은 256행 × 4열, 초당 요청 50건과 배경 쓰기 100건입니다. 전체 지연은 예정 도착부터 추론과 결과 저장을 거쳐 소비 확인을 기록할 때까지입니다. 단위는 ms입니다.
+
+| DB | 읽기 p50 | 전체 p50 | 전체 p99 |
+|---|---:|---:|---:|
+| PostgreSQL | 0.634 → 0.239 | 2.441 → 1.923 | 3.254 → 2.585 |
+| SQLite | 0.368 → 0.056 | 3.295 → 2.959 | 4.025 → 3.468 |
+
+두 DB 모두 검증 실행당 64건으로 자동 선택에 필요한 10,000건에 미달했습니다. 판정은 `not_qualified`이며 기본 경로는 그대로입니다. PostgreSQL 1,024행 시험에서는 증분 조회 시 전체 p50이 오히려 늘었습니다.
 
 ### 전송 경로
 
@@ -560,6 +639,16 @@ flowchart TD
 - `rdma_pool`은 수신 서버에 고정 개수의 블록을 예약합니다. RDMA 본문은 평문으로 전송하므로 신뢰할 수 있는 격리망에서 사용합니다.
 
 ## 빌드
+
+[프리셋](CMakePresets.json)은 저장소 루트에서 `cmake --list-presets`로 확인합니다. 세 구성 모두 Release, Unix Makefiles, 내장 CPU 커널을 사용하며 테스트와 gRPC는 기본으로 끕니다. 별도 구성 디렉터리를 사용하므로 목적에 맞춰 전환할 수 있습니다.
+
+| `cmake --preset`에 줄 이름 | 구성 | `cmake --install`에 줄 경로 |
+|---|---|---|
+| `cpu` | C++ CPU SDK와 프로파일러 | `build/cpu` |
+| `inference` | CPU SDK, AXIR 실행 파일과 변환기. OpenSSL 개발 파일 필요 | `build/inference` |
+| `cuda-inference` | 추론 SDK와 [CUDA 연산 엔진](docs/cuda-engine.ko.md). CUDA 도구와 라이브러리 필요 | `build/cuda-inference` |
+
+빌드는 `cmake --build --preset 이름`으로 실행합니다. 설치 시 `--component sdk`를 붙이면 각 구성 디렉터리의 `sdk/`에 설치합니다. `--prefix`로 위치를 바꿀 수 있습니다. 테스트는 구성할 때 `-DBUILD_TESTING=ON`을 추가하고 빌드 후 `ctest --test-dir build/inference --output-on-failure`처럼 실행하세요.
 
 독립 빌드에서는 기본 Bulk 구성과 경량 구성 모두 [CMake SDK](docs/packaging.ko.md)를 설치할 수 있습니다. `cmake --install build --component sdk --prefix "$PWD/build/sdk"`로 SDK만 설치합니다. 소스를 직접 포함하려면 애플리케이션의 `axon/`에 저장소를 두고 위 예제의 `find_package`를 다음 두 줄로 바꿉니다. [통합 헤더](include/axon/axon.hpp)는 활성화한 모듈을 포함합니다.
 
@@ -743,6 +832,10 @@ mkdir -p -m 700 "$cache_dir"
 애플리케이션 초기화 시 같은 조건의 키로 [`load_batch_profile()`과 `configure_batch()`](include/axon/db/profile.hpp)를 호출합니다. PostgreSQL 파이프라인 한도는 `configure_batch()`가 설정합니다. 애플리케이션은 권장 행 수 `rows`를 기준으로 쓰기를 묶습니다. `rows=0`이면 조건에 맞는 후보가 없습니다. [PostgreSQL 프로파일 생성 방법](docs/database.ko.md#db-프로파일-만들기)
 
 </details>
+
+### DB 조회부터 모델 결과 소비까지 비교하기
+
+[합성 입력으로 실행하기](docs/database-inference.ko.md#1-먼저-합성-입력으로-실행하기)를 따라 `axon_db_path_profile compare`로 두 경로에 같은 요청을 보내세요. 슬롯이 가득 차 거절된 요청도 예정 건수에 포함합니다. 저장한 측정값은 `python3 -I -B python/axon_db_path.py verify runs.jsonl --paired`로 검사합니다. [설계](docs/database-transfer-plan.ko.md)와 [시험 명세](benchmarks/db/README.md)에서 정합성, 복구와 자동 선택 조건을 확인하세요.
 
 ### 장비별 RT 프로파일 만들기
 

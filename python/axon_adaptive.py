@@ -24,8 +24,10 @@ MAX_EVENTS = 4096
 MAX_CANDIDATES = 16
 MAX_BYTES = 16384
 MAX_TTL = 7 * 86400
-HOST = {"cpu", "cpu1", "cpu2", "cpu4", "blas1", "blas2", "blas4", "direct", "prepared"}
-ROUTES = HOST | {"staged", "dma", "pinned", "duplex", "mapped", "zero_copy", "gdr", "split", "reuse", "lt"}
+HOST = {"cpu", "cpu1", "cpu2", "cpu4", "blas1", "blas2", "blas4", "direct", "prepared",
+        "inference_tile", "inference_session"}
+ROUTES = HOST | {"staged", "dma", "pinned", "duplex", "mapped", "zero_copy", "gdr", "split", "reuse", "lt",
+                 "inference_cuda_search"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,6 +88,8 @@ def _admit(c, pinned, device, bar):
     if c.route in {"dma", "lt", "split", "gdr", "reuse", "pinned", "staged", "duplex"} and not c.device_bytes:
         return False
     if c.route in HOST and c.device_bytes:
+        return False
+    if c.route == "inference_cuda_search" and not (c.pinned_bytes and c.device_bytes):
         return False
     if c.bar_bytes or c.route == "gdr":
         return c.route in {"gdr", "split"} and c.bar_bytes >= 65536
