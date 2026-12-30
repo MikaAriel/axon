@@ -28,6 +28,7 @@
   <a href="#model-inference-and-memory-reuse">Inference</a> ·
   <a href="#cuda-data-transfers">CUDA</a> ·
   <a href="#heterogeneous-and-distributed-execution">Heterogeneous and distributed execution</a> ·
+  <a href="#databases">Databases</a> ·
   <a href="#build">Build</a> ·
   <a href="#tested-hardware">Hardware</a> ·
   <a href="#profiles">Profiles</a>
@@ -52,6 +53,8 @@
 | Process frames at regular intervals in C++ | [`Runtime::prepare_gemv`](#cpp-sdk), [`SlotWorker`](docs/rt-slots.ko.md) | Numerical plans, fixed slots and memory pools |
 | Keep weights on the GPU while changing inputs | [`rt.prepare_cuda_slots`](#cuda-data-transfers) | GPU arrays, transfer buffers and execution streams |
 | Send requests between processes or servers | [`Peer`, `Server`](#transport) | Request slots and channels |
+| Read a value or write a batch | [`db::Pool`](#databases) with `execute()` or `execute_batch()` | Connection pool |
+| Run inference on database input and confirm consumption | [`db::InferencePipeline`](docs/database-inference.ko.md) | Prepared statements, FP32 input buffers and inference session |
 | Move database writes off a periodic task’s thread | [`db::Worker`](#databases) | Fixed slots and database connections |
 
 ### Install the Python package
@@ -479,6 +482,17 @@ int main() {
 
 - [`db::query_array()`](include/axon/db/array.hpp) fills a pool block and exposes it as a read-only FP64 array. If the pool is exhausted, it reports `status::busy` before reading a row.
 - [`db::Worker`](include/axon/db/worker.hpp) runs writes on a dedicated thread. In a periodic task, submit to a fixed slot with `try_submit()` and collect the commit outcome with `try_take()`.
+
+Link `axon::db_inference` with both database and inference support enabled. Once submitted, `auto result = app.run(cycle, std::chrono::milliseconds{50});` waits for completion even after the deadline. Check `result && result->on_time()` for a new result committed and acknowledged on time. Reconcile uncertain delivery with `ReceiptStore` before retrying.
+
+The [synthetic CPU benchmark](benchmarks/db/20261230/README.md) compares a full prepared query → incremental reads for 256 × 4 inputs at 50 requests/s with 100 background writes/s. Total latency runs from scheduled arrival through inference and storage to recording the consumer acknowledgement. All times are in ms.
+
+| Database | Read p50 | Total p50 | Total p99 |
+|---|---:|---:|---:|
+| PostgreSQL | 0.634 → 0.239 | 2.441 → 1.923 | 3.254 → 2.585 |
+| SQLite | 0.368 → 0.056 | 3.295 → 2.959 | 4.025 → 3.468 |
+
+Automatic selection returned `not_qualified` for both databases. Each validation run had 64 requests against a minimum of 10,000. Incremental reads increased total p50 in the separate 1,024-row PostgreSQL test.
 
 ### Transport
 

@@ -28,6 +28,7 @@
   <a href="#模型推理与内存复用">模型推理</a> ·
   <a href="#cuda-数据传输">CUDA</a> ·
   <a href="#协同计算与分布式执行">协同计算与分布式执行</a> ·
+  <a href="#数据库">数据库</a> ·
   <a href="#构建">构建</a> ·
   <a href="#已测试的硬件">硬件</a> ·
   <a href="#运行配置与性能档案">性能档案</a>
@@ -52,6 +53,8 @@
 | 在 C++ 中按周期处理帧 | [`Runtime::prepare_gemv`](#cpp-sdk)、[`SlotWorker`](docs/rt-slots.ko.md) | 数值计算计划、固定槽位、内存池 |
 | 让权重常驻 GPU，每次更换输入 | [`rt.prepare_cuda_slots`](#cuda-数据传输) | GPU 数组、传输缓冲区、执行流 |
 | 在进程或服务器之间传递请求 | [`Peer`、`Server`](#传输路径) | 请求槽位和通信通道 |
+| 读取单个值或批量写入 | [`db::Pool`](#数据库) 的 `execute()` 和 `execute_batch()` | 连接池 |
+| 从数据库读取输入并确认推理结果已被消费 | [`db::InferencePipeline`](docs/database-inference.ko.md) | 预处理语句、FP32 输入缓冲区和推理会话 |
 | 将周期任务中的数据库写入交给专用线程 | [`db::Worker`](#数据库) | 固定槽位和数据库连接 |
 
 ### 安装 Python 包
@@ -462,6 +465,17 @@ int main() {
 
 - [`db::query_array()`](include/axon/db/array.hpp) 将查询结果写入池中的内存块，直接以只读 FP64 数组的形式提供。内存池耗尽时会在读取下一行前返回 `status::busy`。
 - [`db::Worker`](include/axon/db/worker.hpp) 在专用线程中执行写入。周期任务通过 `try_submit()` 将请求提交到固定槽位，再通过 `try_take()` 获取提交结果。
+
+同时启用数据库和推理功能并链接 `axon::db_inference`。`auto result = app.run(cycle, std::chrono::milliseconds{50});` 提交成功后，即使超过截止时间也会等待最终状态。仅当新结果在期限内完成提交和消费确认时，`result && result->on_time()` 才为真。若投递状态不明，请先用 `ReceiptStore` 核对再决定是否重试。
+
+[合成数据 CPU 测试](benchmarks/db/20261230/README.md) 的输入为 256 行 × 4 列，每秒提供 50 个请求和 100 次后台写入。表中按预处理语句全量读取 → 增量读取排列。总延迟从计划到达时刻算起，涵盖推理、保存结果和记录消费确认，单位为 ms。
+
+| 数据库 | 读取 p50 | 总延迟 p50 | 总延迟 p99 |
+|---|---:|---:|---:|
+| PostgreSQL | 0.634 → 0.239 | 2.441 → 1.923 | 3.254 → 2.585 |
+| SQLite | 0.368 → 0.056 | 3.295 → 2.959 | 4.025 → 3.468 |
+
+两个数据库每次验证仅有 64 个请求，低于自动选择所需的 10,000 个，判定均为 `not_qualified`。另一次 PostgreSQL 1,024 行测试中，增量读取使总延迟 p50 上升。
 
 ### 传输路径
 

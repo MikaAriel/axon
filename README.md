@@ -28,6 +28,7 @@
   <a href="#메모리-구조와-명령-순서">메모리와 실행 순서</a> ·
   <a href="#cuda-데이터-이동">CUDA</a> ·
   <a href="#공동-연산과-분산-실행">공동 연산과 분산 실행</a> ·
+  <a href="#데이터베이스">데이터베이스</a> ·
   <a href="#빌드">빌드</a> ·
   <a href="#테스트한-하드웨어">하드웨어</a> ·
   <a href="#프로파일">프로파일</a>
@@ -42,7 +43,7 @@
 
 ## 빠른 시작
 
-처음 쓴다면 [NumPy 계산](#python과-numpy-연동), [C++ SDK](#cpp-sdk), [모델 추론](#cpu에서-첫-모델-실행하기) 중 필요한 예제부터 실행하세요. 기존의 명시적 초기화, 배열 서술자, 인덱스 기반 상수와 CLI 위치 인자도 계속 사용할 수 있습니다.
+처음 쓴다면 [NumPy 계산](#python과-numpy-연동), [C++ SDK](#cpp-sdk), [모델 추론](#cpu에서-첫-모델-실행하기), [DB 조회와 저장](#데이터베이스) 중 필요한 예제부터 실행하세요. 기존의 명시적 초기화, 배열 서술자, 인덱스 기반 상수와 CLI 위치 인자도 계속 사용할 수 있습니다.
 
 | 앱에서 하려는 일 | 시작할 API | 재사용하는 자원 |
 |---|---|---|
@@ -56,6 +57,8 @@
 | C++에서 주기적으로 프레임 처리 | [`Runtime::prepare_gemv`](#cpp-sdk), [`SlotWorker`](docs/rt-slots.ko.md) | 수치 연산 계획, 고정 슬롯, 메모리 풀 |
 | GPU에 가중치를 유지하며 입력 교체 | [`rt.prepare_cuda_slots`](#cuda-데이터-이동) | GPU 배열, 전송 버퍼, 실행 스트림 |
 | 프로세스나 서버 사이에 요청 전달 | [`Peer`, `Server`](#전송-경로) | 요청 슬롯과 통신 채널 |
+| DB에서 한 값 읽기·여러 행 저장하기 | [`db::Pool`](#데이터베이스)의 `execute()`와 `execute_batch()` | 연결 풀 |
+| DB 입력으로 추론하고 결과 소비 확인하기 | [`db::InferencePipeline`](docs/database-inference.ko.md) | 준비문, FP32 입력 버퍼, 추론 세션 |
 | 주기 작업에서 DB 쓰기를 별도 스레드로 넘기기 | [`db::Worker`](#데이터베이스) | 고정 슬롯과 DB 연결 |
 
 ### Python 설치
@@ -617,9 +620,16 @@ PostgreSQL은 `AXON_WITH_POSTGRESQL=ON`을 켜고 풀 생성 코드를 `auto db 
 | 풀에서 FP64 입력 배열 확보 | [`db::query_array()`](include/axon/db/array.hpp), 블록이 부족하면 행을 읽기 전에 `status::busy` 반환 |
 | 주기 스레드 밖에서 DB 쓰기 | [`db::Worker`](include/axon/db/worker.hpp)의 `try_submit()`과 `try_take()` |
 
-DB와 추론을 함께 켜면 `axon::db_inference`가 생성됩니다. `ReceiptStore`는 중복과 내용 충돌을 구분하며 이전 소비가 불명확한 결과를 자동으로 다시 전달하지 않습니다.
+DB와 추론을 함께 켜고 `axon::db_inference`를 링크하세요. [준비한 파이프라인](docs/database-inference.ko.md)에서 `auto result = app.run(cycle, std::chrono::milliseconds{50});`를 호출하면 마감이 지나도 제출한 작업의 최종 상태를 기다립니다. `result && result->on_time()`은 새 결과의 저장과 소비 확인까지 기한 안에 끝난 경우에만 참입니다. `ReceiptStore`는 중복과 내용 충돌을 구분합니다. 소비 여부가 불명확하면 자동 재전송을 피하고 저장 상태를 확인하세요.
 
-[합성 CPU 실험](benchmarks/db/20261230/README.md)에서 256행 입력과 배경 쓰기 100건/초 조건의 결과 확인 p50은 PostgreSQL 2.441 → 1.923ms, SQLite 3.295 → 2.959ms였습니다. 전체 준비문 조회와 증분 직접 조회를 비교했습니다. 두 조건 모두 표본이 부족해 자동 선택 대상에서 제외했습니다. 단건·대량 COPY, 느려진 경우와 만석 시험도 공개합니다.
+[합성 CPU 실험](benchmarks/db/20261230/README.md)에서 준비문 전체 조회 → 증분 조회 순으로 비교했습니다. 입력은 256행 × 4열, 초당 요청 50건과 배경 쓰기 100건입니다. 전체 지연은 예정 도착부터 추론과 결과 저장을 거쳐 소비 확인을 기록할 때까지입니다. 단위는 ms입니다.
+
+| DB | 읽기 p50 | 전체 p50 | 전체 p99 |
+|---|---:|---:|---:|
+| PostgreSQL | 0.634 → 0.239 | 2.441 → 1.923 | 3.254 → 2.585 |
+| SQLite | 0.368 → 0.056 | 3.295 → 2.959 | 4.025 → 3.468 |
+
+두 DB 모두 검증 실행당 64건으로 자동 선택에 필요한 10,000건에 미달했습니다. 판정은 `not_qualified`이며 기본 경로는 그대로입니다. PostgreSQL 1,024행 시험에서는 증분 조회 시 전체 p50이 오히려 늘었습니다.
 
 ### 전송 경로
 
@@ -821,9 +831,11 @@ mkdir -p -m 700 "$cache_dir"
 
 애플리케이션 초기화 시 같은 조건의 키로 [`load_batch_profile()`과 `configure_batch()`](include/axon/db/profile.hpp)를 호출합니다. PostgreSQL 파이프라인 한도는 `configure_batch()`가 설정합니다. 애플리케이션은 권장 행 수 `rows`를 기준으로 쓰기를 묶습니다. `rows=0`이면 조건에 맞는 후보가 없습니다. [PostgreSQL 프로파일 생성 방법](docs/database.ko.md#db-프로파일-만들기)
 
-[DB 조회부터 모델 결과 소비까지의 설계](docs/database-transfer-plan.ko.md)와 [합성 시험 명세](benchmarks/db/README.md)에서 지연, 정합성, 장애 복구의 판정 기준을 확인할 수 있습니다. 새 `axon_db_path_profile compare`는 예정 도착을 모두 기록합니다. `python3 -I -B python/axon_db_path.py verify runs.jsonl --paired`로 집계와 비교 조건을 다시 검사합니다.
-
 </details>
+
+### DB 조회부터 모델 결과 소비까지 비교하기
+
+[합성 입력으로 실행하기](docs/database-inference.ko.md#1-먼저-합성-입력으로-실행하기)를 따라 `axon_db_path_profile compare`로 두 경로에 같은 요청을 보내세요. 슬롯이 가득 차 거절된 요청도 예정 건수에 포함합니다. 저장한 측정값은 `python3 -I -B python/axon_db_path.py verify runs.jsonl --paired`로 검사합니다. [설계](docs/database-transfer-plan.ko.md)와 [시험 명세](benchmarks/db/README.md)에서 정합성, 복구와 자동 선택 조건을 확인하세요.
 
 ### 장비별 RT 프로파일 만들기
 
