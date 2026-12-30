@@ -85,7 +85,8 @@ std::string Prepared::diagnostics() const {
 }
 
 Window measure(Prepared& engine,const Candidate& plan,const Goal& g,std::span<const float> x,
-               std::span<const float> expected,bool enforce) {
+               std::span<const float> expected,bool enforce,clock::time_point limit) {
+    check_budget(limit);
     Window w{};
     w.setup=engine.setup_ns;
     const unsigned slots=std::max(1u,plan.slots);
@@ -127,6 +128,7 @@ Window measure(Prepared& engine,const Candidate& plan,const Goal& g,std::span<co
             ++received;
         };
         while (received<count) {
+            check_budget(limit);
             auto target=start+period*next;
             if (next<count && next==received && clock::now()<target) std::this_thread::sleep_until(target);
             if (next<count && next-received<slots && clock::now()>=target) {
@@ -166,6 +168,7 @@ Window measure(Prepared& engine,const Candidate& plan,const Goal& g,std::span<co
         batch(g.samples,true);
     }
     load.finish();
+    check_budget(limit);
     if (g.background && !w.bulk) throw std::runtime_error("no background progress in measured window");
     const auto& summary=recorder.finish();
     w.seen=summary.recorded;

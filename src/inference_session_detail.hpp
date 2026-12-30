@@ -37,13 +37,34 @@ struct Binding {
 };
 struct Saved {
     std::string name;
+    bool operator==(const Saved&) const = default;
     std::uint64_t p50_ns{}, p99_ns{}, max_ns{}, misses{}, admission_ns{};
+};
+// Only published after the complete fixed-arrival validation and final replay.
+// No ordinary shortlist file may be treated as an admission receipt.
+struct Qualification {
+    Saved route;
+    std::uint64_t arrivals{}, windows{}, horizon_ns{}, background_min{};
+    std::int64_t expires{};
+    bool operator==(const Qualification&) const = default;
+};
+std::optional<Qualification> read_qualification(const Goal&, const std::string&, std::string& reason, clock::time_point limit);
+std::int64_t publish_qualification(const Goal&, const std::string&, const Qualification&);
+// Per-key nonblocking exclusion for the entire replay, independent of
+// the short directory locks around atomic publication.
+class QualificationWriter {
+    int fd_{-1};
+public:
+    QualificationWriter(const Goal&,const std::string& key);
+    ~QualificationWriter();
+    QualificationWriter(const QualificationWriter&)=delete;
+    QualificationWriter& operator=(const QualificationWriter&)=delete;
 };
 std::string workload_key(const Binding&);
 std::optional<Saved> read_profile(const std::filesystem::path& root, const std::string& key,
-                                  unsigned ttl_seconds, std::string& reason);
+                                  unsigned ttl_seconds, std::string& reason, clock::time_point limit=clock::time_point::max());
 void save_profile(const std::filesystem::path& root, const std::string& key, unsigned ttl_seconds,
-                  const Saved&);
+                  const Saved&, clock::time_point limit=clock::time_point::max());
 // The same gate is used for serving and for scheduled calibration. A burst
 // spends its credits in its original period. Credits never accumulate.
 struct ReleaseGate {
@@ -89,13 +110,22 @@ Window replay_arrivals(Prepared&, const Candidate&, const Goal&, const Arrivals&
                        std::span<const float> input, std::span<const float> expected,
                        std::span<const float> background_input, std::span<const float> background_expected);
 Window measure(Prepared&, const Candidate&,const Goal&,std::span<const float> input,
-               std::span<const float> expected,bool enforce);
+               std::span<const float> expected,bool enforce,
+               clock::time_point limit=clock::time_point::max());
+struct PreparationTimeout : std::runtime_error {
+    PreparationTimeout() : std::runtime_error("automatic preparation budget exhausted") {}
+};
+inline void check_budget(clock::time_point limit) {
+    if (limit!=clock::time_point::max() && clock::now()>=limit) throw PreparationTimeout{};
+}
 struct Decision {
     std::unique_ptr<Prepared> prepared;
     Shape input,output;
     int device{-1};
     unsigned slots{};
     std::uint64_t admission{};
+    std::int64_t expires{};
+    clock::time_point valid_until{clock::time_point::max()};
     std::string key, selected;
     std::string json; // setup diagnostics object without closing brace
 };
@@ -105,5 +135,6 @@ struct CudaReferences {
 };
 Decision plan(const std::filesystem::path&, std::optional<std::span<const float>>, const Goal&,
               std::optional<CudaReferences> external=std::nullopt,
-              std::optional<std::span<const float>> canaries=std::nullopt);
+              std::optional<std::span<const float>> canaries=std::nullopt,
+              std::string_view refresh_key={});
 } // namespace axon::inference::detail

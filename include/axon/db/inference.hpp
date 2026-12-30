@@ -89,6 +89,8 @@ public:
                                                         const context&, Cycle) noexcept;
     [[nodiscard]] std::expected<task::SlotCompletion<CycleResult>,status> try_take() noexcept;
     [[nodiscard]] result<void> cancel(task::SlotTicket) noexcept;
+    [[nodiscard]] GuardSnapshot performance() const;
+    [[nodiscard]] bool try_background_credit() noexcept;
     [[nodiscard]] const std::string& explain() const noexcept;
     [[nodiscard]] std::string_view session_key() const noexcept;
     [[nodiscard]] std::string_view session_route() const noexcept;

@@ -1,5 +1,6 @@
 #include "inference_session_detail.hpp"
 #include <axon/math.h>
+#include <axon/profile_directory.hpp>
 #include <axon/adaptive_select.hpp>
 #include <openssl/sha.h>
 #include <sys/resource.h>
@@ -55,6 +56,14 @@ void check_range(std::string_view name, Size value, Size low, Size high) {
 }
 
 void validate(const Goal& g) {
+    if (g.profiling<Profiling::standard || g.profiling>Profiling::qualify)
+        throw std::invalid_argument("invalid profiling mode");
+    if (g.profiling!=Profiling::standard && (g.mode==Mode::strict || g.period_ns) && !g.fixed_arrivals())
+        throw std::invalid_argument("automatic periodic or strict admission requires period and deadline");
+    if (g.profiling==Profiling::automatic &&
+        (g.prepare_budget.count()<=0 || g.prepare_budget>std::chrono::hours(1)))
+        throw std::invalid_argument("automatic preparation budget must be positive and at most one hour");
+    (void)PerformanceGuard(g.guard);
     check_range("cpu_threads",g.cpu_threads,1,16);
     if (g.cpu_threads>1 && !g.cpu_tiles)
         throw std::invalid_argument("cpu_threads > 1 requires cpu_tiles");
@@ -130,6 +139,9 @@ Binding bind_model(const Model& m,const Goal& g,const Machine& h,const Menu& men
         << hash({reinterpret_cast<const char*>(x.data()),x.size_bytes()}) << ' '
         << getpriority(PRIO_PROCESS,0) << ' ' << sched_getscheduler(0);
     cfg << " horizon-v1 " << g.prepare_arena_bytes << ' ' << family;
+    const auto& guard=g.guard;
+    cfg << " guard-v1 " << guard.target_ns << ' ' << guard.window << ' ' << guard.cooldown_windows
+        << ' ' << guard.background_credits << ' ' << guard.min_background_credits;
     if (g.auto_device || !g.cpu_tiles || g.cpu_threads!=1)
         cfg << " cpu-v1 " << g.auto_device << g.cpu_tiles << ' ' << g.cpu_threads;
     if (!reference_sha256.empty()) cfg << " cuda-probes-v1 " << reference_sha256;
@@ -244,7 +256,8 @@ std::string reason(const Menu& menu,const std::vector<Trial>& trials) {
 } // namespace
 
 Decision plan(const std::filesystem::path& path,std::optional<Input> supplied,const Goal& requested,
-              std::optional<CudaReferences> external,std::optional<Input> canaries) {
+              std::optional<CudaReferences> external,std::optional<Input> canaries,
+              std::string_view refresh_key) {
     Goal g=requested;
     if (g.background_period_ns || g.min_background_per_second) g.background=true;
     if (g.fixed_arrivals() && g.background && !g.background_period_ns) g.background_period_ns=g.period_ns;
@@ -253,7 +266,13 @@ Decision plan(const std::filesystem::path& path,std::optional<Input> supplied,co
         throw std::invalid_argument("external probes require explicit idle CUDA, no auto, background or example");
     if (canaries && (external || supplied))
         throw std::invalid_argument("use a canary pair without external probes or a calibration example");
+    const bool automatic=g.profiling==Profiling::automatic;
+    const auto limit=automatic ? clock::now()+g.prepare_budget : clock::time_point::max();
+    const bool resume=automatic && g.fixed_arrivals();
+    const bool qualify=g.profiling==Profiling::qualify;
     const Arrivals arrivals(g);
+    if (g.profiling!=Profiling::standard && g.profiles.empty()) g.profiles=profile_directory();
+    check_budget(limit);
     const bool fixed=g.fixed_arrivals();
     const auto bytes=read_file(path);
     auto model=parse(bytes);
@@ -308,12 +327,29 @@ Decision plan(const std::filesystem::path& path,std::optional<Input> supplied,co
     const auto binding=bind_model(model,g,machine,menu,canaries.value_or(inputs[0]),reference_sha256,
                                   canaries.has_value());
     const auto key=workload_key(binding);
+    if (!refresh_key.empty() && key!=refresh_key)
+        throw std::invalid_argument("refresh must preserve model, device, example and workload");
     if (!g.require_key.empty() && g.require_key!=key)
         throw std::invalid_argument("required session key mismatch");
     std::string cache="disabled";
+    check_budget(limit);
     std::optional<Saved> saved;
-    if (!g.profiles.empty()) {
-        saved=read_profile(g.profiles,key,g.ttl_seconds,cache);
+    std::optional<Qualification> prior;
+    std::optional<QualificationWriter> writer;
+    auto refuse=[&](const std::string& why) -> void {
+        throw NotQualified(why,R"({"schema":"axon.inference.session.v1","hard_rt":false,"wcet_proven":false,)"
+            R"("qualified":false,"selected":null,"key":)"+quote(key)+R"(,"cache":)"+quote(cache)+
+            R"(,"reason":)"+quote(why)+"}");
+    };
+    if (resume) {
+        prior=read_qualification(g,key,cache,limit);
+        if (!prior) refuse("no valid scheduled evidence ("+cache+"), run --profiling qualify offline");
+    } else if (qualify || !refresh_key.empty()) {
+        // Do not let an unsuccessful requalification leave its predecessor eligible.
+        if (fixed) writer.emplace(g,key);
+        cache="refresh";
+    } else if (!g.profiles.empty()) {
+        saved=read_profile(g.profiles,key,g.ttl_seconds,cache,limit);
         if (cache=="untrusted") throw std::runtime_error("private profile directory or file required");
     }
     model.weights.clear();
@@ -325,10 +361,12 @@ Decision plan(const std::filesystem::path& path,std::optional<Input> supplied,co
             reference_arena=peak_arena=cpu.arena_bytes();
             for (unsigned r=0;r<2;++r) {
                 generated[r].resize(output.size());
+                check_budget(limit);
                 cpu.run(inputs[r],generated[r]);
                 expected[r]=generated[r];
             }
         } catch (const std::exception& e) {
+            check_budget(limit);
             if (!fixed) throw;
             menu.rejected.emplace_back(std::string("reference unavailable - ")+e.what());
             menu.candidates.clear();
@@ -359,10 +397,11 @@ Decision plan(const std::filesystem::path& path,std::optional<Input> supplied,co
     auto sample=[&](Trial& t,unsigned r) {
         if (!t.rejection.empty() || t.rounds[r].seen) return;
         try {
+            check_budget(limit);
             Prepared engine(bytes,t.route,g,0,references);
             peak_arena=std::max(peak_arena,engine.prepare_arena);
             t.rounds[r]=fixed ? replay(engine,t.route,r) :
-                                measure(engine,t.route,g,inputs[r],expected[r],false);
+                                measure(engine,t.route,g,inputs[r],expected[r],false,limit);
             if (!fixed && g.mode==Mode::strict && !meets(g,t.rounds[r]))
                 t.rejection="observed latency, period or deadline exceeded";
         } catch (const std::exception& e) { t.rejection=e.what(); }
@@ -374,7 +413,8 @@ Decision plan(const std::filesystem::path& path,std::optional<Input> supplied,co
                 if (!shortlist || &t==&trials.front() || (cached!=trials.end() && &t==&*cached)) sample(t,r);
             }
     };
-    survey(!fixed && bool(saved));
+    if (!resume) survey(!fixed && bool(saved));
+    check_budget(limit);
     const bool drift=!fixed && saved && cached->rejection.empty() && drifted(*saved,cached->rounds);
     if (!fixed && saved && (drift || !cached->rejection.empty() || !meets(g,cached->rounds))) {
         cache="stale";
@@ -384,7 +424,43 @@ Decision plan(const std::filesystem::path& path,std::optional<Input> supplied,co
     Trial* winner=nullptr;
     Decision d{};
     Window check{};
-    if (fixed) {
+    if (resume) {
+        // The published route passed the independent schedule. Probe both
+        // inputs on the real prepared engine without replaying the timeline.
+        // The short probes never create, extend or replace a qualification.
+        const auto& admitted=prior->route;
+        for (auto& t:trials) {
+            if (t.route.name!=admitted.name) {
+                t.rejection="outside qualified route";
+                continue;
+            }
+            winner=&t;
+            t.reservation=d.admission=admitted.admission_ns;
+            try {
+                d.prepared=std::make_unique<Prepared>(bytes,t.route,g,d.admission,references);
+                peak_arena=std::max(peak_arena,d.prepared->prepare_arena);
+                Goal probe=g;
+                probe.period_ns=0;
+                probe.background=false;
+                probe.samples=std::min(8u,g.samples);
+                probe.warmup=std::min(2u,g.warmup);
+                auto single=t.route;
+                single.slots=1; // no burst of extra work on an idle-start check
+                for (unsigned r=0;r<2;++r) {
+                    check=measure(*d.prepared,single,probe,inputs[r],expected[r],true,limit);
+                    t.rounds[r]=check;
+                    if (!meets(probe,check)) refuse("startup probe exceeded previously qualified target");
+                }
+            } catch (const PreparationTimeout&) { throw; }
+              catch (const NotQualified&) { throw; }
+              catch (const std::exception& error) {
+                refuse(std::string("qualified startup probe failed - ")+error.what());
+            }
+        }
+        if (!winner) refuse("qualified route is unavailable");
+        auto latest=read_qualification(g,key,cache,limit);
+        if (!latest || *latest!=*prior) refuse("qualification expired or changed during preparation");
+    } else if (fixed) {
         // Freeze admission before holdout. Never learn from a validation miss,
         // retry a failed window, or reuse a validation latency as a tuning score.
         for (auto& t:trials) {
@@ -413,7 +489,8 @@ Decision plan(const std::filesystem::path& path,std::optional<Input> supplied,co
             else if (!meets(g,t.rounds)) t.rejection="arrival tuning window missed its target";
         }
     }
-    for (;;) {
+    while (!resume) {
+        check_budget(limit);
         winner=nullptr;
         for (auto& t:trials) {
             if (!t.rejection.empty() || !t.rounds[1].seen) continue;
@@ -425,6 +502,7 @@ Decision plan(const std::filesystem::path& path,std::optional<Input> supplied,co
             saved.reset();
             cache="stale";
             survey(false);
+            check_budget(limit);
             continue;
         }
         d.admission=fixed ? winner->reservation : g.mode==Mode::strict ?
@@ -435,7 +513,7 @@ Decision plan(const std::filesystem::path& path,std::optional<Input> supplied,co
             if (fixed) {
                 check=replay(*d.prepared,winner->route,0);
                 winner->confirmation=check;
-            } else check=measure(*d.prepared,winner->route,g,inputs[0],expected[0],true);
+            } else check=measure(*d.prepared,winner->route,g,inputs[0],expected[0],true,limit);
             if ((fixed || g.mode==Mode::strict) && !meets(g,check))
                 throw std::runtime_error("final admission validation missed its target");
             break;
@@ -444,17 +522,45 @@ Decision plan(const std::filesystem::path& path,std::optional<Input> supplied,co
             d.prepared.reset();
         }
     }
-    if (winner && !g.require_route.empty() && (g.require_route!=winner->route.name || !meets(g,check) ||
-                                    !meets(g,winner->rounds)))
+    if (winner && !g.require_route.empty() && (g.require_route!=winner->route.name || (!resume && (!meets(g,check) ||
+                                    !meets(g,winner->rounds)))))
         throw std::runtime_error("required session route mismatch");
     if (!fixed && g.mode==Mode::strict) d.admission=std::max(d.admission,check.maximum);
+    if (!refresh_key.empty() && (!winner || !meets(g,check) || !meets(g,winner->rounds)))
+        throw std::runtime_error("refresh did not meet target, original session retained");
     if (saved) {
         if (!winner) cache="stale";
         else if (saved->name!=winner->route.name) cache="reselected";
     }
-    if (winner && !g.profiles.empty() && (fixed || cache!="hit"))
+    check_budget(limit);
+    if (winner && fixed && qualify) {
+        Qualification q{{winner->route.name,check.p50,check.p99,check.maximum,0,d.admission},
+                        0,0,arrivals.horizon,check.background.within_window};
+        auto count=[&](const Window& w) {
+            if (!w.passed || w.horizon!=q.horizon_ns || w.seen!=g.samples || w.misses)
+                throw std::runtime_error("incomplete independent validation");
+            ++q.windows;
+            q.arrivals+=w.seen;
+            q.background_min=std::min(q.background_min,w.background.within_window);
+            q.route.p50_ns=std::max(q.route.p50_ns,w.p50);
+            q.route.p99_ns=std::max(q.route.p99_ns,w.p99);
+            q.route.max_ns=std::max(q.route.max_ns,w.maximum);
+        };
+        for (auto& w:winner->checks) count(w);
+        count(check);
+        d.expires=publish_qualification(g,key,q);
+    } else if (winner && !resume && !g.profiles.empty() && (fixed || cache!="hit")) {
         save_profile(g.profiles,key,g.ttl_seconds,{winner->route.name,check.p50,check.p99,
-                                                  check.maximum,check.misses,d.admission});
+                                                  check.maximum,check.misses,d.admission},limit);
+    }
+    if (prior) d.expires=prior->expires;
+    if (d.expires) {
+        const auto anchor=clock::now();
+        const auto left=std::chrono::seconds(d.expires)-std::chrono::system_clock::now().time_since_epoch();
+        if (left<=left.zero()) refuse("qualification expired before activation");
+        d.valid_until=anchor+std::min(std::chrono::duration_cast<clock::duration>(left),
+            std::chrono::duration_cast<clock::duration>(std::chrono::seconds(g.ttl_seconds)));
+    }
     d.input=input; d.output=output;
     if (winner) {
         d.key=key;
@@ -476,7 +582,12 @@ Decision plan(const std::filesystem::path& path,std::optional<Input> supplied,co
       << R"(,"min_background_per_second":)" << g.min_background_per_second
       << R"(,"key":)" << quote(key) << R"(,"cache":)" << quote(cache)
       << R"(,"cache_drift":)" << drift
-      << R"(,"evidence":)" << quote(fixed ? "fixed_arrivals" : saved ? "remeasured_shortlist" : "measured_survey")
+      << R"(,"profiling":)" << quote(automatic ? "auto" : qualify ? "qualify" : "standard")
+      << R"(,"prepare_budget_ns":)" << (automatic ? g.prepare_budget.count() : 0)
+      << R"(,"qualification_windows":)" << (prior ? prior->windows : fixed && qualify && winner ? g.repeats+1 : 0)
+      << R"(,"qualification_arrivals":)" << (prior ? prior->arrivals : fixed && qualify && winner ? g.samples*(g.repeats+1) : 0)
+      << R"(,"qualification_expires":)" << d.expires
+      << R"(,"evidence":)" << quote(resume ? "cached_qualification" : fixed ? "fixed_arrivals" : saved ? "remeasured_shortlist" : "measured_survey")
       << R"(,"input_binding":)" << quote(canaries ? "canary_pair" : references ? "cuda_probes" : "example")
       << R"(,"samples":)" << g.samples << R"(,"expected_calls":)" << g.expected_calls
       << R"(,"consumer":"host_fp64_sum","total_measured":false)"
@@ -509,8 +620,8 @@ Decision plan(const std::filesystem::path& path,std::optional<Input> supplied,co
       << R"(,"reference_arena_bytes":)" << reference_arena
       << R"(,"prepare_arena_bytes":)" << peak_arena << R"(,"prepare_arena_limit":)" << g.prepare_arena_bytes
       << R"(,"admission_ns":)" << (winner ? d.admission : 0) << R"(,"observed_max_ns":)" << (winner ? check.maximum : 0)
-      << R"(,"target_met":)" << (winner && meets(g,check) && meets(g,winner->rounds))
-      << R"(,"criterion":)" << quote(fixed && g.mode==Mode::throughput ?
+      << R"(,"target_met":)" << (winner && (resume || (meets(g,check) && meets(g,winner->rounds))))
+      << R"(,"criterion":)" << quote(resume ? "qualified route, startup correctness and latency probes only" : fixed && g.mode==Mode::throughput ?
           "consistent on-time foreground and in-window bulk delivery, then p99" : g.mode==Mode::throughput ?
           "lower elapsed time in both rounds after target checks" :
           "two rounds with no median or p99 regression and lower amortized p99")
@@ -552,6 +663,7 @@ Decision plan(const std::filesystem::path& path,std::optional<Input> supplied,co
     s << ']';
     if (!winner) throw NotQualified("not qualified - "+reason(menu,trials),s.str()+"}");
     d.json=s.str();
+    check_budget(limit);
     return d;
 }
 } // namespace axon::inference::detail

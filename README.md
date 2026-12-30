@@ -53,7 +53,7 @@
 | GPU 없이 CPU로 모델 실행 | [CPU 실행·선택 기준과 TensorRT 연동 설계](docs/inference-cpu.ko.md) · [합성 실험](benchmarks/inference/cpu_tiles.py) | 단일 입력 내적, 캐시 크기에 맞춘 행 분할, 스레드 상한 |
 | TensorRT 엔진을 C++에서 실행 | [TensorRT 슬롯과 전송 비교](docs/inference-tensorrt.ko.md) | 고정 장치 주소, pinned 입력·출력, 완료 후 결과 공개 |
 | 모델별 자원과 요청 마감 관리 | [실행 계약과 전용 슬롯](docs/inference-latency.ko.md) · [단독·혼합 부하 시험](benchmarks/inference/latency.md) | SM 분할 검증, 전송 제한, 마감 전 거절 및 결과 수명 관리 |
-| 모델과 목표 지연으로 실행 경로 선택 | [Session 준비·설명·실행](docs/inference-session.ko.md) · [CPU 단독·혼합 측정](benchmarks/inference/session.md) | 장치 조사, 두 구간 실측, 프로파일 재검증, 엄격한 접수 제한 |
+| 모델과 목표 지연으로 실행 경로 선택 | [자동 설정](#자동-설정과-실행-중-감시) · [Session 준비·설명·실행](docs/inference-session.ko.md) · [CPU 단독·혼합 측정](benchmarks/inference/session.md) | 장치 조사, 두 구간 실측, 프로파일 재검증, 엄격한 접수 제한 |
 | C++에서 주기적으로 프레임 처리 | [`Runtime::prepare_gemv`](#cpp-sdk), [`SlotWorker`](docs/rt-slots.ko.md) | 수치 연산 계획, 고정 슬롯, 메모리 풀 |
 | GPU에 가중치를 유지하며 입력 교체 | [`rt.prepare_cuda_slots`](#cuda-데이터-이동) | GPU 배열, 전송 버퍼, 실행 스트림 |
 | 프로세스나 서버 사이에 요청 전달 | [`Peer`, `Server`](#전송-경로) | 요청 슬롯과 통신 채널 |
@@ -339,6 +339,19 @@ PYTHONPATH="$sdk/share/axon" python3 -B -m axon_session_total demo.axir \
 - **CUDA**는 `ArrayContext`와 `OperatorChain`에서 상주 가중치와 고정 호스트 메모리를 활용합니다. [CUDA Graph 재생, cuBLASLt, 선형층과 bias 결합, add와 정규화 결합, 분할 attention](docs/inference.md#storage-and-execution)에는 각각 적용 조건이 있습니다. `--device auto --cuda-idle`은 사용이 허가된 유휴 GPU 한 장의 전체 UUID를 `CUDA_VISIBLE_DEVICES`로 지정했을 때 CPU와 CUDA를 비교합니다. 장치 조사 실패 시 CPU 사용 사유를 남깁니다. 필수 SM 분할과 [CUDA 전용 참조 검사](docs/inference.md#cuda-only-reference-checks)는 실패하면 거절합니다.
 - **선택과 재검증**은 `prepare`에서 진행합니다. `latency`는 지연과 준비 비용을, `throughput`은 구간 처리량을 비교합니다. `explain()`은 후보별 결과와 탈락 사유를 반환합니다. [프로파일](docs/inference-session.ko.md#프로파일과-계측)은 모델·가중치, 입력, 장치·드라이버, 빌드, 실행 설정과 경합 조건에 묶입니다. 기존 `axon_adaptive.workload_key`와 같은 키를 사용합니다. 조건이 달라지거나 만료되면 재평가합니다. 요청 처리 중에는 고정 크기 추적 버퍼를 쓰고 튜닝과 [CUPTI 수집](benchmarks/inference/packed.md)은 별도 단계에서 수행합니다.
 - **TensorRT**는 `Session`의 자동 후보와 독립적입니다. 정적 2차원 FP32 입출력 한 쌍, 프로파일 하나, 보조 스트림이 없는 엔진을 사용합니다. `run()`은 장치 배열을 직접 연결하고 `run_pinned()`는 H2D, `enqueueV3`, D2H를 같은 스트림에서 처리합니다. 결과를 읽는 동안 덮어쓰기를 막고 완료가 불확실하면 슬롯을 격리합니다.
+
+### 자동 설정과 실행 중 감시
+
+처음에는 `auto session = axon::prepare("demo.axir", {.latency = std::chrono::milliseconds{1}});`로 시작하세요. 장비를 확인하고 두 입력에서 후보를 비교한 뒤 사용자 전용 캐시에 기록합니다. 다음 실행에서는 저장 후보와 기준 경로를 다시 측정합니다. CUDA는 유휴 장치 사용을 별도로 허용해야 합니다.
+
+| 작업 | 진입점 |
+|---|---|
+| 일반 CPU 보정 캐시 자동 생성 | [`RuntimeOptions::automatic()`](docs/profile-cache.ko.md) |
+| 긴 주기 검증과 앱 시작 분리 | [`--profiling qualify` 후 `--profiling auto`](docs/automatic-profiling.ko.md) |
+| 연속 지연과 병목 확인, 선택적인 배경 작업 조절 | [`performance()`와 `try_background_credit()`](docs/performance-guard.ko.md) |
+| 검증된 DB 조회·저장 경로 선택 | [`db::AutomaticProfiles`](docs/database-inference.ko.md) |
+
+주기와 마감을 함께 설정하면 자동 모드는 같은 실행 파일과 조건에서 별도 검증한 기록을 요구합니다. 기록이 없거나 만료되면 시작할 때 전체 시간표를 재생하지 않고 이유를 알려 줍니다. 기존 `Session::prepare`와 CLI의 기본 `standard` 동작은 유지됩니다. [설치 예제](docs/automatic-profiling.ko.md)와 [CPU 재시작 시험 원본](benchmarks/inference/automatic.md)을 제공합니다. 합성 행렬 곱을 10쌍 측정했을 때 전체 시간표 재생과 기존 승인 확인의 준비 시간 중앙값은 각각 227.68 ms, 16.70 ms였습니다. 이 차이는 준비 단계에서 발생했습니다.
 
 ### 주기 요청과 지연 검증
 
@@ -714,6 +727,7 @@ C에서는 `AXON_RUNTIME_OPTIONS_INIT`으로 옵션을 초기화하고 `axon_run
 |---|---|---|
 | 실행 프로파일 | 런타임의 구현 선택 기준 지정 | `RuntimeOptions.profile` 또는 [`runtime.profile`](runtime.example.yaml) |
 | 보정 캐시 | 같은 장비와 작업 조건에서 CPU 보정값 재사용 | `<cache-dir>/axon-<키 체크섬>.profile` |
+| [자동 추론 보정 및 주기 검증](docs/automatic-profiling.ko.md) | 실행 후보와 독립 검증 결과를 분리 | 사용자 전용 캐시의 `.inference`와 `.qualified` |
 | [DB 보정 캐시](docs/database.ko.md) | SQLite·PostgreSQL 배치 크기와 PostgreSQL 파이프라인 선택 | `<cache-dir>/axon-db-<key>.profile` |
 | [장치](docs/device-profiles.ko.md) | 행렬 크기별 직접 실행, 고정 풀과 작업자 비교 | `benchmarks/devices/<target>/<UTC>.json` |
 | [CPU 앱 정책](docs/adaptive-execution.ko.md) | 호출 횟수와 시작 상태별로 검증한 고정 행렬곱 경로 | `<private-dir>/<storage-key>.json` · `adaptive.Profiles` |

@@ -331,6 +331,8 @@ out[8]    ←  storeu(s2)
 
 ### 模型推理与内存复用
 
+[`axon::prepare`](docs/automatic-profiling.ko.md) 启用自动校准和用户专用缓存。指定周期和截止时间时，先使用相同的可执行文件和负载运行 `--profiling qualify` 离线验证，再用 `--profiling auto` 启动。记录缺失或过期时会拒绝启动。CLI 和 `Session::prepare` 仍默认使用 `standard`。另见[延迟监测](docs/performance-guard.ko.md)和[数据库路径选择](docs/database-inference.ko.md)。使用 CUDA 需要明确授权使用空闲 GPU。
+
 将可信的 `torch.export` 模型[转换为 AXIR](docs/inference.md#run-a-synthetic-model) 后，运行时无需 Python 或 PyTorch。推理模块支持固定形状的 FP32 模型，不支持训练和动态形状，遇到不支持的算子会拒绝加载。
 
 安装 OpenSSL 开发头文件后，在仓库根目录构建 CPU 版推理工具。转换合成模型需要 PyTorch 和 NumPy。请向 `export_model` 传入已调用 `.eval()` 的可信 CPU 模型，以及一个在 CPU 上连续存储的二维 FP32 输入矩阵。[转换含高维中间张量的模型](docs/inference.md#packed-tensor-graphs)时可指定 `packed=True`。请使用尚不存在的输出文件。

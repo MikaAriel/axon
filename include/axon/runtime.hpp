@@ -2,6 +2,7 @@
 
 #include "benchmark.hpp"
 #include "core/profile.hpp"
+#include "profile_directory.hpp"
 #include "hardware.hpp"
 #include "resources.hpp"
 #include "task/realtime.hpp"
@@ -76,6 +77,13 @@ struct RuntimeOptions {
     // reserve their own scratch. Slots are independent of execution workers.
     std::size_t batch_capacity{};
     unsigned batch_slots{1}; // 1..32 simultaneous unordered validations
+
+    // Opt in to persistent CPU calibration. Plain RuntimeOptions keeps file I/O disabled.
+    [[nodiscard]] static RuntimeOptions automatic() {
+        RuntimeOptions options;
+        options.cache_directory = profile_directory();
+        return options;
+    }
 };
 
 namespace detail { class BatchWorkspace; }

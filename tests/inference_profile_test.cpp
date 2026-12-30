@@ -187,6 +187,41 @@ void test() {
     }
     writer.join();
     second.join();
+    // The private scheduled record must match the actual number of
+    // arrivals over every holdout and confirmation, including partial bursts.
+    axon::inference::Goal g{.mode=axon::inference::Mode::strict,.deadline_ns=100,
+        .period_ns=200,.samples=5,.background=true,.profiles=temp.path,.burst=2,
+        .background_period_ns=300};
+    Qualification q{{"cpu-q2",10,13,20,0,23},15,3,600,2};
+    auto previous=[&] {
+        return read_qualification(g,key,reason,axon::clock::time_point::max());
+    };
+    check(!previous() && reason=="miss");
+    {
+        QualificationWriter pending(g,key);
+        rejects([&] { QualificationWriter conflicting(g,key); });
+        for (auto field : {&Qualification::arrivals,&Qualification::windows,
+                           &Qualification::horizon_ns,&Qualification::background_min}) {
+            auto short_run=q;
+            --(short_run.*field);
+            rejects([&] { publish_qualification(g,key,short_run); });
+        }
+        for (auto field : {&Saved::misses,&Saved::max_ns,&Saved::admission_ns}) {
+            auto invalid=q;
+            invalid.route.*field=g.deadline_ns;
+            rejects([&] { publish_qualification(g,key,invalid); });
+        }
+        auto expires=publish_qualification(g,key,q);
+        auto admitted=previous();
+        check(admitted && admitted->expires==expires && admitted->route==q.route);
+    }
+    // A failed second campaign leaves no active qualification, even if a
+    // valid ordinary hint exists under the same workload key.
+    { QualificationWriter aborted(g,key); }
+    check(!previous() && reason=="miss");
+    fs::create_symlink(path,temp.path/(key+".qualified"));
+    check(!previous() && reason=="untrusted");
+    rejects([&] { QualificationWriter unsafe(g,key); });
     check(read_profile(temp.path,key,300,reason).has_value());
     for (const auto& e : fs::directory_iterator(temp.path))
         check(!e.path().filename().string().starts_with(".inference-"));

@@ -4,6 +4,8 @@
 
 `axon::inference::Session`은 정적 FP32 AXIR 한 개의 실행 경로를 준비한다. 기본값은 CPU와 지연 중심 선택이다. 호출자는 모델과 예시 입력 또는 형상, 목표, 동시성 상한을 제공한다. CPU와 CUDA 모두 실행에는 Python과 torch가 필요 없다. 학습과 동적 형상은 지원하지 않는다.
 
+[자동 시작과 검증 분리](automatic-profiling.ko.md)를 사용하면 앱에서 `axon::prepare` 한 번으로 일반 보정과 캐시를 설정할 수 있다. 아래는 기존 명시적 API의 기본 동작이다.
+
 ## 첫 실행
 
 [설치 예제](inference.md#run-a-synthetic-model)의 4 × 16 입력과 4 × 8 출력 모델을 사용한다. 실행 파일은 새 출력 파일만 만든다. 입출력 파일을 둘 다 생략하면 AXIR 입력 형상에 맞춰 결정적인 합성 입력을 생성한다. `--shape`는 형상 일치 검사다.
@@ -147,7 +149,7 @@ if (done && done->ticket == ticket && done->outcome && !done->uncertain &&
 
 `evidence`는 전체 탐색 `measured_survey`, 저장 후보 재측정 `remeasured_shortlist`, 예약 부하 검증 `fixed_arrivals`를 구분한다. 일반 캐시 재검사에서 두 구간 모두 이전에 저장한 p50 또는 p99보다 25% 넘게 느리면 `cache_drift=true`와 `cache=stale`을 기록하고 남은 후보를 다시 비교한다. 이 수치는 일시적인 변동에 대응하기 위한 재탐색 기준이다. 통계적 신뢰구간이나 서비스 보장은 아니다.
 
-`--profiles DIR`는 현재 사용자가 소유한 기존 0700 디렉터리를 사용한다. [네이티브 키](../src/inference_profile.cpp)는 기존 `axon_adaptive.workload_key(**explain["binding"])`와 동일하다. 모델·가중치, 예시 입력, 형상, 모드, 표본 수, 부하, 장치와 드라이버, CPU 토폴로지, 부팅 식별자, 실행 파일·수학 라이브러리와 후보 설정을 반영한다. 파일은 0600으로 원자적으로 교체한다. `.inference`는 준비 후보를 줄이는 용도다. 기본 TTL은 3600초다. 만료, 손상, 키 변경 시 기존 결정을 재사용하지 않는다. 기본 측정에서는 적중해도 기준과 선택 경로를 다시 검증한다. 고정 도착 키에는 주기, 버스트 크기, 반복 횟수, 배경 주기와 하한이 들어간다. 캐시 적중과 관계없이 전체 후보를 다시 검증하며 이전 기록만으로 실행을 승인할 수 없다.
+`--profiles DIR`는 현재 사용자가 소유한 기존 0700 디렉터리를 사용한다. [네이티브 키](../src/inference_profile.cpp)는 기존 `axon_adaptive.workload_key(**explain["binding"])`와 동일하다. 모델·가중치, 예시 입력, 형상, 모드, 표본 수, 부하, 장치와 드라이버, CPU 토폴로지, 부팅 식별자, 실행 파일·수학 라이브러리와 후보 설정을 반영한다. 파일은 0600으로 원자적으로 교체한다. `.inference`는 준비 후보를 줄이는 용도다. 기본 TTL은 3600초다. 만료, 손상, 키 변경 시 기존 결정을 재사용하지 않는다. 기본 측정에서는 적중해도 기준과 선택 경로를 다시 검증한다. 고정 도착 키에는 주기, 버스트 크기, 반복 횟수, 배경 주기와 하한이 들어간다. 기본 `standard` 모드는 캐시 적중과 관계없이 전체 후보를 다시 검증한다. `--profiling qualify`는 독립 검증과 최종 확인을 모두 통과한 별도 `.qualified` 기록을 작성한다. `--profiling auto`는 기록을 확인하고 해당 실행 경로를 짧게 재검사한다. 이때 `evidence=cached_qualification`으로 구분한다.
 
 기존 adaptive 승인은 별도 선택 기능이다. 두 경로 전용 승인 도구는 `--no-cpu-tiles`로 CPU 기준과 결합 경로만 비교한다. 행 분할과 스레드 선택은 네이티브 프로파일을 사용한다. [`axon_session_profile.py`](../python/axon_session_profile.py)는 설치된 실행 파일을 새 프로세스에서 실행하고 `choose`, `publish`, `resolve`를 호출한다. CPU 직접 지연 모드에서 100개 이상 표본과 두 구간의 결합 우위가 있어야 `axon.adaptive.1`의 `.json`을 저장한다. 두 구간은 한 프로세스의 다른 입력과 순서를 쓴다. 독립 프로세스의 전체 실행 비용 검증은 포함하지 않는다.
 

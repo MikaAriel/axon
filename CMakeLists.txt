@@ -163,7 +163,7 @@ foreach(input CMakeLists.txt cmake/Atomic.cmake src/math_origin.hpp src/device.c
               src/hardware.cpp src/hardware_detail.hpp src/calibration.cpp src/paired.hpp src/runtime.cpp include/axon/runtime_policy.hpp src/graph.cpp include/axon/task/graph.hpp
               src/batch.cpp src/tbb.cpp src/tbb_backend.hpp src/runtime_detail.hpp include/axon/math.h include/axon/runtime.h
               src/profile_cache.cpp src/math.cpp src/peer_calibration.cpp src/peer.cpp src/frame.cpp src/net/request_pool.hpp
-              src/pool.cpp src/reservation.hpp include/axon/memory/frame.hpp include/axon/memory/block_ref.hpp include/axon/runtime.hpp include/axon/math/kernel.hpp include/axon/memory/pool.hpp
+              src/pool.cpp src/reservation.hpp include/axon/memory/frame.hpp include/axon/memory/block_ref.hpp include/axon/runtime.hpp include/axon/profile_directory.hpp include/axon/math/kernel.hpp include/axon/memory/pool.hpp
               include/axon/task/channel.hpp include/axon/task/thread.hpp include/axon/task/pipeline.hpp)
     set(file "${CMAKE_CURRENT_SOURCE_DIR}/${input}")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${file}")
@@ -343,6 +343,13 @@ option(AXON_WITH_FABRIC "Build opt-in Fabric experiments from source" OFF)
 option(AXON_WITH_ADAPTIVE "Build opt-in workload profiling for AXON row plans" OFF)
 if(AXON_WITH_FABRIC OR AXON_WITH_ADAPTIVE)
     set(AXON_WITH_HETEROGENEOUS ON)
+endif()
+if(BUILD_TESTING AND CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
+    foreach(test profile_directory performance_guard)
+        add_executable(axon_${test}_test tests/${test}_test.cpp)
+        target_link_libraries(axon_${test}_test PRIVATE axon_runtime)
+        add_test(NAME ${test} COMMAND axon_${test}_test)
+    endforeach()
 endif()
 include(cmake/Inference.cmake)
 include(cmake/DatabaseInference.cmake)

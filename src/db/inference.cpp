@@ -143,11 +143,16 @@ struct InferencePipeline::Impl {
     std::size_t outstanding{}; // producer only, including completed but uncollected tickets
     Time last{};
     const std::thread::id owner = std::this_thread::get_id();
+    PerformanceGuard guard;
     std::exception_ptr startup_error;
     Queue worker;
 
     Impl(PipelineSpec spec, task::SlotOptions options)
-        : worker(std::move(options),
+        : guard([&] {
+              auto g=spec.goal.guard;
+              if (!g.target_ns) g.target_ns=spec.goal.latency_ns;
+              return g;
+          }()), worker(std::move(options),
                  [this, spec = std::move(spec), engine = std::unique_ptr<Engine>{}]
                  (const context& ctx, const Job& job, task::SlotTicket) mutable -> result<CycleResult> {
                      if (!engine) {
@@ -224,8 +229,11 @@ InferencePipeline InferencePipeline::prepare(PipelineSpec spec, const PathPlan& 
     return out;
 }
 result<CycleResult> InferencePipeline::run(Cycle cycle, clock::duration timeout) noexcept {
-    if (timeout <= clock::duration::zero())
+    if (timeout <= clock::duration::zero()) {
+        if (std::this_thread::get_id()==impl_->owner)
+            impl_->guard.observe({.missed=true,.rejected=true});
         return std::unexpected(failure{status::expired, delivery::not_sent});
+    }
     const auto arrival = clock::now();
     const auto due = arrival > Time::max() - timeout ? Time::max() : arrival + timeout;
     return run_at(arrival, {due}, cycle);
@@ -234,8 +242,10 @@ result<CycleResult> InferencePipeline::run(Cycle cycle, clock::duration timeout)
 result<CycleResult> InferencePipeline::run_at(Time arrival, const context& ctx, Cycle cycle) noexcept {
     if (std::this_thread::get_id() != impl_->owner)
         return std::unexpected(failure{status::invalid, delivery::not_sent});
-    if (impl_->outstanding)
+    if (impl_->outstanding) {
+        impl_->guard.observe({.rejected=true});
         return std::unexpected(failure{status::busy, delivery::not_sent});
+    }
     const auto ticket = try_submit_at(arrival, ctx, cycle);
     if (!ticket) return std::unexpected(ticket.error());
     for (;;) {
@@ -256,11 +266,15 @@ result<task::SlotTicket> InferencePipeline::try_submit_at(Time arrival, const co
     if (std::this_thread::get_id()!=impl_->owner || !cycle.id || !cycle.snapshot || !cycle.state || arrival < Time{} || arrival > clock::now() ||
         ctx.deadline <= arrival)
         return std::unexpected(failure{status::invalid, delivery::not_sent});
+    auto deny = [&]() -> result<task::SlotTicket> {
+        impl_->guard.observe({.rejected=true});
+        return std::unexpected(failure{status::denied, delivery::not_sent});
+    };
     auto deadline = ctx.deadline;
     if (impl_->measured) {
         const auto now = epoch_seconds();
         if (now < impl_->measured || now - impl_->measured >= impl_->ttl)
-            return std::unexpected(failure{status::denied, delivery::not_sent});
+            return deny();
         auto span = std::chrono::nanoseconds(impl_->deadline_ns);
         if (arrival <= Time::max()-span) deadline = std::min(deadline,arrival+span);
     }
@@ -270,9 +284,10 @@ result<task::SlotTicket> InferencePipeline::try_submit_at(Time arrival, const co
     if (impl_->measured && impl_->issued &&
         (same ? impl_->issued >= impl_->burst :
                 arrival - impl_->last < std::chrono::nanoseconds(impl_->period_ns)))
-        return std::unexpected(failure{status::denied, delivery::not_sent});
+        return deny();
     auto ticket = impl_->worker.try_submit({deadline, ctx.stop}, Job{arrival, cycle});
     if (ticket) ++impl_->outstanding;
+    else impl_->guard.observe({.missed=ticket.error().reason==status::expired,.rejected=true});
     if (ticket && impl_->measured) {
         impl_->issued = same ? impl_->issued + 1 : 1;
         impl_->last = arrival;
@@ -281,11 +296,33 @@ result<task::SlotTicket> InferencePipeline::try_submit_at(Time arrival, const co
 }
 std::expected<task::SlotCompletion<CycleResult>,status> InferencePipeline::try_take() noexcept {
     auto done = impl_->worker.try_take();
-    if (done) --impl_->outstanding;
+    if (done) {
+        --impl_->outstanding;
+        if (done->outcome) {
+            const auto& r=*done->outcome;
+            // Aggregate disjoint top-level stages only. Query/decode can nest.
+            const auto db=r.sample[Stage::read].ns+r.sample[Stage::record].ns+r.sample[Stage::ack].ns;
+            const auto elapsed=std::chrono::duration_cast<std::chrono::nanoseconds>(r.finished-r.arrival);
+            impl_->guard.observe({.elapsed_ns=static_cast<std::uint64_t>(elapsed.count()),
+                .queue_ns=done->queue_ns,.db_ns=db,.inference_ns=r.sample[Stage::inference].ns,
+                .missed=r.late || done->late || r.state==State::expired,
+                .failed=r.state!=State::consumed || !r.committed || !r.acknowledged});
+        } else {
+            impl_->guard.observe({.missed=done->late || done->outcome.error().reason==status::expired,
+                                  .failed=true});
+        }
+    }
     return done;
 }
 result<void> InferencePipeline::cancel(task::SlotTicket ticket) noexcept { return impl_->worker.cancel(ticket); }
 std::string_view InferencePipeline::session_key() const noexcept { return impl_->key; }
 std::string_view InferencePipeline::session_route() const noexcept { return impl_->route; }
+GuardSnapshot InferencePipeline::performance() const {
+    if (std::this_thread::get_id()!=impl_->owner) throw std::logic_error("performance requires DB producer");
+    return impl_->guard.snapshot();
+}
+bool InferencePipeline::try_background_credit() noexcept {
+    return std::this_thread::get_id()==impl_->owner && impl_->guard.try_background();
+}
 const std::string& InferencePipeline::explain() const noexcept { return impl_->explanation; }
 } // namespace axon::db

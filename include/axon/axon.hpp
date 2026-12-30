@@ -48,6 +48,7 @@
 #endif
 #ifdef AXON_HAS_DB_INFERENCE
 #include "db/inference.hpp"
+#include "db/automatic.hpp"
 #endif
 
 #ifdef AXON_HAS_BULK

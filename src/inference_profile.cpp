@@ -13,6 +13,7 @@
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <thread>
 #include <utility>
 
 namespace axon::inference::detail {
@@ -133,16 +134,23 @@ std::string workload_key(const Binding& b) {
     return digest(out.view());
 }
 
-std::optional<Saved> read_profile(const std::filesystem::path& root, const std::string& key,
-                                  unsigned ttl_seconds, std::string& reason) {
-    reason="invalid";
-    if (!valid_hash(key) || !ttl_seconds || ttl_seconds>max_ttl) return {};
+namespace {
+bool lock_cache(int fd,int mode,clock::time_point limit) {
+    if (limit==clock::time_point::max()) return flock(fd,mode)==0;
+    for (;;) {
+        check_budget(limit);
+        if (!flock(fd,mode|LOCK_NB)) return true;
+        if (errno!=EWOULDBLOCK && errno!=EINTR) return false;
+        std::this_thread::sleep_for(std::chrono::microseconds(100));
+    }
+}
+std::string read_bytes(const std::filesystem::path& root,const std::string& target,std::string& reason,
+                       clock::time_point limit) {
     File dir=directory(root);
     reason="untrusted";
     // Pair with the publisher's directory lock. An atomic replacement
     // otherwise drops the old file's link count between openat and fstat.
-    if (dir.fd<0 || flock(dir.fd,LOCK_SH)) return {};
-    auto target=key+".inference";
+    if (dir.fd<0 || !lock_cache(dir.fd,LOCK_SH,limit)) return {};
     File in(openat(dir.fd,target.c_str(),O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK));
     if (in.fd<0) {
         if (errno==ENOENT) reason="miss";
@@ -154,7 +162,122 @@ std::optional<Saved> read_profile(const std::filesystem::path& root, const std::
     if (st.st_size<=0 || std::uint64_t(st.st_size)>max_bytes) return {};
     std::array<char,max_bytes+1> text;
     if (::read(in.fd,text.data(),text.size())!=st.st_size) return {};
-    std::string raw(text.data(),st.st_size);
+    return {text.data(),static_cast<std::size_t>(st.st_size)};
+}
+
+void write_bytes(const std::filesystem::path& root,const std::string& target,std::string_view bytes,
+                 clock::time_point limit=clock::time_point::max()) {
+    File dir=directory(root);
+    if (dir.fd<0 || !lock_cache(dir.fd,LOCK_EX,limit))
+        throw std::runtime_error("private inference profile directory required");
+    struct stat st{};
+    const bool exists=fstatat(dir.fd,target.c_str(),&st,AT_SYMLINK_NOFOLLOW)==0;
+    if (exists ? !trusted(st) : errno!=ENOENT)
+        throw std::runtime_error("unsafe inference profile target");
+    std::array<unsigned char,16> nonce;
+    if (RAND_bytes(nonce.data(),nonce.size())!=1)
+        throw std::runtime_error("cannot name temporary inference profile");
+    auto tmp=".inference-"+encode_hex(nonce);
+    File out(openat(dir.fd,tmp.c_str(),O_CREAT|O_EXCL|O_WRONLY|O_NOFOLLOW|O_CLOEXEC,0600));
+    if (out.fd<0) throw std::runtime_error("cannot create temporary inference profile");
+    if (fchmod(out.fd,0600) || ::write(out.fd,bytes.data(),bytes.size())!=ssize_t(bytes.size()) ||
+        fsync(out.fd) || !out.close() || renameat(dir.fd,tmp.c_str(),dir.fd,target.c_str())) {
+        unlinkat(dir.fd,tmp.c_str(),0);
+        throw std::runtime_error("cannot commit inference profile");
+    }
+    if (fsync(dir.fd)) throw std::runtime_error("cannot sync inference profile directory");
+}
+constexpr std::string_view admission_schema="AXON-inference-qualified/1";
+std::string certificate(const std::string& key,std::int64_t created,unsigned ttl,const Qualification& q) {
+    const auto& r=q.route;
+    std::ostringstream out;
+    out.imbue(std::locale::classic());
+    out << admission_schema << ' ' << key << '\n' << created << ' ' << ttl << '\n'
+        << r.name << ' ' << r.p50_ns << ' ' << r.p99_ns << ' ' << r.max_ns << ' ' << r.admission_ns
+        << ' ' << q.arrivals << ' ' << q.windows << ' ' << q.horizon_ns << ' ' << q.background_min << '\n';
+    auto body=out.str();
+    return body+digest(body)+'\n';
+}
+
+bool passes(const Goal& g,const Qualification& q) {
+    const auto& r=q.route;
+    if (!g.fixed_arrivals() || !g.burst || !g.samples || !valid(r) || r.misses ||
+        r.max_ns>=g.deadline_ns || (g.latency_ns && r.p99_ns>g.latency_ns) ||
+        (g.mode==Mode::strict ? !r.admission_ns || r.admission_ns>=g.deadline_ns : r.admission_ns!=0) ||
+        q.windows!=g.repeats+1 || q.arrivals!=g.samples*q.windows ||
+        q.horizon_ns!=((g.samples-1)/g.burst+1)*g.period_ns || !q.horizon_ns) return false;
+    if (!g.background) return q.background_min==0;
+    if (!g.background_period_ns) return false;
+    const auto offered=1+(q.horizon_ns-1)/g.background_period_ns;
+    return q.background_min<=offered && offered<=65536 &&
+        (g.min_background_per_second ?
+            q.background_min*1'000'000'000ULL/q.horizon_ns>=g.min_background_per_second :
+            q.background_min==offered);
+}
+} // namespace
+
+std::optional<Qualification> read_qualification(const Goal& g,const std::string& key,std::string& reason,
+                                                 clock::time_point limit) {
+    reason="invalid";
+    if (!valid_hash(key)) return {};
+    const auto raw=read_bytes(g.profiles,key+".qualified",reason,limit);
+    if (raw.empty()) return {};
+    std::istringstream in(raw);
+    in.imbue(std::locale::classic());
+    std::string tag,id;
+    std::int64_t created{};
+    unsigned ttl{};
+    Qualification q;
+    auto& r=q.route;
+    if (!(in >> tag >> id >> created >> ttl >> r.name >> r.p50_ns >> r.p99_ns >> r.max_ns >>
+          r.admission_ns >> q.arrivals >> q.windows >> q.horizon_ns >> q.background_min) ||
+        tag!=admission_schema || id!=key || created<=0 || !ttl || ttl>max_ttl || !passes(g,q) ||
+        raw!=certificate(key,created,ttl,q)) return {};
+    const auto current=now();
+    if (created>current || current-created>=std::min(ttl,g.ttl_seconds)) {
+        reason="expired";
+        return {};
+    }
+    q.expires=created+std::min(ttl,g.ttl_seconds);
+    reason="hit";
+    return q;
+}
+
+std::int64_t publish_qualification(const Goal& g,const std::string& key,const Qualification& q) {
+    if (!valid_hash(key) || !passes(g,q)) throw std::runtime_error("incomplete qualification");
+    const auto created=now();
+    write_bytes(g.profiles,key+".qualified",certificate(key,created,g.ttl_seconds,q));
+    return created+g.ttl_seconds;
+}
+
+QualificationWriter::QualificationWriter(const Goal& g,const std::string& key) {
+    File dir=directory(g.profiles);
+    if (!valid_hash(key) || dir.fd<0) throw std::runtime_error("invalid qualification directory");
+    // Keep the lock inode for future writers. Removing it while locked would
+    // allow a second process to create a new independent lock of the same name.
+    File writer(openat(dir.fd,(key+".qualifying").c_str(),
+                       O_CREAT|O_RDWR|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK,0600));
+    struct stat lock{};
+    if (writer.fd<0 || fstat(writer.fd,&lock) || !trusted(lock) || flock(writer.fd,LOCK_EX|LOCK_NB))
+        throw std::runtime_error("qualification writer busy or unsafe");
+    if (flock(dir.fd,LOCK_EX)) throw std::runtime_error("cannot lock qualification directory");
+    const auto target=key+".qualified";
+    struct stat st{};
+    if (fstatat(dir.fd,target.c_str(),&st,AT_SYMLINK_NOFOLLOW)==0) {
+        if (!trusted(st) || unlinkat(dir.fd,target.c_str(),0) || fsync(dir.fd))
+            throw std::runtime_error("cannot retire previous qualification");
+    } else if (errno!=ENOENT) throw std::runtime_error("cannot inspect previous qualification");
+    fd_=std::exchange(writer.fd,-1);
+}
+
+QualificationWriter::~QualificationWriter() { ::close(fd_); }
+
+std::optional<Saved> read_profile(const std::filesystem::path& root, const std::string& key,
+                                  unsigned ttl_seconds, std::string& reason, clock::time_point limit) {
+    reason="invalid";
+    if (!valid_hash(key) || !ttl_seconds || ttl_seconds>max_ttl) return {};
+    const auto raw=read_bytes(root,key+".inference",reason,limit);
+    if (raw.empty()) return {};
     std::istringstream data(raw);
     data.imbue(std::locale::classic());
     std::string tag,id;
@@ -175,30 +298,11 @@ std::optional<Saved> read_profile(const std::filesystem::path& root, const std::
 }
 
 void save_profile(const std::filesystem::path& root, const std::string& key, unsigned ttl_seconds,
-                  const Saved& row) {
+                  const Saved& row, clock::time_point limit) {
     const auto created=now();
     if (!valid_hash(key) || !ttl_seconds || ttl_seconds>max_ttl || !valid(row) || created<=0)
         throw std::invalid_argument("invalid inference profile");
     auto bytes=encode(key,created,ttl_seconds,row);
-    File dir=directory(root);
-    if (dir.fd<0 || flock(dir.fd,LOCK_EX))
-        throw std::runtime_error("private inference profile directory required");
-    auto target=key+".inference";
-    struct stat st{};
-    const bool exists=fstatat(dir.fd,target.c_str(),&st,AT_SYMLINK_NOFOLLOW)==0;
-    if (exists ? !trusted(st) : errno!=ENOENT)
-        throw std::runtime_error("unsafe inference profile target");
-    std::array<unsigned char,16> nonce;
-    if (RAND_bytes(nonce.data(),nonce.size())!=1)
-        throw std::runtime_error("cannot name temporary inference profile");
-    auto tmp=".inference-"+encode_hex(nonce);
-    File out(openat(dir.fd,tmp.c_str(),O_CREAT|O_EXCL|O_WRONLY|O_NOFOLLOW|O_CLOEXEC,0600));
-    if (out.fd<0) throw std::runtime_error("cannot create temporary inference profile");
-    if (fchmod(out.fd,0600) || ::write(out.fd,bytes.data(),bytes.size())!=ssize_t(bytes.size()) ||
-        fsync(out.fd) || !out.close() || renameat(dir.fd,tmp.c_str(),dir.fd,target.c_str())) {
-        unlinkat(dir.fd,tmp.c_str(),0);
-        throw std::runtime_error("cannot commit inference profile");
-    }
-    if (fsync(dir.fd)) throw std::runtime_error("cannot sync inference profile directory");
+    write_bytes(root,key+".inference",bytes,limit);
 }
 } // namespace axon::inference::detail

@@ -331,6 +331,8 @@ out[8]    ←  storeu(s2)
 
 ### モデル推論とメモリの再利用
 
+[`axon::prepare`](docs/automatic-profiling.ko.md) は初回の自動計測とユーザー専用キャッシュを有効にします。周期と期限を指定する場合、同じ実行ファイルと負荷で事前に `--profiling qualify` を実行し、起動時は `--profiling auto` を使います。記録がない場合や期限切れの場合は起動を拒否します。CLI と `Session::prepare` の既定値は従来の `standard` です。 [遅延監視](docs/performance-guard.ko.md) と [DB 経路選択](docs/database-inference.ko.md) も利用できます。CUDA はアイドル状態の GPU に対する明示的な許可が必要です。
+
 信頼できる `torch.export` モデルを [AXIR に変換](docs/inference.md#run-a-synthetic-model)すると、実行時に Python や PyTorch は不要です。対象は固定形状の FP32 推論です。学習や動的形状には対応せず、未対応の演算は拒否します。
 
 OpenSSL の開発用ヘッダーを用意し、リポジトリのルートで CPU 版の推論ツールをビルドします。合成モデルの変換には PyTorch と NumPy が必要です。`export_model` には `.eval()` 済みの信頼できる CPU モデルと、CPU 上の連続した 2 次元 FP32 入力を 1 個渡します。[高次元の中間テンソルを扱う変換](docs/inference.md#packed-tensor-graphs)には `packed=True` を指定できます。出力には新しいファイル名を使ってください。

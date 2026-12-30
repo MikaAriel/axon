@@ -257,6 +257,76 @@ void scheduled(const Fixture& f) {
     g.background_period_ns=1;
     rejects<std::invalid_argument>([&]{Session::prepare(f.path,g);});
 }
+void automatic(const Fixture& f) {
+    auto easy=axon::prepare(f.path,input,{.device=Device::cpu,.latency=250ms,.profiles=f.root});
+    auto y=easy.make_output();
+    easy.run(input,y);
+    check(std::ranges::equal(y,answer) && easy.performance().observed==1);
+    check(easy.explain().contains(R"("profiling":"auto")"));
+    auto implicit=axon::prepare(f.path,{.profiles=f.root});
+    implicit.run(input,y);
+    check(std::ranges::equal(y,answer));
+    rejects<std::invalid_argument>([&] {
+        (void)axon::prepare(f.path,{.device=Device::cpu,.cuda_idle=true,.profiles=f.root});
+    });
+    rejects<std::invalid_argument>([&] { (void)axon::prepare(f.path,{.period=-1ns}); });
+    rejects<NotQualified>([&] {
+        (void)axon::prepare(f.path,{.mode=Mode::strict,.deadline=1s,.period=60s,.profiles=f.root});
+    });
+    Goal g{.warmup=1,.samples=4,.profiles=f.root,.profiling=Profiling::automatic,
+           .guard={.target_ns=1,.window=2,.background_credits=4,.min_background_credits=1}};
+    auto session=Session::prepare(f.path,input,g);
+    check(!session.refresh_if_needed(f.path,g,input));
+    no_allocations([&] {
+        for (int i=0;i<4;++i) session.run(input,y);
+        auto p=session.performance();
+        check(p.retune_requested && p.windows==2 && p.background_credits==2 &&
+              p.observed==4 && p.bottleneck==Bottleneck::compute);
+        check(session.try_background_credit() && session.try_background_credit() &&
+              !session.try_background_credit());
+    });
+    auto original=std::string(session.profile_key());
+    auto other=g;
+    other.contention="different";
+    rejects<std::invalid_argument>([&] { (void)session.refresh_if_needed(f.path,other,input); });
+    check(session.profile_key()==original && session.performance().retune_requested);
+    session.run(input,y); // failed refresh retains a usable session
+    check(std::ranges::equal(y,answer));
+    check(session.refresh_if_needed(f.path,g,input));
+    check(session.profile_key()==original && !session.performance().retune_requested);
+    check(session.explain().contains(R"("cache":"refresh")"));
+    session.run(input,y);
+    check(std::ranges::equal(y,answer));
+    g.async=true;
+    auto queued=Session::prepare(f.path,input,g);
+    check(queued.try_submit(input).has_value());
+    rejects<std::logic_error>([&]{(void)queued.refresh_if_needed(f.path,g,input);});
+    check(take(queued).outcome.has_value());
+    check(queued.performance().observed==1);
+    std::jthread outsider([&] {
+        check(!queued.try_background_credit());
+        rejects<std::logic_error>([&]{(void)queued.performance();});
+    });
+}
+void expiration(const Fixture& f) {
+    auto g=Goal::strict_periodic({.period=10ms,.deadline=1s,.concurrency=2});
+    g.warmup=1;
+    g.samples=2;
+    g.profiles=f.root;
+    g.profiling=Profiling::qualify;
+    (void)Session::prepare(f.path,input,g);
+    g.profiling=Profiling::automatic;
+    g.ttl_seconds=3;
+    auto s=Session::prepare(f.path,input,g);
+    check(s.try_submit(input).has_value());
+    std::this_thread::sleep_for(3100ms);
+    check(s.try_submit(input).error().reason==status::denied);
+    auto old=take(s);
+    check(old.delivery_late && old.outcome && std::ranges::equal(old.outcome->values(),answer));
+    check(s.performance().rejections==1);
+    rejects<NotQualified>([&]{ (void)Session::prepare(f.path,input,g); });
+}
+
 void strict(const Fixture& f) {
     Goal g{.mode=Mode::strict,.deadline_ns=1,.samples=2};
     rejects<std::runtime_error>([&] { Session::prepare(f.path,g); });
@@ -277,6 +347,8 @@ void strict(const Fixture& f) {
 int main() {
     Fixture f;
     direct(f);
+    automatic(f);
+    expiration(f);
     shared_capacity(f);
     auto lease=queued(f);
     check(std::ranges::equal(lease.values(),answer));

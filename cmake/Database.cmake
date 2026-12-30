@@ -74,7 +74,7 @@ set(db_identity "${runtime_id}|${PostgreSQL_VERSION_STRING}|${SQLite3_VERSION}")
 get_target_property(db_sources axon_db SOURCES)
 foreach(input IN LISTS db_sources ITEMS include/axon/db.hpp include/axon/db/driver.hpp
         include/axon/core/profile.hpp include/axon/db/profile.hpp src/db/sql.hpp tools/db_profile.cpp
-        include/axon/db/inference.hpp src/db/inference.cpp tools/db_path_profile.cpp
+        include/axon/db/inference.hpp include/axon/db/automatic.hpp include/axon/performance_guard.hpp src/db/inference.cpp tools/db_path_profile.cpp
         include/axon/db/path_profile.hpp include/axon/db/trace.hpp include/axon/db/receipt.hpp
         include/axon/db/reader.hpp include/axon/db/window.hpp include/axon/db/pg_copy.hpp include/axon/db/batch_view.hpp src/db/decode.hpp)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${input}")
