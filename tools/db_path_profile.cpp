@@ -169,8 +169,8 @@ public:
         auto fetch=[&](std::size_t begin, std::size_t end, std::span<float> target) {
             Bindings args{{"lo",keys_[2*begin]}, {"hi",keys_[2*(end-1)]+1}};
             if (reader_) {
-                reader_->read_into({target,end-begin,cols,0,
-                    std::span(keys_).subspan(begin*2,(end-begin)*2),names},args);
+                auto keys=std::span(keys_).subspan(begin*2,(end-begin)*2);
+                reader_->read_into(BatchView::dense(target,cols,keys,names),args);
             } else if (route_=="keys") {
                 for (std::size_t i=0;i<rows_;++i)
                     copy(prepared_->execute({{"k",keys_[2*i]}}),i,1,target);
@@ -276,19 +276,8 @@ PathRun replay(const Options& o, string_view route, U run, U trace_id) {
         return InferencePipeline::prepare_fixed(std::move(spec),{.slots=o.slots});
     };
     auto pipeline=prepare();
-    auto warm=pipeline.try_submit_at(Clock::now(),axon::context::for_timeout(5s),
-                                     {o.offered+1,o.offered,1});
-    require(warm.has_value(),"warmup submission");
-    for (;;) {
-        auto done=pipeline.try_take();
-        if (done) {
-            require(done->ticket==*warm && done->outcome && done->outcome->state==CycleState::consumed,
-                    "warmup parity check failed");
-            break;
-        }
-        require(done.error()==axon::status::busy,"warmup failed");
-        std::this_thread::sleep_for(50us);
-    }
+    const auto warm=pipeline.run({o.offered+1,o.offered,1},5s);
+    require(warm && warm->on_time(),"warmup parity check failed");
     auto prepare_ns=ns(Clock::now()-start);
     std::vector<Entry> entries(o.offered);
     std::vector<U> positions(o.slots);
@@ -389,7 +378,7 @@ PathRun replay(const Options& o, string_view route, U run, U trace_id) {
     auto audit=pool.acquire();
     auto totals=audit.query("SELECT COUNT(*),SUM(consumed) FROM axon_result_receipts_v1");
     verified &= totals.get<U>(0,0)==committed && totals.get<U>(0,1)==acknowledged &&
-                audit.query("SELECT COUNT(*) FROM ingress").get<U>(0,0)==bg.total;
+                audit.query("SELECT COUNT(*) FROM ingress").scalar<U>()==bg.total;
     std::ranges::sort(completed);
     rusage usage{};
     getrusage(RUSAGE_SELF,&usage);

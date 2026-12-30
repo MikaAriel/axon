@@ -169,6 +169,7 @@ jobs:
               -DAXON_WITH_SQLITE=ON -DAXON_WITH_POSTGRESQL=ON -DAXON_WITH_INFERENCE=ON
             required: >-
               db db_postgresql db_sqlite db_custom db_profile_postgresql db_profile_sqlite batch
+              db_api_sqlite db_api_postgresql
               db_copy_postgresql db_reader_sqlite db_reader_postgresql db_recovery_sqlite db_recovery_postgresql
               db_inference db_window db_path_sqlite db_path_postgresql db_path_profile db_path_verify
     steps:

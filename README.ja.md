@@ -446,6 +446,20 @@ flowchart TD
 
 必要なドライバーを有効にすると `axon::db` を利用できます。`db::Pool` ごとにドライバーと接続先を 1 つずつ指定します。接続の取得、`:name` パラメーターのバインド、トランザクション、一括書き込みには共通 API を使い、SQL 構文は各データベースに従います。
 
+`AXON_WITH_SQLITE=ON` で `axon::db` をリンクすると、次の例をメモリ上で実行できます。PostgreSQL では `Pool::postgresql(dsn)` を使います。同じ SQL を繰り返す場合は接続とプリペアドステートメントを再利用してください。[推論パイプライン](docs/database-inference.ko.md) では `run()` と `run_at()` で完了を待てます。
+
+```cpp
+#include <axon/db.hpp>
+
+int main() {
+    auto db = axon::db::Pool::sqlite(":memory:");
+    db.execute("CREATE TABLE samples(id INTEGER PRIMARY KEY, value REAL)");
+    db.execute_batch("INSERT INTO samples VALUES (:id, :value)", {{1, 21.5}, {2, 22.0}});
+    auto value = db.execute("SELECT value FROM samples WHERE id = :id", {{"id", 2}}).scalar<double>();
+    return value == 22.0 ? 0 : 1;
+}
+```
+
 - [`db::query_array()`](include/axon/db/array.hpp) は取得したデータをプールのブロックに書き込み、同じ領域を読み取り専用の FP64 配列として公開します。プールが枯渇すると行を読む前に `status::busy` を返します。
 - [`db::Worker`](include/axon/db/worker.hpp) は専用スレッドで書き込みを行います。周期タスクでは `try_submit()` で固定スロットに投入し、`try_take()` でコミット結果を確認します。
 

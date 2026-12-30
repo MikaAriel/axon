@@ -282,6 +282,21 @@ static Result query(const std::shared_ptr<Lease>& owner, bool tx, std::string_vi
 Pool::Pool(std::string dsn, std::size_t capacity)
     : Pool(PoolOptions{.dsn = std::move(dsn), .capacity = capacity}) {}
 Pool::Pool(PoolOptions options) : state_(std::make_shared<detail::State>(std::move(options))) {}
+Pool Pool::sqlite(std::string database, std::size_t capacity) {
+    return Pool(PoolOptions{.driver = Driver::sqlite, .database = std::move(database), .capacity = capacity});
+}
+Pool Pool::postgresql(std::string dsn, std::size_t capacity) {
+    return Pool(std::move(dsn), capacity);
+}
+Result Pool::execute(std::string_view sql, const Bindings& values) const {
+    return acquire().execute(sql, values);
+}
+std::uint64_t Pool::execute_batch(std::string_view sql, std::span<const Row> rows) const {
+    return acquire().prepare(sql).execute_batch(rows);
+}
+Transaction Pool::transaction() const {
+    return acquire().transaction();
+}
 Driver Pool::driver() const noexcept {
     return state_->options.driver;
 }

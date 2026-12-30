@@ -27,6 +27,12 @@ struct CycleResult {
     std::uint64_t session_sequence{}, read_queries{}, input_bytes{}, output_bytes{}, payload_bytes{};
     clock::time_point arrival{}, recorded{}, finished{};
     bool committed{}, acknowledged{}, late{};
+
+    // Only a fresh, confirmed consumption counts. For an asynchronous
+    // completion also inspect the enclosing slot's late flag.
+    [[nodiscard]] bool on_time() const noexcept {
+        return state == CycleState::consumed && committed && acknowledged && !late;
+    }
 };
 
 struct PipelineSpec {
@@ -63,12 +69,22 @@ class InferencePipeline {
 public:
     // Explicit offline/manual route. No qualification is implied.
     static InferencePipeline prepare_fixed(PipelineSpec, task::SlotOptions = {});
-    // Revalidate a selected, measured route before opening the sink.
+    // Revalidate a selected route before opening the sink. By default the
+    // slot count comes from the profile. Explicit options must match it.
     static InferencePipeline prepare(PipelineSpec, const PathPlan&, const PathKey&,
-                                     PathPolicy = {}, task::SlotOptions = {});
+                                     PathPolicy = {});
+    static InferencePipeline prepare(PipelineSpec, const PathPlan&, const PathKey&,
+                                     PathPolicy, task::SlotOptions);
     ~InferencePipeline();
     InferencePipeline(InferencePipeline&&) noexcept;
     InferencePipeline& operator=(InferencePipeline&&) noexcept;
+    // Blocking convenience calls on the producer. Collect any earlier async
+    // tickets first or receive status::busy. A deadline limits admission and
+    // flags late work. Always wait for the receipt, even after the deadline.
+    // A returned CycleResult can describe a failed cycle. Check on_time().
+    [[nodiscard]] result<CycleResult> run(Cycle, clock::duration timeout) noexcept;
+    [[nodiscard]] result<CycleResult> run_at(clock::time_point arrival, const context&, Cycle) noexcept;
+
     [[nodiscard]] result<task::SlotTicket> try_submit_at(clock::time_point arrival,
                                                         const context&, Cycle) noexcept;
     [[nodiscard]] std::expected<task::SlotCompletion<CycleResult>,status> try_take() noexcept;

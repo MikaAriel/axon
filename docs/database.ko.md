@@ -4,9 +4,9 @@
 
 [DB 입력과 추론 사용법](database-inference.ko.md)에서 `Reader`, `SnapshotWindow`, `ReceiptStore`, `PgCopyWriter`, `InferencePipeline`의 사용 범위와 예제를 확인한다. [실측과 재현](../benchmarks/db/20261230/README.md) 및 [후속 설계](database-transfer-plan.ko.md)를 함께 제공한다.
 
-## 빌드
+## 1. SQLite에서 바로 시작하기
 
-필요한 드라이버 옵션을 켜면 `axon::db` 타깃이 생성된다. 모든 옵션의 기본값은 OFF다. 아래는 SQLite를 사용하는 예다.
+애플리케이션의 CMake에서 사용하는 드라이버만 켠다. 다음 예제는 앱 타깃 이름이 `sensor`이고 소스 디렉터리가 `axon`일 때의 설정이다.
 
 ```cmake
 set(AXON_WITH_BULK OFF)
@@ -14,6 +14,52 @@ set(AXON_WITH_SQLITE ON)
 add_subdirectory(axon)
 target_link_libraries(sensor PRIVATE axon::db)
 ```
+
+```cpp
+#include <axon/db.hpp>
+
+int main() {
+    auto db = axon::db::Pool::sqlite(":memory:");
+    db.execute("CREATE TABLE samples(id INTEGER PRIMARY KEY, value REAL)");
+    db.execute_batch("INSERT INTO samples VALUES (:id, :value)", {{1, 21.5}, {2, 22.0}});
+    auto value = db.execute("SELECT value FROM samples WHERE id = :id", {{"id", 2}}).scalar<double>();
+    return value == 22.0 ? 0 : 1;
+}
+```
+
+`Pool::sqlite("samples.db")`는 파일을 사용한다. PostgreSQL을 켠 빌드에서는 `Pool::postgresql(dsn, 4)`로 최대 4개 연결을 사용한다. 두 팩터리 모두 기본값은 1개이고 처음 대여할 때 실제로 연결한다. DSN은 앱의 비밀 공급자에서 가져온다. 예제 테이블 생성은 빈 테스트 DB에서만 실행한다.
+
+- `db.execute(sql, bindings)`는 호출 중에만 연결을 빌린다. 결과는 반납 후에도 유효하다. 값은 `:id`처럼 이름으로 바인딩한다.
+- `scalar<T>()`는 정확히 한 행 한 열을 기대한다. 빈 결과·여러 행·여러 열·NULL·잘못된 형변환은 예외로 알린다. 결측이 정상이라면 `rows()`를 확인하고 `get(row, column)`으로 선택적 문자열을 받는다.
+- `db.execute_batch(sql, rows)`는 한 묶음을 한 트랜잭션으로 기록한다. 행의 값은 SQL에 등장하는 자리 순서대로 지정한다. 작은 묶음에는 중괄호를 쓰고 이미 보유한 `std::vector<Row>`나 `std::array<Row, N>`도 그대로 전달할 수 있다.
+
+## 2. 한 번에 확정하거나 되돌리기
+
+```cpp
+auto tx = db.transaction();
+tx.execute("UPDATE samples SET value = :v WHERE id = :id", {{"v", 23.0}, {"id", 2}});
+tx.execute("INSERT INTO samples VALUES (:id, :v)", {{"id", 3}, {"v", 24.0}});
+tx.commit();
+```
+
+커밋 전에 예외가 발생해 스코프를 벗어나면 롤백한다. 트랜잭션 안에서는 `tx.execute()`를 사용한다. `db.execute()`는 별도 연결을 빌리므로 같은 트랜잭션에 포함되지 않는다.
+
+## 3. 같은 조회를 반복할 때
+
+```cpp
+auto conn = db.acquire();
+auto read = conn.prepare("SELECT value FROM samples WHERE id = :id");
+for (int id : {1, 2}) {
+    auto value = read.execute({{"id", id}}).scalar<double>();
+    // Use value here.
+}
+```
+
+2단계와 3단계는 각각 1단계의 `return` 앞에 넣거나 순서대로 넣어 실행할 수 있다. 반복 구간에서는 연결과 준비문을 한 번만 만든다. `db.execute()`를 매번 호출하면 매번 반납·정리 비용이 든다. 연결·준비문·커서가 살아 있는 동안 대여가 유지된다. 전용 `Reader`와 `ReceiptStore`도 각각 슬롯 하나를 점유한다. 슬롯이 1개인 `:memory:` 풀에서 둘을 동시에 열면 두 번째 대여가 시간 초과된다. 같은 저장소를 공유해야 하면 파일 DB에 충분한 슬롯을 지정한다.
+
+## 드라이버와 고급 설정
+
+WAL, 잠금 대기, pipeline 상한 등 세부 설정은 기존 `PoolOptions`를 사용한다.
 
 | CMake 옵션 | `Driver` | 연결 설정과 동작 |
 |---|---|---|
@@ -27,24 +73,7 @@ target_link_libraries(sensor PRIVATE axon::db)
 
 `available(Driver)`로 빌드 지원 여부를, `conn.capabilities()`로 연결별 준비문·일괄 처리·스트리밍 지원 방식을 확인한다. `emulated`는 반복 실행 또는 결과 전체를 담아 두는 방식이다. MySQL·MariaDB, DuckDB, ODBC 커서는 결과를 먼저 메모리에 담는다. PostgreSQL, SQLite, ADBC 커서는 순차적으로 읽는다.
 
-## 연결, 준비문과 배치
-
-```cpp
-#include <axon/db.hpp>
-#include <array>
-
-int main() {
-    using namespace axon::db;
-    Pool pool({.driver = Driver::sqlite, .database = ":memory:"});
-    auto c = pool.acquire();
-    c.query("CREATE TABLE samples(id INTEGER PRIMARY KEY, value DOUBLE PRECISION)");
-    auto insert = c.prepare("INSERT INTO samples VALUES (:id, :value)");
-    std::array<Row, 2> rows{Row{1, 21.5}, Row{2, 22.0}};
-    if (insert.execute_batch(rows) != rows.size()) return 1;
-    auto result = c.execute("SELECT value FROM samples WHERE id = :id", {{"id", 2}});
-    return result.get<double>(0, 0) == 22.0 ? 0 : 2;
-}
-```
+## 기존 연결 API와 배치 규칙
 
 - 기존 PostgreSQL `Pool(dsn, capacity)`, `query("SELECT $1::text", {"value"})`, 문자열을 반환하는 `get(row, column)`을 계속 쓸 수 있다. C++ 라이브러리를 교체할 때 애플리케이션도 같은 헤더로 다시 빌드한다.
 - `execute`와 `prepare`는 `:name`을 사용한다. 값은 네이티브 바인딩으로 전달한다. 이름이 같은 자리는 같은 값으로 채운다. `execute_batch`의 각 행에는 등장 순서대로 중복된 자리까지 채운다. NULL은 `std::monostate{}`, 바이너리는 `Blob`으로 표현한다.

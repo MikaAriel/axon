@@ -1,6 +1,7 @@
 #pragma once
 
-#include "db/driver.hpp"
+#include "db/batch_view.hpp"
+#include <initializer_list>
 
 namespace axon::db {
 
@@ -40,8 +41,6 @@ public:
     void close() noexcept;
 };
 
-struct BatchView;
-class BatchPrepared;
 class Statement {
     std::unique_ptr<detail::StatementData> data_;
     explicit Statement(std::shared_ptr<detail::Lease>, bool, std::string_view);
@@ -113,6 +112,18 @@ class Pool {
 public:
     Pool(std::string dsn, std::size_t capacity);
     explicit Pool(PoolOptions options);
+    // Lazy factories. Explicitly pass ":memory:" for a single-slot SQLite database.
+    [[nodiscard]] static Pool sqlite(std::string database, std::size_t capacity = 1);
+    [[nodiscard]] static Pool postgresql(std::string dsn, std::size_t capacity = 1);
+
+    // Short operations lease one connection for the call. A transaction holds
+    // it through commit or rollback. Use acquire() for repeated prepared work.
+    Result execute(std::string_view sql, const Bindings& values = {}) const;
+    std::uint64_t execute_batch(std::string_view sql, std::span<const Row> rows) const;
+    std::uint64_t execute_batch(std::string_view sql, std::initializer_list<Row> rows) const {
+        return execute_batch(sql, std::span<const Row>(rows));
+    }
+    [[nodiscard]] Transaction transaction() const;
     Connection acquire(std::chrono::milliseconds wait = std::chrono::seconds(5)) const;
     PoolStats stats() const;
     Driver driver() const noexcept;

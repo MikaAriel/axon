@@ -31,7 +31,7 @@ template <class E> void fails(auto f) {
 
 enum Case : std::uint64_t {
     ok = 1, missing, stale_input, stale_output, stale_record, partial, bad_key, encode_error,
-    consumer_reject, consumer_throw, consumer_slow, read_slow, blocking, queued, async_ok
+    consumer_reject, consumer_throw, consumer_slow, read_slow, blocking, queued, async_ok, sync_ok
 };
 Cycle request(Case id) { return {id, 7, 1}; }
 constexpr std::array<float, 8> answer{1, 0, 3, 0, 0, 6, 0, 8};
@@ -155,16 +155,65 @@ void queue(App& app, InferencePipeline& p) {
     std::stop_source stop;
     auto first = p.try_submit_at(now, {ctx.deadline, stop.get_token()}, request(blocking));
     check(first && app.entered.try_acquire_for(2s));
+    auto busy = p.run(request(ok), 5s);
+    check(!busy && busy.error().reason == status::busy && busy.error().sent == axon::delivery::not_sent);
     auto second = p.try_submit_at(now, ctx, request(queued));
     check(second && p.try_submit_at(now, ctx, request(ok)).error().reason == status::busy);
     check(p.cancel(*first).error().reason == status::busy);
     check(p.cancel(*second).has_value());
     stop.request_stop();
     app.resume.release();
-    auto a = take(p), b = take(p);
+    auto a = take(p);
+    check(p.run_at(now, ctx, request(ok)).error().reason == status::busy);
+    auto b = take(p);
     check(a.ticket == *first && a.outcome && a.outcome->state == State::cancelled && !a.outcome->committed);
     check(b.ticket == *second && !b.outcome && b.outcome.error().reason == status::cancelled);
     check(p.cancel(*second).error().reason == status::invalid && p.try_take().error() == status::busy);
+}
+
+void synchronous(App& app) {
+    auto p = InferencePipeline::prepare_fixed(app.spec(), {.slots = 3});
+    const auto now = Clock::now();
+    check(p.run({}, 1s).error().reason == status::invalid);
+    check(p.run(request(ok), 0ms).error().reason == status::expired);
+    check(p.run_at(now - 2s, {now - 1s}, request(ok)).error().reason == status::expired);
+    check(p.run_at(now + 1h, {now + 2h}, request(ok)).error().reason == status::invalid);
+    std::stop_source stop;
+    stop.request_stop();
+    auto refused = p.run_at(now, {now + 5s, stop.get_token()}, request(ok));
+    check(!refused && refused.error().reason == status::cancelled &&
+          refused.error().sent == axon::delivery::not_sent);
+    std::jthread wrong_owner([&] { check(p.run(request(ok), 1s).error().reason == status::invalid); });
+    wrong_owner.join();
+
+    auto good = p.run(request(sync_ok), Clock::duration::max());
+    check(good && good->on_time() && good->request.id == sync_ok);
+    auto duplicate = p.run(request(sync_ok), 5s);
+    check(duplicate && !duplicate->on_time() && duplicate->state == State::duplicate);
+    auto stale = p.run(request(stale_input), 5s);
+    check(stale && !stale->on_time() && stale->state == State::stale);
+
+    const auto arrival = Clock::now() - 1ms;
+    const auto deadline = Clock::now() + 250ms;
+    auto late = p.run_at(arrival, {deadline}, request(consumer_slow));
+    check(late && late->state == State::consumed && late->arrival == arrival && late->finished >= deadline);
+    check(late->late && !late->on_time() && late->acknowledged && late->sample[Stage::ack].calls == 1);
+    check(p.try_take().error() == status::busy);
+
+    // The first job has completed by the time the second starts. Neither
+    // ticket may be consumed by the blocking API even with spare queue space.
+    std::stop_source running;
+    auto first = p.try_submit_at(now, {now + 5s}, request(ok));
+    auto second = p.try_submit_at(now, {now + 5s, running.get_token()}, request(blocking));
+    check(first && second && app.entered.try_acquire_for(2s));
+    check(p.run(request(ok), 5s).error().reason == status::busy);
+    auto completed = take(p);
+    check(completed.ticket == *first && completed.outcome && completed.outcome->state == State::duplicate);
+    running.request_stop();
+    app.resume.release();
+    check(take(p).ticket == *second);
+    auto resumed = p.run(request(ok), 5s);
+    check(resumed && resumed->state == State::duplicate);
 }
 
 void cycles(App& app) {
@@ -193,8 +242,6 @@ void cycles(App& app) {
     const auto attempts=app.calls;
     check(run(p, consumer_throw, State::uncertain).committed);
     check(app.calls==attempts); // ambiguous earlier delivery is never repeated
-    auto late = run(p, consumer_slow, State::consumed);
-    check(late.late && late.acknowledged && late.sample[Stage::ack].calls == 1);
     auto expired = run(p, read_slow, State::expired);
     check(expired.late && !expired.session_sequence && !expired.committed);
     queue(app, p);
@@ -216,7 +263,7 @@ void binding(App& app) {
                        .storage=1,.durability=1,.row_bytes=32},
                 .query=1,.schema=1,.security=1,.topology=1,.workload=1,.model=model,.limits=1,
                 .period_ns=1'000'000'000,.deadline_ns=500'000'000,
-                .expected_calls=spec.goal.expected_calls,.concurrency=2};
+                .expected_calls=spec.goal.expected_calls};
     PathProfile profile{path_profile_id(key),7,1,now,{}};
     for (unsigned i=0;i<6;++i) {
         PathRun a{2+i*2,1+i,10000,10000,100,200,0,0,10'000'000'000'000,true};
@@ -233,9 +280,12 @@ void binding(App& app) {
     auto stale=key;
     stale.schema++;
     fails<std::runtime_error>([&] { InferencePipeline::prepare(spec,plan,stale); });
+    fails<std::invalid_argument>([&] {
+        InferencePipeline::prepare(spec, plan, key, {}, {.slots=2});
+    });
     auto p=InferencePipeline::prepare(spec,plan,key);
     check(p.explain().contains("qualified path 7"));
-    const auto expired=p.try_submit_at(Clock::now()-1s, {Clock::now()+5s}, request(ok));
+    const auto expired=p.run_at(Clock::now()-1s, {Clock::now()+5s}, request(ok));
     check(!expired && expired.error().reason==status::expired);
     const auto duplicate=run(p,ok,State::duplicate);
     check(duplicate.acknowledged);
@@ -252,7 +302,7 @@ void verify(App& app) {
     }
     // Inspect the committed state from a new checkout, independent of callbacks.
     ReceiptStore receipts(app.sink);
-    for (auto id : {ok, async_ok, consumer_slow})
+    for (auto id : {ok, async_ok, sync_ok, consumer_slow})
         check(receipts.reconcile(result_for(request(id))) == ReceiptState::consumed);
     for (auto id : {stale_record, consumer_reject, consumer_throw})
         check(receipts.reconcile(result_for(request(id))) == ReceiptState::committed);
@@ -266,6 +316,7 @@ int main() {
     App app;
     setup(app);
     cycles(app);
+    synchronous(app);
     verify(app);
     binding(app);
 }

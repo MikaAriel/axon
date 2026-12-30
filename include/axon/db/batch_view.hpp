@@ -17,6 +17,11 @@ struct BatchView {
     std::span<const std::int64_t> expected_keys{};
     std::span<const std::string_view> names{};
 
+    // Use the entire output span. Padded layouts still use the explicit fields.
+    [[nodiscard]] static BatchView dense(std::span<float> values, std::size_t columns,
+                                         std::span<const std::int64_t> expected_keys = {},
+                                         std::span<const std::string_view> names = {});
+
     std::size_t pitch() const noexcept { return stride ? stride : columns; }
     std::size_t key_columns() const noexcept { return rows ? expected_keys.size() / rows : 0; }
     void validate() const;

@@ -1,7 +1,6 @@
 #pragma once
 
 #include "../db.hpp"
-#include "batch_view.hpp"
 
 namespace axon::db {
 

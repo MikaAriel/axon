@@ -446,6 +446,20 @@ flowchart TD
 
 启用所需的驱动即可构建 `axon::db`。每个 `db::Pool` 使用一个驱动并连接一个数据库。连接借用、`:name` 参数绑定、事务和批量写入使用统一接口。SQL 语法由所选数据库决定。
 
+开启 `AXON_WITH_SQLITE=ON` 并链接 `axon::db`，即可在内存中运行以下示例。使用 PostgreSQL 时可调用 `Pool::postgresql(dsn)`。重复执行同一条 SQL 时，请复用连接和预处理语句。[推理流水线](docs/database-inference.ko.md) 支持通过 `run()` 和 `run_at()` 等待执行完成。
+
+```cpp
+#include <axon/db.hpp>
+
+int main() {
+    auto db = axon::db::Pool::sqlite(":memory:");
+    db.execute("CREATE TABLE samples(id INTEGER PRIMARY KEY, value REAL)");
+    db.execute_batch("INSERT INTO samples VALUES (:id, :value)", {{1, 21.5}, {2, 22.0}});
+    auto value = db.execute("SELECT value FROM samples WHERE id = :id", {{"id", 2}}).scalar<double>();
+    return value == 22.0 ? 0 : 1;
+}
+```
+
 - [`db::query_array()`](include/axon/db/array.hpp) 将查询结果写入池中的内存块，直接以只读 FP64 数组的形式提供。内存池耗尽时会在读取下一行前返回 `status::busy`。
 - [`db::Worker`](include/axon/db/worker.hpp) 在专用线程中执行写入。周期任务通过 `try_submit()` 将请求提交到固定槽位，再通过 `try_take()` 获取提交结果。
 

@@ -463,6 +463,20 @@ If submission is uncertain, [Fabric transport](docs/fabric-transport.ko.md) look
 
 Enable a driver to build `axon::db`. Each `db::Pool` uses one driver and one database. Connection leasing, `:name` parameter binding, transactions and batch writes share an API. SQL syntax follows the selected database.
 
+With `AXON_WITH_SQLITE=ON`, link `axon::db` to run this in-memory example. Use `Pool::postgresql(dsn)` with the PostgreSQL driver. For repeated queries, reuse a connection and a prepared statement. The [inference pipeline](docs/database-inference.ko.md) also offers blocking `run()` and `run_at()` calls.
+
+```cpp
+#include <axon/db.hpp>
+
+int main() {
+    auto db = axon::db::Pool::sqlite(":memory:");
+    db.execute("CREATE TABLE samples(id INTEGER PRIMARY KEY, value REAL)");
+    db.execute_batch("INSERT INTO samples VALUES (:id, :value)", {{1, 21.5}, {2, 22.0}});
+    auto value = db.execute("SELECT value FROM samples WHERE id = :id", {{"id", 2}}).scalar<double>();
+    return value == 22.0 ? 0 : 1;
+}
+```
+
 - [`db::query_array()`](include/axon/db/array.hpp) fills a pool block and exposes it as a read-only FP64 array. If the pool is exhausted, it reports `status::busy` before reading a row.
 - [`db::Worker`](include/axon/db/worker.hpp) runs writes on a dedicated thread. In a periodic task, submit to a fixed slot with `try_submit()` and collect the commit outcome with `try_take()`.
 

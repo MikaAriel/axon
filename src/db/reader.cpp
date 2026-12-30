@@ -11,6 +11,14 @@ template <class T> bool overlaps(std::span<float> out, std::span<const T> in) {
 }
 } // namespace
 
+BatchView BatchView::dense(std::span<float> values, std::size_t columns,
+                           std::span<const std::int64_t> expected_keys,
+                           std::span<const std::string_view> names) {
+    if (!columns || values.empty() || values.size() % columns)
+        throw std::invalid_argument("dense FP32 buffer must contain a whole number of nonempty rows");
+    return {values, values.size() / columns, columns, 0, expected_keys, names};
+}
+
 void BatchView::validate() const {
     if (!rows || !columns || pitch() < columns || columns > values.size() ||
         rows - 1 > (values.size() - columns) / pitch())

@@ -140,6 +140,7 @@ struct InferencePipeline::Impl {
     std::string explanation, key, route;
     std::uint64_t measured{}, ttl{}, deadline_ns{}, period_ns{};
     std::uint32_t burst{}, issued{};
+    std::size_t outstanding{}; // producer only, including completed but uncollected tickets
     Time last{};
     const std::thread::id owner = std::this_thread::get_id();
     std::exception_ptr startup_error;
@@ -202,6 +203,10 @@ InferencePipeline InferencePipeline::prepare_fixed(PipelineSpec spec, task::Slot
     return InferencePipeline(std::move(spec), std::move(options));
 }
 InferencePipeline InferencePipeline::prepare(PipelineSpec spec, const PathPlan& plan, const PathKey& key,
+                                              PathPolicy policy) {
+    return prepare(std::move(spec), plan, key, policy, {.slots = key.concurrency});
+}
+InferencePipeline InferencePipeline::prepare(PipelineSpec spec, const PathPlan& plan, const PathKey& key,
                                               PathPolicy policy, task::SlotOptions options) {
     if (plan.require_qualified(key, epoch_seconds(), policy) != spec.candidate_id ||
         options.slots != key.concurrency || spec.sink.driver() != key.batch.driver ||
@@ -218,6 +223,34 @@ InferencePipeline InferencePipeline::prepare(PipelineSpec spec, const PathPlan& 
     out.impl_->explanation = plan.explain() + "\n" + out.impl_->explanation;
     return out;
 }
+result<CycleResult> InferencePipeline::run(Cycle cycle, clock::duration timeout) noexcept {
+    if (timeout <= clock::duration::zero())
+        return std::unexpected(failure{status::expired, delivery::not_sent});
+    const auto arrival = clock::now();
+    const auto due = arrival > Time::max() - timeout ? Time::max() : arrival + timeout;
+    return run_at(arrival, {due}, cycle);
+}
+
+result<CycleResult> InferencePipeline::run_at(Time arrival, const context& ctx, Cycle cycle) noexcept {
+    if (std::this_thread::get_id() != impl_->owner)
+        return std::unexpected(failure{status::invalid, delivery::not_sent});
+    if (impl_->outstanding)
+        return std::unexpected(failure{status::busy, delivery::not_sent});
+    const auto ticket = try_submit_at(arrival, ctx, cycle);
+    if (!ticket) return std::unexpected(ticket.error());
+    for (;;) {
+        auto done = try_take();
+        if (!done && done.error() == status::busy) {
+            std::this_thread::sleep_for(std::chrono::microseconds(50));
+            continue;
+        }
+        if (!done || done->ticket != *ticket)
+            return std::unexpected(failure{status::internal, delivery::uncertain});
+        if (done->outcome && done->late) done->outcome->late = true;
+        return done->outcome;
+    }
+}
+
 result<task::SlotTicket> InferencePipeline::try_submit_at(Time arrival, const context& ctx,
                                                          Cycle cycle) noexcept {
     if (std::this_thread::get_id()!=impl_->owner || !cycle.id || !cycle.snapshot || !cycle.state || arrival < Time{} || arrival > clock::now() ||
@@ -239,6 +272,7 @@ result<task::SlotTicket> InferencePipeline::try_submit_at(Time arrival, const co
                 arrival - impl_->last < std::chrono::nanoseconds(impl_->period_ns)))
         return std::unexpected(failure{status::denied, delivery::not_sent});
     auto ticket = impl_->worker.try_submit({deadline, ctx.stop}, Job{arrival, cycle});
+    if (ticket) ++impl_->outstanding;
     if (ticket && impl_->measured) {
         impl_->issued = same ? impl_->issued + 1 : 1;
         impl_->last = arrival;
@@ -246,7 +280,9 @@ result<task::SlotTicket> InferencePipeline::try_submit_at(Time arrival, const co
     return ticket;
 }
 std::expected<task::SlotCompletion<CycleResult>,status> InferencePipeline::try_take() noexcept {
-    return impl_->worker.try_take();
+    auto done = impl_->worker.try_take();
+    if (done) --impl_->outstanding;
+    return done;
 }
 result<void> InferencePipeline::cancel(task::SlotTicket ticket) noexcept { return impl_->worker.cancel(ticket); }
 std::string_view InferencePipeline::session_key() const noexcept { return impl_->key; }

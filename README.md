@@ -592,16 +592,34 @@ flowchart TD
 
 ### 데이터베이스
 
-**[DB 입력부터 모델 결과 확인까지](docs/database-inference.ko.md)**에서 SQLite·PostgreSQL 조회, FP32 입력 버퍼, 버전 확인, 결과 저장·재조회·소비 확인을 한 번에 실행할 수 있습니다. `axon::db_inference`는 DB와 추론을 모두 켤 때 생성됩니다.
+SQLite로 시작하려면 `AXON_WITH_SQLITE=ON`을 켜고 `axon::db`를 링크하세요. 아래 예제는 메모리에 두 행을 저장한 뒤 값 하나를 읽습니다.
 
-- `db::Reader`가 연결과 준비문을 유지하고, `db::SnapshotWindow`는 완전한 버전 목록이 있을 때만 변경 범위를 다시 읽습니다.
-- `db::InferencePipeline`은 고정 슬롯을 사용합니다. `db::ReceiptStore`는 중복과 내용 충돌을 구분하며, 이전 소비 결과가 불명확하면 다시 전달하지 않습니다.
-- [합성 CPU 실험](benchmarks/db/20261230/README.md)에서 256행 입력과 배경 쓰기 100건/초 조건의 결과 확인 p50은 PostgreSQL 2.441 → 1.923ms, SQLite 3.295 → 2.959ms였습니다. 전체 준비문 조회와 증분 직접 조회를 비교했습니다. 두 조건 모두 표본이 부족해 자동 선택 대상에서 제외했습니다. 단건·대량 COPY, 느려진 경우와 만석 시험도 공개합니다.
+```cpp
+#include <axon/db.hpp>
 
-필요한 드라이버를 빌드에 포함하면 `axon::db`를 사용할 수 있습니다. `db::Pool` 하나에 드라이버와 저장소를 하나씩 지정합니다. 연결 대여, `:name` 매개변수 바인딩, 트랜잭션과 배치 쓰기는 공통 API를 사용하며 SQL 문법은 각 DB를 따릅니다.
+int main() {
+    auto db = axon::db::Pool::sqlite(":memory:");
+    db.execute("CREATE TABLE samples(id INTEGER PRIMARY KEY, value REAL)");
+    db.execute_batch("INSERT INTO samples VALUES (:id, :value)", {{1, 21.5}, {2, 22.0}});
+    auto value = db.execute("SELECT value FROM samples WHERE id = :id", {{"id", 2}}).scalar<double>();
+    return value == 22.0 ? 0 : 1;
+}
+```
 
-- [`db::query_array()`](include/axon/db/array.hpp)는 조회 결과를 풀 블록에 채우고 같은 메모리를 읽기 전용 FP64 배열로 제공합니다. 사용 가능한 블록이 없으면 행을 읽기 전에 `status::busy`를 반환합니다.
-- [`db::Worker`](include/axon/db/worker.hpp)는 전용 스레드에서 쓰기를 처리합니다. 주기 작업에서는 `try_submit()`으로 고정 슬롯에 제출하고 `try_take()`로 커밋 결과를 확인합니다.
+PostgreSQL은 `AXON_WITH_POSTGRESQL=ON`을 켜고 풀 생성 코드를 `auto db = axon::db::Pool::postgresql(dsn);`으로 바꿉니다. 실제 테이블과 운영 데이터를 사용하는 환경에서는 예제 DDL과 INSERT를 실행하지 마세요.
+
+| 작업 | 사용할 API |
+|---|---|
+| 단건 조회·일괄 저장·트랜잭션 | [`db.execute()`, `db.execute_batch()`, `db.transaction()`](docs/database.ko.md) |
+| 같은 SQL을 반복 실행 | `auto conn = db.acquire();` 후 `conn.prepare(sql)`을 한 번 호출 |
+| 모델 입력 읽기 | [`db::Reader`와 `BatchView::dense`](docs/database-inference.ko.md), 버전 정보가 완전하면 `SnapshotWindow`로 증분 읽기 |
+| 추론 후 결과 저장·소비 확인 | [`InferencePipeline::run()`과 `run_at()`](docs/database-inference.ko.md), 비동기는 `try_submit_at()`과 `try_take()` |
+| 풀에서 FP64 입력 배열 확보 | [`db::query_array()`](include/axon/db/array.hpp), 블록이 부족하면 행을 읽기 전에 `status::busy` 반환 |
+| 주기 스레드 밖에서 DB 쓰기 | [`db::Worker`](include/axon/db/worker.hpp)의 `try_submit()`과 `try_take()` |
+
+DB와 추론을 함께 켜면 `axon::db_inference`가 생성됩니다. `ReceiptStore`는 중복과 내용 충돌을 구분하며 이전 소비가 불명확한 결과를 자동으로 다시 전달하지 않습니다.
+
+[합성 CPU 실험](benchmarks/db/20261230/README.md)에서 256행 입력과 배경 쓰기 100건/초 조건의 결과 확인 p50은 PostgreSQL 2.441 → 1.923ms, SQLite 3.295 → 2.959ms였습니다. 전체 준비문 조회와 증분 직접 조회를 비교했습니다. 두 조건 모두 표본이 부족해 자동 선택 대상에서 제외했습니다. 단건·대량 COPY, 느려진 경우와 만석 시험도 공개합니다.
 
 ### 전송 경로
 
