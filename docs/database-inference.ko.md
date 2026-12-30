@@ -117,7 +117,39 @@ void process(axon::db::PipelineSpec spec, std::span<const axon::db::Cycle> reque
 
 비동기 호출의 생산자는 `try_submit_at` 거절과 `try_take`의 미완료를 구분한다. `cancel`은 대기 중인 요청에서만 성공할 수 있다. 받은 티켓은 반드시 회수한다. 비동기 완료의 성공 조건은 `done.outcome && done.outcome->on_time() && !done.late`다. 늦은 커밋, ACK 이전 만료, 불명 응답은 각각 따로 처리한다. `uncertain` 또는 기존 미확인 레코드는 재발행하지 않는다.
 
-## 5. 측정한 경로만 재사용하기
+## 5. 자동으로 검증된 경로 불러오기
+
+[`AutomaticProfiles`](../include/axon/db/automatic.hpp)는 [기본 전용 디렉터리](profile-cache.ko.md)를 사용한다. 앱에서 이미 관리하는 0700 디렉터리는 `AutomaticProfiles profiles(directory)`로 지정한다. [합성 테스트](../tests/db_automatic_test.cpp)는 독립 검증 결과를 모의해 선택과 거절을 검사한다. 이 테스트 데이터로 실제 경로를 승인하지 않는다.
+
+**앱 시작 시** 검증 당시의 `PathKey`와 `PipelineSpec`을 현재 설정으로 구성한다. 단일 후보는 아래처럼 준비한다.
+
+```cpp
+#include <axon/db/automatic.hpp>
+
+axon::db::InferencePipeline start_pipeline(axon::db::PipelineSpec spec,
+                                           const axon::db::PathKey& key) {
+    axon::db::AutomaticProfiles profiles;
+    return profiles.prepare(std::move(spec), key);
+}
+```
+
+- 여러 후보는 앱이 등록한 `std::uint64_t` ID 배열과 해당 ID로 `PipelineSpec`을 만드는 함수로 `profiles.prepare(key, ids, make_spec)`을 호출한다. 앱은 각 ID에 연결된 SQL과 콜백의 의미를 유지해야 한다. 설정이 달라지면 해당 키나 ID를 갱신한다. 검증된 후보가 없으면 팩터리를 호출하기 전에 예외를 던진다.
+- `profiles.recommend(key, ids).explain()`은 DB 조회 없이 저장 기록을 검사한다. 기록이 없거나 읽을 수 없으면 `not_qualified`, 기한이 지난 기록만 있으면 `stale`, 필수 식별자가 누락되면 `unsupported`다. 승인된 경로만 `InferencePipeline::prepare`에 넘긴다. 준비 중 검증에 실패하면 다른 경로를 자동으로 열지 않는다.
+- 추론 준비는 `Profiling::automatic`으로 실행한다. 앱이 지정한 `goal.profiles`를 유지하고 비어 있을 때만 DB와 같은 프로파일 디렉터리를 쓴다. 추론 주기와 마감이 모두 설정된 경우 해당 세션의 별도 검증 기록이 있어야 한다. DB 결과 확인까지의 주기와 마감은 외부 `PathKey`에서 별도로 검사한다. 프로파일 선택에는 운영 DB 질의나 성능 시험이 필요 없다. 승인 후에는 실제 작업자의 연결과 준비문 초기화가 필요하다.
+
+앱은 `spec.goal.guard`에 감시 구간과 배경 작업량 범위를 지정할 수 있다. `app.performance()`는 DB 경로의 소비 확인 지연, 거절, 실패와 재측정 요청을 보고한다. 선택적인 배경 작업을 시작하기 전에 `app.try_background_credit()`를 확인한다. 크레딧이 고갈되어도 필수 결과 기록이나 소비 확인은 생략하지 않는다. [부하 감시](performance-guard.ko.md)의 변경 조건을 검토하고 배경 처리량 하한과 충돌하지 않게 설정한다.
+
+**격리된 검증 환경에서** 긴 시험을 수행한다. 앱 시작 경로에서 다음 단계를 반복하지 않는다.
+
+1. 앱과 동일한 실행 파일에서 `profiles.qualify_session(spec, key)`를 호출하고 반환한 추론 보고서를 확인한다. 고정 주기는 전체 예비 측정과 독립 재생을 수행한다. 일반 추론 모드는 짧은 후보 측정에 한정한다. DB에 접속하지 않는다. `spec.goal.require_key`, `spec.goal.require_route`, `key.model`, `key.expected_calls`에 설정된 값을 다음 단계와 앱 시작 시에도 유지한다.
+2. 같은 추론 조건을 유지한 채 `InferencePipeline::prepare_fixed(spec, {.slots = key.concurrency})`로 DB 후보별 시각표를 검증한다. 아래의 `PathProfile` 조건을 따르고 마감 실패와 배경 부하도 기록한다.
+3. `auto plan = profiles.publish(key, evidence);`로 검증 요약을 저장한 뒤 `plan.explain()`을 확인한다. 키와 후보별 게시자는 하나로 제한하고 새 검증의 종료 시각은 이전 기록보다 뒤여야 한다. 동일 키의 더 최근 검증에서 마감을 넘기면 실패 기록이 앞선 성공을 대체하므로 다음 준비에서 해당 후보가 제외된다. 이미 실행 중인 작업자는 새 파일을 자동으로 적용하지 않는다. 설정 변경은 기존 요청을 회수하고 미확인 쓰기를 대사한 뒤에 한다. 기본 정책을 바꾸면 게시·추천·준비에 같은 `PathPolicy`를 전달한다.
+
+격리된 DB에서 이미 실행기를 갖고 있다면 `profiles.qualify_path(key, candidate_id, tuning_run_id, replay)`로 기본 6쌍을 검증한다. `replay(pair_index, route)`가 `AutomaticProfiles::Route::baseline` 또는 `candidate`를 받고 실행마다 고유한 `PathRun`을 반환한다. 같은 쌍은 같은 전경·배경 시간표와 입력을 써야 한다. 순서는 쌍마다 뒤집는다. 실행기가 실제 건수, 소비 시각, 내용 일치, 장애 복구, 권한과 내구성까지 확인하고 `verified`를 지정한다. 도구가 만든 표본을 그대로 실서비스 승인에 쓸 수 없다. 함수는 완료된 검증을 `publish`로 저장한다. 측정 중 예외로 캠페인이 중단되면 새 기록을 게시하지 않는다. 동일 키와 경로의 DB 게시자는 하나로 제한한다.
+
+**쓰기 배치만 선택할 때** `auto batch = profiles.configure(options, batch_key);`로 `PoolOptions`에 전송 한도를 적용한 다음 풀을 만든다. 앱이 `batch.rows`를 참조해 트랜잭션 단위와 쓰기 순서를 결정한다. 저장 장치와 내구성 식별자를 포함한 [기존 배치 프로파일](database.ko.md#db-프로파일-만들기)을 재사용한다. 일치하는 측정이 없으면 `batch.measured == false`이고 지연 제한이 없을 때만 한 행씩 순차 실행한다. `BatchPolicy::max_p95_ns`를 지정했는데 유효한 표본이 없거나 조건에 맞는 배치가 없으면 옵션을 변경하지 않고 거절한다. 배치 표본에는 경로 검증의 TTL이 없으므로 저장 조건이나 부하가 달라지면 키를 갱신하고 다시 측정한다.
+
+## 6. 검증 조건과 하위 API
 
 1. `prepare_fixed`로 명시한 후보를 격리 검증한다. `session_key()`와 `session_route()`를 기록해 `PathKey.model = session_binding(key, route)`로 묶는다. `PathKey.batch`에는 기존 DB 빌드와 서버·저장소 조건을 사용한다. 쿼리·스키마·보안·토폴로지·워크로드·자원 한도는 앱이 공급하는 비밀 없는 식별자다. 실제 접속 설정과 경합 조건이 바뀌면 앱에서 식별자를 갱신해야 한다.
 2. [PathProfile](../include/axon/db/path_profile.hpp)에 별도 튜닝과 검증 실행을 기록한다. 동일 시각표, 순서를 교차한 6쌍 이상, 기본 실행당 10,000건, 후보 전량 기한 내 소비와 배경 하한을 요구한다. 지연 목표는 매 쌍 p99 비악화와 비율 중앙값 0.90 이하, 처리량 목표는 전달량 비율 중앙값 1.10 이상이다. `verified`는 앱이 정확성, 자원, 권한, 전체 도착을 대조한 뒤에만 설정한다. 호출자가 제공한 요약의 진실성을 SDK가 인증하지 않는다.

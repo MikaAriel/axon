@@ -1,5 +1,6 @@
 #pragma once
 #include "inference_rt.hpp"
+#include "performance_guard.hpp"
 #include <chrono>
 #include <functional>
 #include <iosfwd>
@@ -10,6 +11,9 @@
 
 namespace axon::inference {
 enum class Mode { throughput, latency, strict };
+// standard preserves the explicit survey API. Only qualify publishes
+// independent scheduled evidence. automatic never waits for a full period.
+enum class Profiling { standard, automatic, qualify };
 
 struct Goal {
     Shape input{};                     // optional exact shape, zero uses the AXIR declaration
@@ -38,6 +42,9 @@ struct Goal {
     bool auto_device{};      // allow CPU at preparation if idle CUDA is unavailable
     std::uint64_t expected_calls{128}; // reuse horizon for setup cost, independent of samples
     std::size_t prepare_arena_bytes{}; // optional combined parity + candidate arena limit
+    Profiling profiling{Profiling::standard};
+    std::chrono::nanoseconds prepare_budget{std::chrono::seconds(2)}; // cooperative, automatic only
+    GuardOptions guard{};
     [[nodiscard]] bool fixed_arrivals() const noexcept { return deadline_ns && period_ns; }
 
     // Convenience constructors leave all other settings at their aggregate defaults.
@@ -95,7 +102,7 @@ public:
         return std::vector<float>(output().size());
     }
     [[nodiscard]] bool queued() const noexcept;
-    // Immutable setup identity, borrowed for the session lifetime.
+    // Borrowed until successful refresh, move assignment or destruction.
     [[nodiscard]] std::string_view profile_key() const noexcept;
     [[nodiscard]] std::string_view selected_route() const noexcept;
     // Synchronous API. Do not interleave with uncollected asynchronous tickets.
@@ -122,6 +129,15 @@ public:
     }
     [[nodiscard]] result<void> cancel(task::SlotTicket) noexcept;
     void background(std::span<const float>, std::span<float>);
+    // Producer only. Optional background work must spend a credit before
+    // dispatch. Mandatory work and inference admission are independent.
+    [[nodiscard]] GuardSnapshot performance() const;
+    [[nodiscard]] bool try_background_credit() noexcept;
+    // At an explicit idle point only. No concurrent callers. Re-evaluate
+    // ordinary CPU sessions after sustained degradation, retaining the old
+    // engine on failure. Scheduled sessions need new offline evidence.
+    [[nodiscard]] bool refresh_if_needed(const std::filesystem::path& model, Goal goal,
+                                         std::span<const float> example={});
     // Idle only, outside a deadline. No heavy tracing or file I/O in run/submit.
     [[nodiscard]] std::string explain() const;
     void write_trace(std::ostream&) const;
@@ -135,3 +151,23 @@ private:
     std::unique_ptr<State> state_;
 };
 } // namespace axon::inference
+
+namespace axon {
+// Simple front end. A device preference never authorizes a GPU by itself.
+enum class Device { auto_select, cpu };
+struct PrepareOptions {
+    Device device{Device::auto_select};
+    inference::Mode mode{inference::Mode::latency};
+    std::chrono::nanoseconds latency{}, deadline{}, period{};
+    unsigned concurrency{1}, burst{1};
+    inference::Profiling profiling{inference::Profiling::automatic};
+    std::chrono::nanoseconds prepare_budget{std::chrono::seconds(2)};
+    bool cuda_idle{};
+    std::filesystem::path profiles{};
+    std::string contention{"solo"};
+    [[nodiscard]] inference::Goal goal() const;
+};
+[[nodiscard]] inference::Session prepare(const std::filesystem::path&, PrepareOptions = {});
+[[nodiscard]] inference::Session prepare(const std::filesystem::path&, std::span<const float> example,
+                                         PrepareOptions options);
+} // namespace axon

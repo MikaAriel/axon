@@ -23,6 +23,7 @@ bool valid(Input x,std::size_t size) noexcept {
 struct Session::State {
     struct Stamp { Time start,deadline; };
     detail::Decision d;
+    PerformanceGuard guard;
     std::thread::id owner=std::this_thread::get_id();
     std::uint64_t deadline,period;
     detail::ReleaseGate gate{};
@@ -35,14 +36,24 @@ struct Session::State {
     std::uint64_t seen{},refused{},misses{},uncertain{};
     std::uint64_t consumed{},invalid{},max_consume_ns{};
     State(detail::Decision decision,const Goal& g)
-        : d(std::move(decision)), deadline(g.deadline_ns),
+        : d(std::move(decision)), guard([&] {
+              auto o=g.guard;
+              if (!o.target_ns) o.target_ns=g.latency_ns ? g.latency_ns : g.deadline_ns;
+              return o;
+          }()), deadline(g.deadline_ns),
           period(g.mode==Mode::strict ? g.period_ns : 0), burst(g.burst), submitted(d.slots), events(4096) {}
     bool producer() const noexcept { return owner==std::this_thread::get_id() && !consuming; }
     Time due(Time start) const noexcept { return deadline ? start+Ns(deadline) : Time::max(); }
     bool record(Stamp stamp,bool failed,bool unknown=false,std::uint64_t queue=0,
-                Time end=clock::now()) noexcept {
+                Time end=clock::now(),std::uint64_t service=0,bool worker_late=false) noexcept {
         uncertain+=unknown;
-        const bool late=end>=stamp.deadline;
+        const bool late=worker_late || end>=stamp.deadline;
+        const auto duration=ns(end-stamp.start);
+        // GPU service can include staging and DMA. Do not attribute that entire interval to a kernel.
+        auto work=d.slots ? service : duration;
+        guard.observe({.elapsed_ns=duration,.queue_ns=queue,
+                       .compute_ns=d.device<0 ? work : 0,.inference_ns=d.device>=0 ? work : 0,
+                       .missed=late,.failed=failed || unknown});
         misses+=failed || unknown || late;
         if (++seen>events.size()) return late;
         auto& e=events[seen-1];
@@ -106,12 +117,21 @@ result<task::SlotTicket> Session::submit(Time start,const context& ctx,Input x) 
     auto& s=*state_;
     if (!s.producer() || !valid(x,input().size())) return reject(status::invalid);
     if (!queued()) return reject(status::unavailable);
+    if (s.d.expires && (clock::now()>=s.d.valid_until ||
+        std::chrono::system_clock::now().time_since_epoch()>=std::chrono::seconds(s.d.expires))) {
+        ++s.refused;
+        s.guard.observe({.rejected=true});
+        return reject(status::denied);
+    }
     const auto deadline=std::min(ctx.deadline,s.due(start));
     auto ticket=s.gate.submit(*s.d.prepared->worker,{deadline,ctx.stop},x,start,s.period,s.burst);
     if (ticket) {
         s.submitted[ticket->index]={start,deadline};
         ++s.pending;
-    } else ++s.refused;
+    } else {
+        ++s.refused;
+        s.guard.observe({.missed=ticket.error().reason==status::expired,.rejected=true});
+    }
     return ticket;
 }
 std::expected<DeadlineCompletion,status> Session::try_take() noexcept {
@@ -141,7 +161,7 @@ std::expected<DeadlineCompletion,status> Session::collect(void* user,Consume con
         }
         completion->elapsed_ns=ns(end-stamp.start);
         completion->delivery_late=s.record(stamp,!completion->outcome,completion->uncertain,
-                                           completion->queue_ns,end);
+                                           completion->queue_ns,end,completion->service_ns,completion->late);
     }
     return completion;
 }
@@ -172,7 +192,8 @@ void Session::run(Input x,Output y) {
             --s.pending;
             const bool failed=done->ticket!=*ticket || !done->outcome;
             if (!failed && !done->uncertain) std::ranges::copy(done->outcome->values(),y.begin());
-            const bool late=s.record(s.submitted[ticket->index],failed,done->uncertain,done->queue_ns);
+            const bool late=s.record(s.submitted[ticket->index],failed,done->uncertain,done->queue_ns,
+                                     clock::now(),done->service_ns,done->late);
             if (failed || done->uncertain)
                 throw std::runtime_error("session delivery failed, expired or uncertain");
             if (s.d.admission && (late || done->late))
@@ -184,12 +205,41 @@ void Session::run(Input x,Output y) {
     }
 }
 void Session::background(Input x,Output y) { state_->d.prepared->background(x,y); }
+GuardSnapshot Session::performance() const {
+    if (!state_->producer()) throw std::logic_error("performance requires session producer");
+    return state_->guard.snapshot();
+}
+bool Session::try_background_credit() noexcept {
+    return state_->producer() && state_->guard.try_background();
+}
+bool Session::refresh_if_needed(const std::filesystem::path& path,Goal g,Input example) {
+    auto& s=*state_;
+    if (!s.producer() || s.pending) throw std::logic_error("drain all work before refresh");
+    if (!s.guard.snapshot().retune_requested) return false;
+    if (g.profiling!=Profiling::automatic || g.fixed_arrivals() || g.mode==Mode::strict ||
+        s.d.device>=0 || g.cuda_idle || !g.require_key.empty())
+        throw std::logic_error("requalify this session offline before replacing it");
+    // The model remains owned by the caller. Do not retain a copy of its
+    // inputs or start a tuning thread in a live service.
+    auto input=example.empty() ? std::optional<Input>{} : std::optional<Input>{example};
+    auto updated=detail::plan(path,input,g,std::nullopt,std::nullopt,s.d.key);
+    Session replacement(std::make_unique<State>(std::move(updated),g));
+    *this=std::move(replacement);
+    return true;
+}
 std::string Session::explain() const {
     const auto& s=*state_;
     if (!s.producer() || s.pending) throw std::logic_error("collect all session requests first");
     const auto recorded=std::min<std::size_t>(s.seen,s.events.size());
     std::ostringstream out;
-    out << s.d.json << R"(,"trace":{"seen":)" << s.seen << R"(,"recorded":)" << recorded
+    const auto guard=performance();
+    out << s.d.json << std::boolalpha << R"(,"performance":{"observed":)" << guard.observed
+        << R"(,"windows":)" << guard.windows << R"(,"p99_ns":)" << guard.p99_ns
+        << R"(,"bottleneck":")" << bottleneck_name(guard.bottleneck)
+        << R"(","background_credits":)" << guard.background_credits
+        << R"(,"remaining_credits":)" << guard.remaining_credits
+        << R"(,"retune_requested":)" << guard.retune_requested
+        << R"(},"trace":{"seen":)" << s.seen << R"(,"recorded":)" << recorded
         << R"(,"dropped":)" << s.seen-recorded << R"(,"refused":)" << s.refused
         << R"(,"uncertain":)" << s.uncertain << R"(,"delivery_misses":)" << s.misses
         << R"(,"offered":)" << s.seen+s.refused << R"(,"offer_misses":)" << s.misses+s.refused
@@ -205,3 +255,32 @@ void Session::write_trace(std::ostream& out) const {
         workload::write_json(out,s.events[i]);
 }
 } // namespace axon::inference
+
+namespace axon {
+inference::Goal PrepareOptions::goal() const {
+    if (latency.count()<0 || deadline.count()<0 || period.count()<0 ||
+        (device!=Device::auto_select && device!=Device::cpu) || (device==Device::cpu && cuda_idle))
+        throw std::invalid_argument("invalid device or negative timing option");
+    inference::Goal g;
+    g.mode=mode;
+    g.latency_ns=latency.count();
+    g.deadline_ns=deadline.count();
+    g.period_ns=period.count();
+    g.concurrency=concurrency;
+    g.burst=burst;
+    g.profiling=profiling;
+    g.prepare_budget=prepare_budget;
+    g.auto_device=device==Device::auto_select;
+    g.cuda_idle=cuda_idle;
+    g.profiles=profiles;
+    g.contention=contention;
+    return g;
+}
+inference::Session prepare(const std::filesystem::path& path, PrepareOptions options) {
+    return inference::Session::prepare(path,options.goal());
+}
+inference::Session prepare(const std::filesystem::path& path, std::span<const float> example,
+                           PrepareOptions options) {
+    return inference::Session::prepare(path,example,options.goal());
+}
+} // namespace axon

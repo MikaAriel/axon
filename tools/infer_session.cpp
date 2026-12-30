@@ -45,6 +45,9 @@ Fixed arrivals
 
 Profiles and advanced options
   --profiles DIR  --ttl-seconds N  --contention LABEL  --trace FILE
+  --profiling standard|auto|qualify   auto uses the private cache and startup budget.
+      With period + deadline, qualify offline first using the same options.
+  --prepare-budget-ms N   Cooperative auto startup budget (default 2000)
   --canaries FILE        Two distinct packed FP32 calibration inputs, in order
   --require-key SHA256 --require-route NAME
   --async  --affinity  --background  --require-rt-kernel  --no-cpu-tiles
@@ -203,11 +206,20 @@ Args parse(int argc, char** argv) {
         else if (key=="--cuda-probes") a.probes=args.value();
         else if (key=="--canaries") a.canaries=args.value();
         else if (key=="--profiles") g.profiles=args.value();
+        else if (key=="--profiling") {
+            const auto mode=args.value();
+            if (mode=="auto") g.profiling=Profiling::automatic;
+            else if (mode=="qualify") g.profiling=Profiling::qualify;
+            else if (mode!="standard") throw std::invalid_argument("--profiling expects standard, auto or qualify");
+        } else if (key=="--prepare-budget-ms")
+            g.prepare_budget=std::chrono::milliseconds(args.number(1,3600000));
         else if (key=="--ttl-seconds") g.ttl_seconds=args.number(1,604800);
         else if (key=="--trace") a.trace=args.value();
         else if (key=="--contention") g.contention=args.value();
         else if (!schedule_option(args,g) && !resource_option(args,g)) args.unknown();
     }
+    if (args.seen("--prepare-budget-ms") && g.profiling!=Profiling::automatic)
+        throw std::invalid_argument("--prepare-budget-ms requires --profiling auto");
     validate_goal(g);
     if (!a.canaries.empty() && !a.probes.empty())
         throw std::invalid_argument("--canaries cannot replace --cuda-probes");

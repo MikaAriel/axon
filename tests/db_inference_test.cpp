@@ -176,6 +176,7 @@ void synchronous(App& app) {
     const auto now = Clock::now();
     check(p.run({}, 1s).error().reason == status::invalid);
     check(p.run(request(ok), 0ms).error().reason == status::expired);
+    check(p.performance().rejections==1 && p.performance().misses==1);
     check(p.run_at(now - 2s, {now - 1s}, request(ok)).error().reason == status::expired);
     check(p.run_at(now + 1h, {now + 2h}, request(ok)).error().reason == status::invalid);
     std::stop_source stop;

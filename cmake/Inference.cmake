@@ -131,7 +131,7 @@ if(BUILD_TESTING)
         endforeach()
         add_test(NAME inference_profile_key COMMAND "${Python3_EXECUTABLE}" -B
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/inference_profile_key.py" $<TARGET_FILE:axon_inference_profile_test>)
-        foreach(script cli profile)
+        foreach(script cli profile auto)
             add_test(NAME inference_session_${script} COMMAND "${Python3_EXECUTABLE}" -B
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/inference_session_${script}.py" $<TARGET_FILE:axon_infer_session>)
         endforeach()
@@ -139,7 +139,7 @@ if(BUILD_TESTING)
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/inference_cpu_tiles.py" $<TARGET_FILE_DIR:axon_infer>)
         add_test(NAME inference_session_total COMMAND "${Python3_EXECUTABLE}" -B
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/inference_session_total.py" $<TARGET_FILE:axon_infer_total>)
-        set_tests_properties(inference_export inference_cpu_tiles inference_warp inference_packed inference_tensor inference_profile_key inference_session_cli inference_session_profile inference_session_total PROPERTIES ENVIRONMENT
+        set_tests_properties(inference_export inference_cpu_tiles inference_warp inference_packed inference_tensor inference_profile_key inference_session_cli inference_session_profile inference_session_auto inference_session_total PROPERTIES ENVIRONMENT
             "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/python;CUDA_VISIBLE_DEVICES=;OMP_NUM_THREADS=1;OPENBLAS_NUM_THREADS=1")
     endif()
 endif()

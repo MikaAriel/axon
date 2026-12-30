@@ -330,6 +330,8 @@ Each vector from `c0` to `c2` holds one column from all eight rows. Without FMA,
 
 ### Model inference and memory reuse
 
+[`axon::prepare`](docs/automatic-profiling.ko.md) enables automatic calibration and a private cache. With a period and deadline, use `--profiling qualify` offline and `--profiling auto` at startup with the same executable and workload. Automatic startup refuses missing or expired evidence. The CLI and `Session::prepare` keep their original `standard` default. [Monitor latency](docs/performance-guard.ko.md) and [select measured database paths](docs/database-inference.ko.md) separately. CUDA requires explicit permission to use an idle device.
+
 [AXON Inference](docs/inference.md) is an opt-in C++23 SDK for static FP32 graphs. Convert a supported `torch.export` program or [build AXIR directly](docs/inference.md#build-the-same-graph-directly). The native engine runs without Python or PyTorch. It keeps weights resident and lets intermediate tensors reuse the same memory when their lifetimes do not overlap.
 
 **Try the CPU build.** From the repository root, use CMake 3.20+, a C++23 compiler and OpenSSL development headers. The synthetic fixture and output check use Python with NumPy.
