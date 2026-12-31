@@ -16,8 +16,9 @@
 </p>
 
 <p align="center">
-  <strong>AXON</strong> は、Linux ボードやサーバーで同じ計算を繰り返すアプリケーション向けの C++23 実行フレームワークです。<br>
-  Python から入出力用の NumPy 配列を指定すると、C++ 側で事前に準備した実行計画と作業領域を再利用します。
+  <strong>あなたの Python プロジェクトを AXON で高速化してみませんか？</strong><br>
+  AXON は、反復計算、AI 推論、低遅延データ処理のためのオープンソース C++23 ランタイムです。<br>
+  使い慣れた NumPy 配列を利用しながら、準備した実行計画と作業領域を再利用できます。組み込み Linux ボードから CPU・GPU サーバーまで、あなたのプロジェクトに合った実行方法を探してみましょう。
 </p>
 
 <p align="center">
@@ -42,6 +43,17 @@
   <a href="#転送経路"><img src="docs/assets/readme/transport.svg" width="23%" alt="Transport · 転送経路"></a>
 </p>
 
+## AXON へようこそ
+
+Python アプリケーションで同じ計算を何度も実行していませんか？ センサーデータの処理や AI 推論では、演算だけでなくメモリの確保やデータ転送にも時間がかかります。AXON は、その両方の効率化を支えるライブラリです。
+
+- **Python の処理を効率化:** NumPy を使いながら、準備済みの行列演算や FFT を繰り返し実行できます。[Python の例から始める](#python-と-numpy-の連携)
+- **AI モデルを軽量に実行:** 対応する静的 FP32 モデルを C++ やオプションの CUDA で推論できます。[モデル推論を試す](#モデル推論とメモリの再利用)
+- **自分の機器で遅延を測定:** メモリプール、固定スロット、実行経路とプロファイルを活用して比較できます。[プロファイルを見る](#プロファイル)
+- **プロジェクトに合わせて拡張:** 組み込み Linux、サーバー、共有メモリ、ネットワーク、DB から必要な機能を選べます。[ライブラリの構成を見る](#ライブラリの構成)
+
+すべての設定を理解してから始める必要はありません。小さな例から試し、必要な機能を少しずつ取り入れてみましょう。AXON は MIT ライセンスのオープンソースです。皆様の活用事例やフィードバックを歓迎します。
+
 ## AI の応用分野
 
 AXON は、**Physical AI（フィジカル AI）、ロボティクス、エッジ AI、AI 推論サービス、防衛・航空宇宙ソフトウェア開発**における反復計算とデータ転送の基盤として利用できます。これらの分野の開発者の皆様による活用と、実際のワークロードや計測結果の共有を歓迎します。
@@ -54,9 +66,11 @@ AXON は、**Physical AI（フィジカル AI）、ロボティクス、エッ�
 | 防衛・航空宇宙ソフトウェア開発 | 開発・試験環境での反復計算、設備の状態監視、保守データ分析 | [ランタイム資源](docs/embedded-runtime.ko.md)、[数値計算カーネル](docs/numeric-kernels.ko.md)、[ローカルデータ転送](docs/local-pipeline.ko.md) |
 | AI 推論基盤 | CPU/GPU 推論、複数リクエストの遅延計測、異種デバイス間のデータ転送 | [推論セッション](docs/inference-session.ko.md)、[遅延契約](docs/inference-latency.ko.md)、[DB・推論パイプライン](docs/database-inference.ko.md) |
 
-これらは既存ランタイムの応用分野であり、完成したロボット制御・ビジョンスタック、すべてのモデルへの対応、ハードリアルタイム保証、安全認証を意味するものではありません。対象機器と実際の負荷で正確性、遅延、デッドライン超過を検証してください。[実測記録](benchmarks/)と[コントリビューションガイド](CONTRIBUTING.md)もご参照ください。
+これらは既存ランタイムの応用分野であり、完成したロボット制御・ビジョンスタック、すべてのモデルへの対応、ハードリアルタイム保証、安全認証を意味するものではありません。実際の導入では、対象機器と負荷で正確性、遅延、デッドライン超過を検証することが大切です。[実測記録](benchmarks/)と[コントリビューションガイド](CONTRIBUTING.md)もご参照ください。
 
 ## クイックスタート
+
+まずは、使い慣れた言語や処理に近い例から試してみませんか？
 
 | アプリケーションでの用途 | 最初に使う API | 再利用するリソース |
 |---|---|---|
@@ -74,6 +88,8 @@ AXON は、**Physical AI（フィジカル AI）、ロボティクス、エッ�
 
 ### Python パッケージのインストール
 
+Python で手軽に AXON を試すなら、CPU パッケージが便利です。
+
 Linux 上で CPython 3.10 以上と対応する開発用ヘッダー、C++23 コンパイラを用意し、リポジトリのルートでインストールします。配布パッケージ名は `axon-runtime` で、コードでは `import axon` を使います。
 
 ```bash
@@ -83,11 +99,13 @@ CMAKE_BUILD_PARALLEL_LEVEL=2 python -m pip install .
 python -m pip check
 ```
 
-[CPU 用 wheel](docs/install-python.ko.md) は NumPy 2.x、内蔵 CPU カーネル、ローカルワーカーを使います。CUDA、外部 BLAS、oneTBB または gRPC が必要な場合は [CMake ビルド](#ビルド)を選んでください。
+[CPU 用 wheel](docs/install-python.ko.md) は NumPy 2.x、内蔵 CPU カーネル、ローカルワーカーを使います。CUDA、外部 BLAS、oneTBB または gRPC が必要な場合は [CMake ビルド](#ビルド)も選べます。
 
 <a id="cpp-sdk"></a>
 
 ### C++ SDK
+
+ネイティブアプリケーションにも直接組み込めます。小さな行列ベクトル積の例から始めてみましょう。
 
 <details>
 <summary>CPU 用 SDK のインストールから行列ベクトル積の実行まで</summary>
@@ -139,15 +157,15 @@ cmake --build build/demo --parallel 2
 ./build/demo/axon_demo
 ```
 
-`Runtime::start` は初期化済みのランタイムを返します。`math::matrix(a, 3)` は連続した要素を 3 列ずつ読み、行数を求めます。行列のサイズとメモリ配置が同じなら `plan` を再利用できます。`numeric_only` は整数演算の調整と oneTBB の初期化を省きます。バッチを並列実行する場合はこの指定を外してください。
+`Runtime::start` は初期化済みのランタイムを返します。`math::matrix(a, 3)` は連続した要素を 3 列ずつ読み、行数を求めます。行列のサイズとメモリ配置が同じなら `plan` を再利用できます。`numeric_only` は整数演算の調整と oneTBB の初期化を省きます。バッチを並列実行する場合はこの指定を省略できます。
 
-配列 API では `auto ctx = runtime.arrays();` の後、`ctx.borrow_host(a, 3)` で既存の配列をコピーせずに参照し、`ctx.empty_host<float>(2)` で 2 要素の列ベクトルを確保できます。参照元は最後のスライスを使い終わるまで同じアドレスで保持してください。
+配列 API では `auto ctx = runtime.arrays();` の後、`ctx.borrow_host(a, 3)` で既存の配列をコピーせずに参照し、`ctx.empty_host<float>(2)` で 2 要素の列ベクトルを確保できます。参照元は最後のスライスを使い終わるまで同じアドレスで保持する必要があります。
 
 </details>
 
 ## Python と NumPy の連携
 
-1 回の計算には `axon.matmul(x, w, out=out)` を使います。フレームごとに同じ計算を繰り返す場合は、**ループの外で実行計画を準備**してください。次の例では、256 個のセンサーからそれぞれ受け取った 3 つの測定値に、同じ重みを適用します。フレームごとに配列のアドレスが変わっても、1 回の呼び出しで全行を処理できます。
+1 回の計算には `axon.matmul(x, w, out=out)` を使います。フレームごとに同じ計算を繰り返す場合は、**ループの外で実行計画を準備**してみましょう。準備した作業領域を繰り返し利用できます。次の例では、256 個のセンサーからそれぞれ受け取った 3 つの測定値に、同じ重みを適用します。フレームごとに配列のアドレスが変わっても、1 回の呼び出しで全行を処理できます。
 
 ```python
 import axon
@@ -166,8 +184,8 @@ for frame in (x, 2 * x):
 - `plan(frame)` は既定の出力配列を再利用します。結果を残すには `out = np.empty((256, 1), dtype=x.dtype)` のように別の配列を用意し、`plan(frame, out=out)` と指定します。
 - 式を渡す場合は `rt.prepare(lambda frame, weights: frame @ weights, x, w, constants="weights")` でも重みを固定できます。`constants=(1,)` も同じ第 2 引数を指します。毎回重みを変える場合は `constants` を省いて準備し、`plan(frame, w)` を呼び出します。
 - `prepare` は、2 次元行列を左から順に掛ける式に対応しています。CPU では C++ 側で形状、データ型、アラインメント、出力の書き込み可否を確認し、GIL を解放して計算します。任意の Python 関数全体をコンパイルする機能はありません。
-- ネイティブバイトオーダーの `float32` または `float64` で、アラインメントを満たす C 連続配列を使ってください。上の式では、可変入力のうち出力と重なるものだけを作業領域にコピーします。コピーしたバイト数は `plan.transfer_stats["last_snapshot_bytes"]` で確認できます。
-- 実行中に配列を変更したり解放したりしないでください。同時に呼び出す場合は、呼び出しごとに実行計画と出力を用意します。
+- ネイティブバイトオーダーの `float32` または `float64` で、アラインメントを満たす C 連続配列に対応しています。上の式では、可変入力のうち出力と重なるものだけを作業領域にコピーします。コピーしたバイト数は `plan.transfer_stats["last_snapshot_bytes"]` で確認できます。
+- 実行中は配列を変更・解放せずに保持する必要があります。同時に呼び出す場合は、呼び出しごとに実行計画と出力を用意します。
 
 [入出力の要件](docs/python-boundary.ko.md) · [デバイスの自動選択](docs/automatic-runtime.ko.md) · [フレームへの直接書き込み](docs/cpu-frames.ko.md)
 
@@ -207,6 +225,8 @@ for weights in ((1, 2, 3), (3, 2, 1)):
 
 ## ライブラリの構成
 
+必要な機能から取り入れられるよう、AXON はモジュールごとに構成されています。
+
 | モジュール | 主な API | 機能 |
 |---|---|---|
 | [ランタイム](include/axon/runtime.hpp) | `Runtime`, `RuntimeResources` | CPU の対応命令とリソース上限の確認、計算カーネルの選択、ワーカーとメモリ予算の管理 |
@@ -221,6 +241,8 @@ for weights in ((1, 2, 3), (3, 2, 1)):
 | [C インターフェース](include/axon/runtime.h) | `axon_runtime`, `axon_buffer_pool` | ランタイム、[メモリ](include/axon/memory.h)、[数値計算](include/axon/numeric.h)、[配列](include/axon/array.h)の C API |
 
 ## メモリ構成と命令の実行順序
+
+計算だけでなく、メモリ確保やコピーも処理時間に影響します。図と例で AXON の再利用の仕組みを見てみましょう。
 
 同じ計算を繰り返すときは、**バッファの所有者** と **その値を最後に読み取る命令** をあらかじめ決めます。ここでは先ほどの Python の例に加え、C++ のプールと CUDA のスロットを図で説明します。矢印は所有権の移動や演算間の依存関係を示します。データのコピーが発生する箇所には `memcpy`、`H2D`、`D2H` と記しています。
 
@@ -241,11 +263,13 @@ flowchart TD
     R -->|"direct return"| S
 ```
 
-- **直接使用** — `Buffer` を破棄するとブロックが返却されます。返却後や `freeze()` の呼び出し後は、それまでの書き込み用ビューを使わないでください。
+- **直接使用** — `Buffer` を破棄するとブロックが返却されます。返却後や `freeze()` の呼び出し後は、それまでの書き込み用ビューは無効になります。
 - **読み取り専用で共有** — `std::move(buf).freeze()` は、同じブロックを読み取り専用の [`Frame`](include/axon/memory/frame.hpp) に渡します。最後の参照がなくなるとブロックが返却されます。プロセス間で受け渡す場合は、別途 memfd をシールします。
 - **リクエスト内で複数回割り当て** — [`Arena`](include/axon/memory/arena.hpp) は受け取ったブロック内で順に領域を割り当てます。すべてのオブジェクトを破棄してから `reset()` を呼ぶと、同じ領域を先頭から再利用できます。空きが足りない場合は割り当てに失敗します。Arena を破棄するとブロックがプールに戻ります。
 
 ### バッファとオブジェクトの事前確保
+
+何度もメモリを確保する代わりに、プールで用意した領域を再利用できます。
 
 [`memory::Pool`](include/axon/memory/pool.hpp) のサイズクラスは `{ブロックサイズ（バイト）, 初期個数, 最大個数}` で指定します。`{1024, 8, 8}` は 1 KiB のブロックを最初に 8 個確保します。`{1024, 2, 8}` は 2 個から始めて最大 8 個まで増やします。8 個すべてが使用中の場合、`pool.try_acquire(1024)` はエラー `status::busy` を返します。この場合、より大きなサイズクラスやヒープからの代替割り当ては行いません。
 
@@ -255,11 +279,15 @@ flowchart TD
 
 ### スレッドごとのプールとリクエスト用の記憶領域
 
+複数スレッドが関わるアプリケーションには、ブロックの返却やリクエスト領域の管理も役立ちます。
+
 [`Pool::local`](src/pool.cpp) では、プールを作成したスレッドだけがブロックを取得できます。別のスレッドが最後の参照を解放すると、そのブロックは `pending` に入ります。作成元のスレッドが次にブロックを取得するときか、`stats()` を呼んだときにまとめて回収します。同じプールのフレームは `pool.release_frames(frames, 32)` で一括返却できます。[`Peer` の設定](bulk.example.yaml)では、`frame_pool` でフレームの格納領域、`queue_slots` でキューの容量、`request_slots` で応答待ちのリクエスト用スロット数を指定します。
 
 完成したペイロードは `pool.copy_body(body)` でプールのブロックに 1 回だけコピーします。ヘッダーと本文が別々なら `peer.copy_body(prefix, body)` でまとめられます。一部だけを書き込む場合は `pool.try_frame(size, fill)` を使うと残りの領域はゼロのままです。
 
 ### 実行計画とメモリ上限
+
+アプリケーションに適した実行方法と必要なメモリを比較してみましょう。
 
 Python では、呼び出し元が渡す NumPy 配列、実行計画が保持する作業領域、デバイスメモリの寿命がそれぞれ異なります。
 
@@ -276,7 +304,7 @@ Python の既定値は `device="cpu"` と `policy="auto"` です。[実行ポリ
 - **CPU** — [数値計算カーネル](docs/numeric-kernels.ko.md)は、配列の形状と CPU の対応命令に応じてスカラー、NEON、AVX2・FMA、AVX-512 のいずれかを選びます。出力が 2～7 列の FP32 行列積には専用の AVX2 カーネルもあります。外部プロバイダーを組み込んだビルドでは OpenBLAS と oneMKL を比較できます。
 - **バッチ** — [`Runtime::prepare_numeric_batch()`](docs/execution.ko.md) では、独立したジョブの逐次実行と oneTBB による並列実行を比較できます。`batch_capacity` と `batch_slots` で、出力の重複検査に必要な作業領域を予約します。
 - **グラフ** — C++ の [`GraphPlan`](docs/graph-lifetime.ko.md) は、最後の参照が終わった一時領域を再利用します。`GraphLayout::compact` を指定すると、使用期間が重ならない CPU の一時バッファをより小さな領域にまとめます。まとめられない場合は既定の配置を維持します。
-- **メモリ** — Python の `Runtime(memory_limit="64MiB")` は AXON が管理するホストメモリに上限を設けます。予約量とピーク値は `rt.memory_stats()` で確認できます。外部の NumPy 配列、プロセス全体の RSS、GPU メモリは別途確認してください。
+- **メモリ** — Python の `Runtime(memory_limit="64MiB")` は AXON が管理するホストメモリに上限を設けます。予約量とピーク値は `rt.memory_stats()` で確認できます。外部の NumPy 配列、プロセス全体の RSS、GPU メモリは別途確認が必要です。
 - **周期実行** — [固定スロットと PREEMPT_RT](docs/rt-slots.ko.md) を使う場合は、実行前にプールとワーカーを準備します。Python の固定バッファ用実行計画では、完了後に `deadline_us` で指定した期限を確認します。`TimeoutError` が発生しても出力はすでに書き込まれている場合があります。ハードリアルタイム性は保証しません。
 
 [実行ポリシー](docs/runtime-policy.ko.md) · [準備コストと損益分岐点](docs/tuning-costs.ko.md) · [組み込み向けの構成](docs/embedded-runtime.ko.md) · [Python の準備・転送コストの比較](docs/benchmark-python-total.ko.md)
@@ -346,6 +374,8 @@ out[8]    ←  storeu(s2)
 
 ### モデル推論とメモリの再利用
 
+Python を推論ホストに残さずモデルを実行したい場合にも、AXON の対応モデルでネイティブ推論を試せます。
+
 [`axon::prepare`](docs/automatic-profiling.ko.md) は初回の自動計測とユーザー専用キャッシュを有効にします。周期と期限を指定する場合、同じ実行ファイルと負荷で事前に `--profiling qualify` を実行し、起動時は `--profiling auto` を使います。記録がない場合や期限切れの場合は起動を拒否します。CLI と `Session::prepare` の既定値は従来の `standard` です。 [遅延監視](docs/performance-guard.ko.md) と [DB 経路選択](docs/database-inference.ko.md) も利用できます。CUDA はアイドル状態の GPU に対する明示的な許可が必要です。
 
 信頼できる `torch.export` モデルを [AXIR に変換](docs/inference.md#run-a-synthetic-model)すると、実行時に Python や PyTorch は不要です。対象は固定形状の FP32 推論です。学習や動的形状には対応せず、未対応の演算は拒否します。
@@ -398,6 +428,8 @@ CUDA 版の `Session` では、利用が許可された空き GPU 1 台の完全
 
 ### CUDA のデータ転送
 
+GPU を使うときは演算の速さだけでなく、データを移動する時間も含めて比較できます。
+
 CUDA 対応ビルドで CPU と GPU を自動選択するには `device="auto"` を指定します。[`ArrayContext::tune()`](docs/arrays.ko.md) は、ホスト側の入力を転送し同期するコストも含めて比較します。`copy_never` を指定すると、AXON によるコピーが必要な計画を拒否します。
 
 `W` と `V` をあらかじめ GPU に転送し、`rt.prepare_cuda_slots([x, W, V], stage_host=True, mode="chained", transfer="whole")` で用意した 1 つのスロットを例にします。[`slot.execute(x, out=out)`](src/python_exchange.inc) は入力と出力を確認し、次の順序で 1 フレームを処理します。
@@ -434,6 +466,8 @@ sequenceDiagram
 
 ### 協調計算と分散実行
 
+複数の計算デバイスがあるなら、処理の分担やデータ転送を試すこともできます。
+
 次の実験用モジュールは、ソースからビルドするときに明示的に有効にします。標準の CPU 用 wheel とインストール用 C++ SDK には、これらの C++ ターゲットは含まれません。
 
 | モジュール | 機能と適用範囲 |
@@ -460,7 +494,7 @@ flowchart TD
     J --> O["Y"]
 ```
 
-両方の経路が同じ `X` を読み、異なる行に書き込みます。部分結果を足し合わせる処理はありません。両方の処理が完了してから `Y` を使ってください。実際に並行して実行できる時間は、デバイスとメモリ帯域幅によって変わります。
+両方の経路が同じ `X` を読み、異なる行に書き込みます。部分結果を足し合わせる処理はありません。両方の処理が完了すると `Y` を使用できます。実際に並行して実行できる時間は、デバイスとメモリ帯域幅によって変わります。
 
 </details>
 
@@ -468,9 +502,11 @@ flowchart TD
 
 ### データベース
 
+データベースから入力を読み取り結果を保存する処理にも活用できます。まずは小さな SQLite の例を試してみましょう。
+
 必要なドライバーを有効にすると `axon::db` を利用できます。`db::Pool` ごとにドライバーと接続先を 1 つずつ指定します。接続の取得、`:name` パラメーターのバインド、トランザクション、一括書き込みには共通 API を使い、SQL 構文は各データベースに従います。
 
-`AXON_WITH_SQLITE=ON` で `axon::db` をリンクすると、次の例をメモリ上で実行できます。PostgreSQL では `Pool::postgresql(dsn)` を使います。同じ SQL を繰り返す場合は接続とプリペアドステートメントを再利用してください。[推論パイプライン](docs/database-inference.ko.md) では `run()` と `run_at()` で完了を待てます。
+`AXON_WITH_SQLITE=ON` で `axon::db` をリンクすると、次の例をメモリ上で実行できます。PostgreSQL では `Pool::postgresql(dsn)` を使います。同じ SQL を繰り返す場合は接続とプリペアドステートメントを再利用できます。[推論パイプライン](docs/database-inference.ko.md) では `run()` と `run_at()` で完了を待てます。
 
 ```cpp
 #include <axon/db.hpp>
@@ -500,12 +536,16 @@ DB と推論を有効にして `axon::db_inference` をリンクします。`aut
 
 ### 転送経路
 
+複数のプロセスやサーバーを使うアプリケーションには、環境に合った転送経路を選べます。
+
 - mDNS の既定のサービスタイプは `_axon-bulk._tcp.local.` です。既存の環境と接続する場合は、両端の `discovery.service` に同じサービスタイプを指定します。
 - `Runtime::network_config()` は独立したリクエストの数とリソースの上限に応じてチャネル数を決めます。`Peer::ask_ordered()` は同じキーのリクエストを同じチャネルに送り、送信順序を保ちます。
 - mDNS でサービスの接続先やプロトコルの互換性に変更があった場合、既存の候補を取り下げて再探索します。送信済みのリクエストは元の接続で処理します。
-- `rdma_pool` は受信サーバーで指定した数のブロックを予約します。RDMA のペイロードは平文で送信されるため、信頼できる隔離ネットワークで使用してください。
+- `rdma_pool` は受信サーバーで指定した数のブロックを予約します。RDMA のペイロードは平文で送信されるため、使用環境は信頼できる隔離ネットワークに限られます。
 
 ## ビルド
+
+すべての機能を導入する必要はありません。目的に合ったビルド構成から始められます。
 
 単独ビルドでは標準の Bulk 構成と軽量構成のどちらでも [CMake SDK](docs/packaging.ko.md) をインストールできます。`inference` プリセットの場合は `cmake --install build/inference --component sdk` で SDK を `build/inference/sdk` にインストールします。ソースから組み込む場合は、アプリケーションの `axon/` にリポジトリを配置し、上の例の `find_package` を次の 2 行に置き換えます。[統合ヘッダー](include/axon/axon.hpp) から有効なモジュールを利用できます。
 
@@ -546,7 +586,9 @@ C では `AXON_RUNTIME_OPTIONS_INIT` でオプションを初期化し、`axon_r
 
 ## テスト済みハードウェア
 
-各行に、リンク先の記録で動作を確認した機器と機能を示します。ビルドやドライバーが変わった場合は、使用する環境で改めて確認してください。
+実際に確認した機器と機能を公開しています。お使いの機器に近い計測結果を探す際に役立ちます。
+
+各行に、リンク先の記録で動作を確認した機器と機能を示します。ビルドやドライバーが変わった場合は、使用する環境で改めて検証する必要があります。
 
 | ハードウェア | 実行環境 | テスト範囲 |
 |---|---|---|
@@ -562,6 +604,8 @@ C では `AXON_RUNTIME_OPTIONS_INIT` でオプションを初期化し、`axon_r
 [QEMU での機能テスト](benchmarks/runtime.ko.md)では、Arm Cortex-A7・Cortex-A53 と x86 の `Nehalem`・`max` モデルで、対応命令の検出と実行カーネルの選択を確認しました。実機の性能は別途測定する必要があります。
 
 ## プロファイル
+
+自分のワークロードに合った経路を測定し、検証済みの設定を再利用できます。
 
 **測定と適用は別の手順です。** `benchmarks/` には機器ごとの測定記録があり、`profiles/` にはレビュー手順があります。現在のリポジトリには、標準配布用のポリシー JSON はありません。ファイルを指定しなくても既定の実行経路を利用できます。
 
@@ -581,7 +625,7 @@ C では `AXON_RUNTIME_OPTIONS_INIT` でオプションを初期化し、`axon_r
 
 [機器別プロファイル一覧](benchmarks/PROFILES.md)から元の JSON を参照できます。測定ファイルを追加しても実行設定は変わりません。複数回の起動で検証した設定の登録手順は、[デバイス](profiles/devices/)、[CPU パネル](profiles/panels/)、[Python](profiles/python/)、[CUDA グラフ](profiles/execution/)の各ページで確認できます。
 
-SDK と wheel には測定データを含めません。[測定データの ZIP の作成と検証](docs/benchmark-archive.ko.md)を参照してください。
+SDK と wheel には測定データを含めません。[測定データの ZIP の作成と検証](docs/benchmark-archive.ko.md)も参考になります。
 
 ```bash
 python3 tools/profile_catalog.py
@@ -590,6 +634,8 @@ python3 tools/profile_catalog.py --kind device --target raspberry-pi-zero-w --js
 ```
 
 ### アプリケーションでのプロファイルの利用
+
+普段の処理を観測し、改善が確認できた候補だけを適用する方法を試せます。
 
 既存の [Python 実行ポリシー](profiles/python/)は `AXON_PYTHON_PROFILE` で指定します。次の例では、別途用意した[アプリケーションポリシー](docs/adaptive-execution.ko.md)に従って、固定バッファで実行する CPU 行列積を準備します。ディレクトリが空の場合は既定の経路で実行します。
 
@@ -623,7 +669,9 @@ plan.execute()
 
 ### デバイスプロファイルの作成
 
-`target` はボードと OS を識別できる名前に変更してください。`--raw` は各リクエストの時間を保存します。ARMv6 用のビルドでは `-DAXON_WITH_ARMV6_TILES=ON` も指定できます。
+新しい機器でも、計測結果を残しておくと実行方法を比較しやすくなります。
+
+`target` にはボードと OS を識別できる名前を指定できます。`--raw` は各リクエストの時間を保存します。ARMv6 用のビルドでは `-DAXON_WITH_ARMV6_TILES=ON` も指定できます。
 
 ```bash
 cmake -S . -B build-board -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
@@ -653,6 +701,8 @@ python3 tools/profile_catalog.py --check-index
 
 ### キャリブレーションキャッシュの作成
 
+繰り返し起動するプログラムでは、検証済みの調整値を再利用できます。
+
 `--inspect` は機器情報の表示のみを行います。次の例では 64×256 の行列ベクトル積と 1,024 点の実数 FFT のカーネルを調整します。キャッシュディレクトリは実行ユーザーだけがアクセスできるようにします。
 
 ```bash
@@ -669,6 +719,8 @@ mkdir -p -m 700 "$cache_dir"
 C++ では初期化前に `RuntimeOptions.cache_directory` にパスを設定します。空のままならファイルに保存しません。
 
 ### DB キャリブレーションキャッシュの作成
+
+一時データベースを使って、バッチサイズの違いを比較できます。
 
 <details>
 <summary>SQLite でバッチサイズを選ぶ</summary>
@@ -689,6 +741,8 @@ mkdir -p -m 700 "$cache_dir"
 </details>
 
 ### 機器別 RT プロファイルの作成
+
+周期処理では平均速度だけでなく、遅延やデッドライン超過も観測できます。
 
 <details>
 <summary>PREEMPT_RT でワーカー数と CPU 配置を記録する</summary>
@@ -720,5 +774,7 @@ python3 tools/profile_catalog.py --write-index
 </details>
 
 ## 関連資料
+
+AXON を使った皆様のプロジェクトをぜひ教えてください。問題報告、改善案、再現可能な計測結果やコントリビューションを歓迎します。
 
 [コントリビューションガイド](CONTRIBUTING.md) · [ライセンス](LICENSE) · [Python の入出力](docs/python.ko.md) · [プロファイル一覧](benchmarks/PROFILES.md) · [測定データと再現手順](benchmarks/adaptive-execution-20261228/README.ko.md)
