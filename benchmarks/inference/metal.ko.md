@@ -126,7 +126,7 @@ python3 -B benchmarks/inference/metal_report.py --html comparison.html
 
 ### CPU 기본 비교
 
-CMake 3.20 이상, C++23 컴파일러와 [SDK 의존성](../../README.md), PyTorch와 NumPy, ONNX와 ONNX Runtime이 필요합니다. 모델 생성은 torch.export, ONNX 레거시 내보내기 및 opset 17을 사용합니다. AXON C++ 배포는 Python이나 PyTorch를 로드하지 않습니다.
+CMake 3.20 이상, C++23 컴파일러와 [SDK 의존성](../../docs/guide.ko.md#빌드), PyTorch와 NumPy, ONNX와 ONNX Runtime이 필요합니다. 모델 생성은 torch.export, ONNX 레거시 내보내기 및 opset 17을 사용합니다. AXON C++ 배포는 Python이나 PyTorch를 로드하지 않습니다.
 
 ```bash
 set -eu

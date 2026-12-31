@@ -1,6 +1,6 @@
 # AXON 실행 환경 감지와 자동 설정
 
-[실행 예제](../README.md#실행-환경에-맞춰-자동-설정하기) · [C++ API](../include/axon/runtime.hpp) · [CLI](../tools/profile.cpp) · [측정별 CSV](runtime-kvm-20261225.csv)
+[실행 예제](../docs/guide.ko.md#실행-환경에-맞춰-자동-설정하기) · [C++ API](../include/axon/runtime.hpp) · [CLI](../tools/profile.cpp) · [측정별 CSV](runtime-kvm-20261225.csv)
 
 ## 선택 범위
 

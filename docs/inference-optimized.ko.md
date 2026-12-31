@@ -10,7 +10,7 @@ Linux에서 C++23 컴파일러와 OpenSSL 개발 파일이 필요하다. 기본 
 python -m pip install . -Ccmake.define.AXON_WITH_INFERENCE=ON
 ```
 
-[README의 변환 예제](../README.md#axon-inference)로 만든 `demo.axir`을 열어 입력과 출력을 재사용한다.
+[CPU SDK 변환 예제](guide.ko.md#cpu에서-첫-모델-실행하기)로 만든 `demo.axir`을 열어 입력과 출력을 재사용한다.
 
 ```python
 import json
