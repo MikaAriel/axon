@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 438" role="img" aria-labelledby="title desc">
+<title id="title">AXON inference speedup over PyTorch</title>
+<desc id="desc">PyTorch latency divided by AXON latency. Both axes start at zero.
+The dashed line marks equal latency. CPU uses eager and GPU uses CUDA Graph.</desc>
+<rect width="1024" height="438" rx="16" fill="#101c31"/>
+<g font-family="Arial, Helvetica, sans-serif" font-size="17" fill="#f2f6ff">
+<text x="24" y="36" font-size="22" font-weight="bold">FP32 inference</text>
+<text x="1000" y="35" text-anchor="end" fill="#cfdbec">PyTorch latency ÷ AXON latency</text>
+<path d="M24 54H1000 M24 340H1000" stroke="#42506a"/>
+<path d="M24 126H1000 M24 168H1000 M24 210H1000 M24 252H1000 M24 294H1000 M24 386H1000" stroke="#253550"/>
+<g font-weight="bold">
+<text x="24" y="81">Model</text>
+<text x="194" y="81">Device</text>
+<text x="348" y="81" text-anchor="middle" fill="#6ce4d4">p50</text>
+<text x="686" y="81" text-anchor="middle" fill="#ffcf7b">p99</text>
+</g>
+<text x="388" y="81" text-anchor="middle" fill="#e1e9f6" font-size="14">1×</text>
+<path d="M388 92V417" stroke="#e1e9f6" stroke-dasharray="3 4"/>
+<text x="428" y="81" text-anchor="middle" fill="#a5b7d1" font-size="14">2×</text>
+<path d="M428 92V417" stroke="#a5b7d1" stroke-opacity=".2"/>
+<text x="508" y="81" text-anchor="middle" fill="#a5b7d1" font-size="14">4×</text>
+<path d="M508 92V417" stroke="#a5b7d1" stroke-opacity=".2"/>
+<text x="588" y="81" text-anchor="middle" fill="#a5b7d1" font-size="14">6×</text>
+<path d="M588 92V417" stroke="#a5b7d1" stroke-opacity=".2"/>
+<text x="726" y="81" text-anchor="middle" fill="#e1e9f6" font-size="14">1×</text>
+<path d="M726 92V417" stroke="#e1e9f6" stroke-dasharray="3 4"/>
+<text x="766" y="81" text-anchor="middle" fill="#a5b7d1" font-size="14">2×</text>
+<path d="M766 92V417" stroke="#a5b7d1" stroke-opacity=".2"/>
+<text x="846" y="81" text-anchor="middle" fill="#a5b7d1" font-size="14">4×</text>
+<path d="M846 92V417" stroke="#a5b7d1" stroke-opacity=".2"/>
+<text x="926" y="81" text-anchor="middle" fill="#a5b7d1" font-size="14">6×</text>
+<path d="M926 92V417" stroke="#a5b7d1" stroke-opacity=".2"/>
+<text x="24" y="111">MLP 8×64</text>
+<text x="194" y="111" fill="#bdcce3">CPU · 1T</text>
+<rect x="348" y="98" width="150.668" height="14" rx="3" fill="#6ce4d4"/>
+<text x="661" y="111" font-weight="bold" text-anchor="end">3.77×</text>
+<rect x="686" y="98" width="163.925" height="14" rx="3" fill="#ffcf7b"/>
+<text x="999" y="111" font-weight="bold" text-anchor="end">4.10×</text>
+<text x="24" y="153">Attention 32×64</text>
+<text x="194" y="153" fill="#bdcce3">CPU · 1T</text>
+<rect x="348" y="140" width="195.540" height="14" rx="3" fill="#6ce4d4"/>
+<text x="661" y="153" font-weight="bold" text-anchor="end">4.89×</text>
+<rect x="686" y="140" width="226.434" height="14" rx="3" fill="#ffcf7b"/>
+<text x="999" y="153" font-weight="bold" text-anchor="end">5.66×</text>
+<text x="24" y="195">MNIST B32</text>
+<text x="194" y="195" fill="#bdcce3">CPU · 1T</text>
+<rect x="348" y="182" width="66.217" height="14" rx="3" fill="#6ce4d4"/>
+<text x="661" y="195" font-weight="bold" text-anchor="end">1.66×</text>
+<rect x="686" y="182" width="68.462" height="14" rx="3" fill="#ffcf7b"/>
+<text x="999" y="195" font-weight="bold" text-anchor="end">1.71×</text>
+<text x="24" y="237">MNIST B32</text>
+<text x="194" y="237" fill="#bdcce3">CPU · 4T</text>
+<rect x="348" y="224" width="113.834" height="14" rx="3" fill="#6ce4d4"/>
+<text x="661" y="237" font-weight="bold" text-anchor="end">2.85×</text>
+<rect x="686" y="224" width="84.672" height="14" rx="3" fill="#ffcf7b"/>
+<text x="999" y="237" font-weight="bold" text-anchor="end">2.12×</text>
+<text x="24" y="279">MNIST B128</text>
+<text x="194" y="279" fill="#bdcce3">CPU · 1T</text>
+<rect x="348" y="266" width="48.132" height="14" rx="3" fill="#6ce4d4"/>
+<text x="661" y="279" font-weight="bold" text-anchor="end">1.20×</text>
+<rect x="686" y="266" width="47.869" height="14" rx="3" fill="#ffcf7b"/>
+<text x="999" y="279" font-weight="bold" text-anchor="end">1.20×</text>
+<text x="24" y="321">MNIST B128</text>
+<text x="194" y="321" fill="#bdcce3">CPU · 4T</text>
+<rect x="348" y="308" width="73.148" height="14" rx="3" fill="#6ce4d4"/>
+<text x="661" y="321" font-weight="bold" text-anchor="end">1.83×</text>
+<rect x="686" y="308" width="80.342" height="14" rx="3" fill="#ffcf7b"/>
+<text x="999" y="321" font-weight="bold" text-anchor="end">2.01×</text>
+<text x="24" y="371">Attention 32×64</text>
+<text x="194" y="371" fill="#bdcce3">RTX PRO 4000</text>
+<rect x="348" y="358" width="82.347" height="14" rx="3" fill="#6ce4d4"/>
+<text x="661" y="371" font-weight="bold" text-anchor="end">2.06×</text>
+<rect x="686" y="358" width="68.153" height="14" rx="3" fill="#ffcf7b"/>
+<text x="999" y="371" font-weight="bold" text-anchor="end">1.70×</text>
+<text x="24" y="413">Attention 32×64</text>
+<text x="194" y="413" fill="#bdcce3">RTX A4000</text>
+<rect x="348" y="400" width="53.831" height="14" rx="3" fill="#6ce4d4"/>
+<text x="661" y="413" font-weight="bold" text-anchor="end">1.35×</text>
+<rect x="686" y="400" width="51.055" height="14" rx="3" fill="#ffcf7b"/>
+<text x="999" y="413" font-weight="bold" text-anchor="end">1.28×</text>
+</g>
+</svg>

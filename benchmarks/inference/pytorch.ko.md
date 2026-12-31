@@ -4,7 +4,9 @@
 
 ## 반복 실행
 
-같은 모델과 입력으로 요청 한 건을 처리한 시간입니다. 단위는 **µs**이며 호스트가 결과 전체를 읽는 시간까지 포함합니다. 배치 한 개를 요청 한 건으로 셉니다. 속도비는 반올림 전 PyTorch p50을 AXON p50으로 나눈 값입니다.
+같은 모델과 입력으로 요청 한 건을 처리한 시간입니다. 단위는 **µs**이며 호스트가 결과 전체를 읽는 시간까지 포함합니다. 배치 한 개를 요청 한 건으로 셉니다. 차트의 각 막대는 같은 백분위수에서 반올림 전 PyTorch 지연 시간을 AXON 지연 시간으로 나눈 값입니다. 표의 속도비는 p50 기준입니다.
+
+![FP32 추론 8개 조건의 p50과 p99 속도비](../../docs/assets/readme/pytorch.svg)
 
 | Model | Device | PyTorch p50 | AXON p50 | Speedup | PyTorch p99 | AXON p99 |
 |---|---|---:|---:|---:|---:|---:|
@@ -46,8 +48,9 @@ CPU는 Xeon w3-2423에서 1스레드 또는 4스레드를 사용했습니다. Py
 2. 입력은 호스트 메모리에서 제공했고 출력 전체를 같은 [C++ 함수](metal_consume.cpp)로 FP64 합산했습니다. 32개 출력과 첫 입력 재실행 결과를 `atol=2e-5`, `rtol=1e-4`로 대조했습니다. Python 호출과 C++ 직접 호출에는 각각 해당 인터페이스의 비용이 포함됩니다.
 3. CPU 시험과 GPU 제어 스레드는 서로 다른 논리 CPU에 배치했고 일부 실행 시간이 겹쳤습니다. GPU 두 장은 순차로 사용했습니다. 이 수치는 위 형상과 고정 실행 경로의 추론 결과입니다. 모델 변환, 학습, 동시 요청이나 다른 장치에 그대로 적용할 수 없습니다.
 
-[경로별 지연·처리량·메모리 CSV](kernel-results/inference.csv)에서 `eager` 또는 `graph`를 `fixed-python`, `vectorized`, `panel32`, `dense-replay`와 대조할 수 있습니다. 저장된 측정표를 다시 검증하려면 저장소 루트에서 Python과 NumPy로 실행합니다.
+[경로별 지연·처리량·메모리 CSV](kernel-results/inference.csv)에서 `eager` 또는 `graph`를 `fixed-python`, `vectorized`, `panel32`, `dense-replay`와 대조할 수 있습니다. 원자료로 측정표를 검증하고 CSV와 README 차트가 일치하는지 확인하려면 저장소 루트에서 Python과 NumPy로 실행합니다.
 
 ```sh
 python3 -B benchmarks/inference/optimized_report.py --kernels
+python3 -B benchmarks/inference/readme_chart.py --check
 ```
