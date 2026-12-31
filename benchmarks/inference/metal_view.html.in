@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>AXON · 베어메탈 비교</title>
+<style>
+:root{font:16px/1.6 system-ui,sans-serif;color:#15243a;background:#f3f6f9;--line:#d0dae5;--accent:#006653}
+body{margin:auto;max-width:1050px;padding:4vw 3vw}h1,h2{margin:.25em 0;line-height:1.3}h1{font-size:clamp(1.8rem,5vw,3rem);letter-spacing:-.04em}h2{font-size:1.22rem}
+p{margin:.5em 0;color:#364b63}small{color:var(--accent);font-size:.8rem;font-weight:700;letter-spacing:.09em}
+section{background:white;padding:clamp(.9em,3vw,1.8em);border:1px solid var(--line);border-radius:14px;margin:20px 0}
+.controls{display:flex;gap:14px;flex-wrap:wrap}label{font-size:.87em;flex:auto;color:#526780}
+select{display:block;width:100%;border:1px solid #acbbc9;background:white;border-radius:6px;font:inherit;font-size:1.05em;color:#162434;padding:7px}
+#bars{display:grid;grid-template-columns:auto 1fr auto;gap:12px 15px;margin:26px 0;font-variant-numeric:tabular-nums;align-items:center}
+#bars i{background:#4d7099;height:17px;border-radius:0 4px 4px 0}#bars i.ax{background:var(--accent)}
+.scroll{overflow-x:auto}table{width:100%;white-space:nowrap;border-collapse:collapse;font-size:.91em;font-variant-numeric:tabular-nums}
+th,td{padding:9px 8px;border-bottom:1px solid var(--line);text-align:right}th{color:#526780;font-size:.9em}td:first-child,th:first-child{text-align:left}
+tr:last-child td{border:0}tr.ax td{font-weight:bold;color:var(--accent)}.fine{font-size:.88em}.hint{display:none}
+@media(max-width:550px){.hint{display:block;font-size:.85em}#bars{font-size:.85em;gap:10px 6px}label{flex-basis:100%}}
+</style>
+<header>
+<small>AXON &nbsp; / &nbsp; FP32 &nbsp; / &nbsp; 2026-12-31</small>
+<h1>첫 실행과 반복 추론 비교</h1>
+<p>장치, 입력 형상과 호출 방식을 바꿔 같은 결과를 받기까지 걸린 시간을 비교할 수 있습니다.</p>
+</header>
+<section>
+<div class="controls">
+<label>호출 방식<select id="kind"><option value="inference">C++ AXON과 Python 대조군</option><option value="python">모두 Python에서 호출</option></select></label>
+<label>장치와 CPU 스레드 한도<select id="device"></select></label>
+<label>모델과 요청 크기<select id="model"></select></label>
+<label>지표<select id="metric"></select></label>
+</div>
+<div id="bars" aria-live="polite"></div>
+<p class="hint">표를 좌우로 밀어 모든 열을 확인하세요.</p>
+<div id="main" class="scroll"></div>
+<p class="fine">각 방식은 새 프로세스 10회입니다. 막대가 짧을수록 시간이 적게 걸리거나 메모리 사용량이 작습니다. RSS는 실행별 최대의 최댓값입니다. VRAM은 50ms 간격으로 관측한 프로세스 최댓값입니다.</p>
+<div id="comparison" class="scroll"></div>
+<p class="fine">시간비는 대조군 시간 ÷ AXON 시간의 쌍별 중앙값입니다. 1보다 크면 AXON이 더 빨랐습니다. 구간은 1,024건 시간비의 95% 부트스트랩 구간입니다. p99 악화는 AXON의 지연이 더 길었던 쌍의 수입니다.</p>
+</section>
+<section>
+<h2>같은 TensorRT 엔진을 실행한 경우</h2>
+<p>고정 호스트 입력에서 전체 출력 합산까지 측정했습니다. 매번 같은 plan을 사용한 C++ 실행기 비교입니다.</p>
+<div id="trt" class="scroll"></div>
+</section>
+<section>
+<h2>PyTorch CUDA 학습에 입력 공급</h2>
+<p>학습은 모두 PyTorch가 담당합니다. 합성 입력의 고정 전처리 방식만 바꿨습니다. 5개 시드의 처리량 중앙값이며 단위는 초당 표본입니다.</p>
+<div id="train" class="scroll"></div>
+</section>
+<section>
+<h2>주기 요청과 버스트</h2>
+<p>단일 슬롯의 제때 완료 건수와 예정 건수를 표시합니다. 동시 도착에서 거절된 요청도 포함합니다. 배경 전송은 1ms마다 256KiB입니다.</p>
+<div id="service" class="scroll"></div>
+<p class="fine">각 조건은 48회 도착군을 3번 재생했습니다. 단일 슬롯의 짧은 진단으로 p99.9와 최악 실행 시간을 보장할 수 없습니다.</p>
+</section>
+<footer><p class="fine">AXON 3143848 · PyTorch 2.10.0+cu128 · TensorRT 10.13.3.9 · 단일 호스트<br>
+모델 변환과 다운로드는 누적 시간에서 제외합니다. 32개 입력을 순환하고 매번 호스트에서 출력 전체를 합산합니다. 세부 조건과 한계는 metal.ko.md에 기록했습니다.</p></footer>
+<script type="application/json" id="measurements">@@JSON@@</script>
+<script>
+"use strict";
+const get=id=>document.getElementById(id);
+const data=JSON.parse(get("measurements").textContent);
+const devices={cpu1:"Xeon w3-2423 · 1",cpu4:"Xeon w3-2423 · 4",sm120:"RTX PRO 4000",sm86:"RTX A4000"};
+const names={eager:"PyTorch eager",ort:"ONNX Runtime",fused:"AXON CPU 융합",graph:"PyTorch Graph",replay:"AXON 재생",axon:"AXON 기본",bridge:"AXON Python"};
+const metrics={to_1024_ms:"시작 → 1,024건 · ms",to_1_ms:"시작 → 1건 · ms",to_16_ms:"시작 → 16건 · ms",to_128_ms:"시작 → 128건 · ms",to_4096_ms:"시작 → 4,096건 · ms",p50_us:"반복 p50 · µs",p95_us:"반복 p95 · µs",p99_us:"반복 p99 · µs",max_us:"반복 최대 · µs",max_rss_mib:"최대 RSS · MiB",sampled_vram_mib:"관측 VRAM · MiB"};
+const num=(x,n=2)=>x==null?"—":x.toLocaleString("ko-KR",{minimumFractionDigits:n,maximumFractionDigits:n});
+function el(tag,parent,text,cls){
+ const e=document.createElement(tag);parent.append(e);
+ if(text!=null)e.textContent=text;
+ if(cls)e.className=cls;
+ return e;
+}
+function choices(id,keys,labels={}){
+ const list=get(id),before=list.value;list.replaceChildren();
+ for(const k of new Set(keys)) list.add(new Option(labels[k]||k,k));
+ if(keys.includes(before))list.value=before;
+ return list.value;
+}
+function table(id,headers,rows){
+ const box=get(id);box.replaceChildren();
+ const node=el("table",box),title=el("tr",el("thead",node));
+ headers.forEach(k=>el("th",title,k));
+ const body=el("tbody",node);
+ for(const row of rows){
+   const tr=el("tr",body,null,String(row[0]).startsWith("AXON")?"ax":"");
+   row.forEach(x=>el("td",tr,x));
+ }
+}
+function update(){
+ const k=get("kind").value,all=data[k];
+ const device=choices("device",all.map(r=>r.platform),devices);
+ const model=choices("model",all.filter(r=>r.platform===device).map(r=>r.fixture));
+ const key=choices("metric",Object.keys(metrics).filter(m=>!m.includes("vram")||device.startsWith("sm")),metrics);
+ const select=r=>r.platform===device&&r.fixture===model;
+ const rows=all.filter(select),v=Math.max(...rows.map(r=>r[key])),box=get("bars");box.replaceChildren();
+ for(const r of rows){
+   el("span",box,names[r.mode]);
+   el("i",box,null,names[r.mode].startsWith("AXON")?"ax":"").style.width=100*r[key]/v+"%";
+   el("b",box,num(r[key]));
+ }
+ table("main",["실행기","첫 결과 ms","1,024건 ms","p50 µs","p95 µs","p99 µs","RSS MiB","VRAM MiB"],
+   rows.map(r=>[names[r.mode],...[r.to_1_ms,r.to_1024_ms,r.p50_us,r.p95_us,r.p99_us,r.max_rss_mib,r.sampled_vram_mib].map(x=>num(x))]));
+ table("comparison",["대조군","1,024건 시간비","95% 구간","총시간 우세","p50 시간비","p99 악화"],
+   data[k==="python"?"python-pairs":"pairs"].filter(select).map(r=>[names[r.base],num(r.ratio_1024,3),num(r.ci025,3)+" ~ "+num(r.ci975,3),r.wins_1024+"/10",num(r.ratio_p50,3),r.worse_p99+"/10"]));
+}
+for(const id of ["device","model","metric","kind"])get(id).addEventListener("change",update);
+update();
+table("trt",["장치","입력","직접 p50 µs","AXON p50 µs","시간비","95% 구간"],data.tensorrt.map(r=>[devices[r.platform],r.fixture,num(r.direct_p50_us),num(r.axon_p50_us),num(r.ratio_p50,4),num(r.ci025,4)+" ~ "+num(r.ci975,4)]));
+table("train",["장치","배치","PyTorch CPU","NumPy","AXON CPU","PyTorch GPU","사전 계산"],data.training.filter(r=>r.route==="axon").map(r=>[r.device.replace("NVIDIA ",""),r.batch,...["torch_cpu","numpy","axon","torch_gpu","resident"].map(tag=>num(data.training.find(t=>t.device===r.device&&t.batch===r.batch&&t.route===tag).samples_per_s,0))]));
+table("service",["장치","주기","동시 도착","부하","PyTorch eager","AXON","AXON 만석","AXON 최대 µs"],data.arrivals.filter(r=>r.backend==="axon").map(r=>{
+ const peer=data.arrivals.find(t=>t.platform===r.platform&&t.burst===r.burst&&t.load===r.load&&t.period_us===r.period_us&&t.backend==="eager");
+ return [devices[r.platform],r.period_us/1000+"ms",r.burst,r.load==="solo"?"단독":"혼합",peer.on_time+"/"+peer.offered,r.on_time+"/"+r.offered,r.busy,num(r.max_ns/1000)];
+}));
+</script>
+</html>

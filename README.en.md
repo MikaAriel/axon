@@ -330,6 +330,8 @@ Each vector from `c0` to `c2` holds one column from all eight rows. Without FMA,
 
 ### Model inference and memory reuse
 
+[Bare-metal comparison with PyTorch](benchmarks/inference/metal.ko.md) · [Inference measurements](benchmarks/inference/metal-results/inference.csv) · [Training input](benchmarks/inference/metal-results/training.csv). AXON had lower startup-to-1,024-call times for a pre-exported 8×64 MLP. PyTorch CUDA Graph had lower warm latency on both GPUs. PyTorch performed all training updates.
+
 [`axon::prepare`](docs/automatic-profiling.ko.md) enables automatic calibration and a private cache. With a period and deadline, use `--profiling qualify` offline and `--profiling auto` at startup with the same executable and workload. Automatic startup refuses missing or expired evidence. The CLI and `Session::prepare` keep their original `standard` default. [Monitor latency](docs/performance-guard.ko.md) and [select measured database paths](docs/database-inference.ko.md) separately. CUDA requires explicit permission to use an idle device.
 
 [AXON Inference](docs/inference.md) is an opt-in C++23 SDK for static FP32 graphs. Convert a supported `torch.export` program or [build AXIR directly](docs/inference.md#build-the-same-graph-directly). The native engine runs without Python or PyTorch. It keeps weights resident and lets intermediate tensors reuse the same memory when their lifetimes do not overlap.

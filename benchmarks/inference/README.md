@@ -1,4 +1,16 @@
-# Synthetic FP32 inference benchmark
+# FP32 inference benchmarks
+
+The [bare-metal study](metal.ko.md) covers fresh processes, warm calls, a Python
+bridge, [identical TensorRT plans](trt_pair.md), [training input](train-input.md)
+and [periodic arrivals](offer_pair.md). Use Python 3.11+ with NumPy 2 from the
+repository root to check the [published tables](metal-results/) and generate
+an offline viewer without a GPU, a model download or PyTorch.
+
+```sh
+python3 -B benchmarks/inference/metal_report.py --html comparison.html
+```
+
+## Synthetic FP32 inference benchmark
 
 See the [packed tensor experiment](packed.md) for an independent synthetic oracle, CUDA kernel options and fixed arrivals.
 Run from the repository root on Linux. The target is one request from a packed

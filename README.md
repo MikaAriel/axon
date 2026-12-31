@@ -396,6 +396,32 @@ run_axon_periodic_demo qualify && run_axon_periodic_demo auto
 
 </details>
 
+### 베어메탈에서 PyTorch와 비교
+
+**미리 변환한 모델로 시작해 1,024건을 처리할 때 AXON C++의 총시간이 PyTorch eager보다 짧았던 조건은 24개 중 24개였습니다.** 이미 실행 중인 프로세스에서 반복 지연 p50이 더 낮았던 조건은 17개였습니다. GPU에서는 12개 조건 모두 PyTorch CUDA Graph의 반복 지연이 가장 낮았습니다.
+
+[24개 조건](benchmarks/inference/metal-results/contrasts.csv)은 잔차 MLP 두 형상, 단일 헤드 attention, MNIST 분류기 세 배치를 CPU 1·4스레드와 GPU 두 장에서 실행한 결과입니다. 같은 모델을 여러 형상에서 반복했으므로 전체 모델의 승률로 해석할 수 없습니다. 아래는 8×64 잔차 MLP의 한 요청마다 호스트에서 전체 결과를 소비한 시간입니다.
+
+| 장치 | 실행 경로 | 시작 → 1,024건 ms | 반복 p50 µs | 반복 p99 µs | 최대 RSS MiB | 관측 VRAM MiB |
+|---|---|---:|---:|---:|---:|---:|
+| Xeon w3-2423 · 1스레드 | PyTorch eager | 2,269.64 | 27.88 | 33.30 | 740 | — |
+| | ONNX Runtime | 296.38 | 11.85 | 14.27 | 75 | — |
+| | AXON C++ 융합 | **49.83** | **5.06** | **5.36** | 189 | — |
+| RTX PRO 4000 Blackwell | PyTorch eager | 3,298.08 | 140.97 | 182.93 | 1,169 | 344 |
+| | PyTorch CUDA Graph | 3,250.10 | **33.61** | **39.54** | 1,187 | 416 |
+| | AXON C++ 그래프 재생 | **598.93** | 51.37 | 56.61 | 543 | 264 |
+| RTX A4000 | PyTorch eager | 2,885.60 | 140.11 | 180.93 | 1,114 | 254 |
+| | PyTorch CUDA Graph | 2,759.09 | **30.57** | **37.91** | 1,128 | 278 |
+| | AXON C++ 그래프 재생 | **392.85** | 61.42 | 91.00 | 487 | 200 |
+
+2026-12-31, AXON [3143848](https://github.com/MikaAriel/axon/commit/3143848deeda38a30ee300b010532de18e596590), PyTorch 2.10.0, FP32. 32개 입력을 순환했습니다. 시간은 실행 경로별 새 프로세스 10개의 중앙값이며 각 프로세스의 반복 측정은 2,000회입니다. Python 모듈 로드·초기화와 GPU 전송은 시작 시간에 포함합니다. 변환은 별도이며 이 모델의 첫 AXIR 내보내기는 3.78초였습니다. VRAM은 50ms 간격으로 관찰해 짧은 정점을 놓칠 수 있습니다.
+
+- **Python에서 모두 호출**한 별도 비교에서 같은 CPU의 반복 p50은 PyTorch eager 27.74µs, AXON 시험용 바인딩 11.39µs, ONNX Runtime 10.87µs였습니다. 같은 방식의 RTX PRO 4000 비교는 PyTorch eager 140.33µs, AXON 53.81µs, PyTorch CUDA Graph 32.76µs였습니다.
+- **모델과 배치에 따라 순위가 달라졌습니다.** CPU 1스레드 MNIST 배치 128은 PyTorch eager 421.86µs, AXON C++ 744.71µs였습니다. 사전학습 ResNet-18의 동일 TensorRT plan을 비교한 배치 1도 AXON의 일관된 이점이 없었습니다.
+- **학습**은 PyTorch CUDA가 수행합니다. 고정 전처리를 AXON CPU에 맡긴 시험에서 PyTorch CPU 전처리 대비 처리량은 조건별 0.987~1.026배였습니다.
+
+[실험 조건과 재현 방법](benchmarks/inference/metal.ko.md) · [모델별 총시간·지연·메모리](benchmarks/inference/metal-results/inference.csv) · [쌍별 시간비와 신뢰구간](benchmarks/inference/metal-results/pairs.csv) · [Python 호출](benchmarks/inference/metal-results/python.csv) · [학습 입력](benchmarks/inference/metal-results/training.csv) · [주기 요청과 거절](benchmarks/inference/metal-results/arrivals.csv) · [TensorRT](benchmarks/inference/metal-results/tensorrt.csv)
+
 ### 합성 모델 벤치마크
 
 예열 후 지연은 메모리에 준비된 입력부터 호스트에서 전체 출력을 FP64로 합산하기까지 측정했습니다. 표마다 모델과 실행 조건이 다릅니다.

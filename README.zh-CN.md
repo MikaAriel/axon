@@ -331,6 +331,8 @@ out[8]    ←  storeu(s2)
 
 ### 模型推理与内存复用
 
+[与 PyTorch 的裸机对比](benchmarks/inference/metal.ko.md) · [推理数据](benchmarks/inference/metal-results/inference.csv) · [训练数据输入](benchmarks/inference/metal-results/training.csv)。在预先转换的 8×64 MLP 上，AXON 从启动到处理完 1,024 次请求的耗时更短。两张 GPU 上预热后的 PyTorch CUDA Graph 延迟更低。所有训练权重更新均由 PyTorch 完成。
+
 [`axon::prepare`](docs/automatic-profiling.ko.md) 启用自动校准和用户专用缓存。指定周期和截止时间时，先使用相同的可执行文件和负载运行 `--profiling qualify` 离线验证，再用 `--profiling auto` 启动。记录缺失或过期时会拒绝启动。CLI 和 `Session::prepare` 仍默认使用 `standard`。另见[延迟监测](docs/performance-guard.ko.md)和[数据库路径选择](docs/database-inference.ko.md)。使用 CUDA 需要明确授权使用空闲 GPU。
 
 将可信的 `torch.export` 模型[转换为 AXIR](docs/inference.md#run-a-synthetic-model) 后，运行时无需 Python 或 PyTorch。推理模块支持固定形状的 FP32 模型，不支持训练和动态形状，遇到不支持的算子会拒绝加载。

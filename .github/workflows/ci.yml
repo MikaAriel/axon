@@ -48,7 +48,7 @@ jobs:
         run: |
           cmake --preset inference -B build -DBUILD_TESTING=ON \
             -DAXON_WITH_HETEROGENEOUS=${{ matrix.python }} -DAXON_WITH_FABRIC=${{ matrix.python }} \
-            -DAXON_TEST_TORCH_EXPORT=${{ matrix.python }} \
+            -DAXON_BENCH_METAL=${{ matrix.python }} -DAXON_TEST_TORCH_EXPORT=${{ matrix.python }} \
             -DAXON_WITH_ADAPTIVE=${{ matrix.python }} \
             -DAXON_WITH_LOCAL=${{ matrix.local }} -DAXON_WITH_PYTHON=${{ matrix.python }} \
             -DPython3_EXECUTABLE="$(command -v python)"
@@ -67,6 +67,8 @@ jobs:
           python -B benchmarks/inference/verify_arrival_matrix.py
           python -B benchmarks/inference/verify_arrival_matrix.py benchmarks/inference/arrivals-matrix-20261229.json
           python -B benchmarks/inference/verify_total.py
+          python -B benchmarks/inference/metal_report.py --html build/metal.html
+          python -B benchmarks/inference/test_metal_report.py
           python -B benchmarks/inference/run_arrival_matrix.py fixture build/arrival-fixture
           python -B benchmarks/inference/run_arrival_matrix.py run build/arrival-fixture --binary "$prefix/bin/axon_infer_session" --out build/arrival-cpu --samples 16
           python -B benchmarks/inference/verify.py

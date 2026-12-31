@@ -331,6 +331,8 @@ out[8]    ←  storeu(s2)
 
 ### モデル推論とメモリの再利用
 
+[PyTorch とのベアメタル比較](benchmarks/inference/metal.ko.md) · [推論結果](benchmarks/inference/metal-results/inference.csv) · [学習データの供給](benchmarks/inference/metal-results/training.csv)。変換済みの 8×64 MLP では起動から 1,024 回の処理完了までの時間は AXON の方が短く、両 GPU とも起動後の反復推論は PyTorch CUDA Graph の方が高速でした。学習時の重み更新は PyTorch が行いました。
+
 [`axon::prepare`](docs/automatic-profiling.ko.md) は初回の自動計測とユーザー専用キャッシュを有効にします。周期と期限を指定する場合、同じ実行ファイルと負荷で事前に `--profiling qualify` を実行し、起動時は `--profiling auto` を使います。記録がない場合や期限切れの場合は起動を拒否します。CLI と `Session::prepare` の既定値は従来の `standard` です。 [遅延監視](docs/performance-guard.ko.md) と [DB 経路選択](docs/database-inference.ko.md) も利用できます。CUDA はアイドル状態の GPU に対する明示的な許可が必要です。
 
 信頼できる `torch.export` モデルを [AXIR に変換](docs/inference.md#run-a-synthetic-model)すると、実行時に Python や PyTorch は不要です。対象は固定形状の FP32 推論です。学習や動的形状には対応せず、未対応の演算は拒否します。
