@@ -331,6 +331,10 @@ out[8]    ←  storeu(s2)
 
 ### モデル推論とメモリの再利用
 
+[最適化後の再測定](benchmarks/inference/optimized.ko.md) · [測定表](benchmarks/inference/optimized-results/inference.csv)。RTX PRO 4000 の 8×64 MLP で、出力の消費までの p50 は従来の AXON で 51.13 µs、待機を 1 回にした場合は 19.43 µs、PyTorch CUDA Graph は 35.19 µs でした。
+
+**最適化前の測定**
+
 [PyTorch とのベアメタル比較](benchmarks/inference/metal.ko.md) · [推論結果](benchmarks/inference/metal-results/inference.csv) · [学習データの供給](benchmarks/inference/metal-results/training.csv)。変換済みの 8×64 MLP では起動から 1,024 回の処理完了までの時間は AXON の方が短く、両 GPU とも起動後の反復推論は PyTorch CUDA Graph の方が高速でした。学習時の重み更新は PyTorch が行いました。
 
 [`axon::prepare`](docs/automatic-profiling.ko.md) は初回の自動計測とユーザー専用キャッシュを有効にします。周期と期限を指定する場合、同じ実行ファイルと負荷で事前に `--profiling qualify` を実行し、起動時は `--profiling auto` を使います。記録がない場合や期限切れの場合は起動を拒否します。CLI と `Session::prepare` の既定値は従来の `standard` です。 [遅延監視](docs/performance-guard.ko.md) と [DB 経路選択](docs/database-inference.ko.md) も利用できます。CUDA はアイドル状態の GPU に対する明示的な許可が必要です。

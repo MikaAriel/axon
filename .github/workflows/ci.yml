@@ -69,6 +69,9 @@ jobs:
           python -B benchmarks/inference/verify_total.py
           python -B benchmarks/inference/metal_report.py --html build/metal.html
           python -B benchmarks/inference/test_metal_report.py
+          python -B benchmarks/inference/test_metal_compare.py
+          python -B benchmarks/inference/optimized_report.py
+          PYTHONPATH="$prefix/lib:$prefix/share/axon" python -B tests/python_inference_test.py
           python -B benchmarks/inference/run_arrival_matrix.py fixture build/arrival-fixture
           python -B benchmarks/inference/run_arrival_matrix.py run build/arrival-fixture --binary "$prefix/bin/axon_infer_session" --out build/arrival-cpu --samples 16
           python -B benchmarks/inference/verify.py

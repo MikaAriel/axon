@@ -285,7 +285,12 @@ invalid shapes, slices, operands, weights and unsupported exports.
   snapshots, fixed device endpoints, pinned host staging and `OperatorChain`.
   Use `--replay` for CUDA Graph capture. Check diagnostics for actual replay,
   captures and rewrites. Required replay fails if capture fails. `--fuse-linear-bias` requests an eligible
-  Lt bias epilogue. The activation remains separate on CUDA.
+  Lt bias epilogue. Combine it with `--fuse-mlp` to request an eligible FP32
+  ReLU epilogue. The MLP flag also permits single-use bias/ReLU and 64-column
+  residual/affine LayerNorm rewrites. `--single-wait` places pinned upload,
+  computation and download on one foreground stream with one final wait.
+  Capture covers compute only. Split transfers, Green Contexts and duplex
+  exclude this option.
   `--fuse-add-norm` applies to an adjacent single-use add and non-affine
   LayerNorm. `--blas-lt` requests an isolated multi-column X @ W.
   `--duplex` uses two equal panels for an even-row standalone X @ W.
@@ -293,7 +298,20 @@ invalid shapes, slices, operands, weights and unsupported exports.
 * Attention uses `SplitAttention` with a complete host partition on CPU or a
   resident GPU tail. `--host-tokens=N` adds a CPU prefix on CUDA. The default
   is zero. The GPU returns partial summaries including the normalizer and
-  maximum. No ordinary graph rewrites apply to this mode.
+  maximum. For a dense single head, `--attention blocked` uses AVX2 and
+  `--attention fused` uses CUDA for width 64 and up to 128 tokens. With
+  resident K/V, `--attention batched` uses a score matrix. Both CUDA options
+  support compute replay without a host prefix.
+* For constant matrices use `--fuse-cpu --cpu-panel 16` (AVX2/FMA) or
+  `--cpu-panel 32` with fusion and an AVX-512F build and CPU. Packing and
+  scratch count against the arena. Session surveys eligible options by default.
+  `--no-optimize` retains the original candidate set.
+* For Python build the CPU wheel with
+  `python -m pip install . -Ccmake.define.AXON_WITH_INFERENCE=ON`. With
+  CMake enable both Python and inference. Use `s = axon.prepare("demo.axir")`
+  then `s.bind(x, out).run()` with disjoint packed FP32 matrices. Reuse on
+  the preparing thread only. The next call overwrites the result. Never
+  resize or mutate buffers during a call. See the [example](inference-optimized.ko.md).
 * The default CPU mixed-graph arena and CUDA device budget are each 1 GiB.
   The default pin budget is 256 MiB. Adjust `Options` before loading.
   Use `--prepare-arena-bytes` (`Options::prepare_arena_limit` or

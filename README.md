@@ -231,6 +231,7 @@ for weights in ((1, 2, 3), (3, 2, 1)):
 | 가지고 있는 모델 | 시작점 | 준비하는 자원 |
 |---|---|---|
 | 정적 PyTorch 모델 | [`torch.export` → AXIR v1](docs/inference.md#what-converts) · [고차원 중간 텐서](docs/inference.md#packed-tensor-graphs) | 변환기가 가중치와 연산을 저장합니다. 로더는 버전·형상·자료형·stride를 검사하고 가중치가 포함된 페이로드의 SHA-256을 확인합니다. |
+| Python에서 AXIR 반복 실행 | [설치와 NumPy 바인딩](docs/inference-optimized.ko.md) · `axon.prepare`, `bind`, `run` | 추론 옵션으로 빌드한 확장에서 C++ Session을 재사용합니다. |
 | AXIR 파일과 예시 입력 또는 형상 | [`axon::prepare`](#자동-설정과-실행-중-감시) · [`Session::prepare`](include/axon/inference_session.hpp) · [`axon_infer_session`](docs/inference-session.ko.md) | 장치와 부하에 맞춰 실행 계획을 비교하고 가중치, 중간 버퍼와 요청 슬롯을 확보합니다. |
 | 실행 설정을 직접 정한 AXIR | [`Engine::load`](include/axon/inference.hpp) · [`axon_infer`](docs/inference.md#c-api) | CPU 또는 지정 CUDA 장치에서 같은 실행 계획과 메모리를 반복 사용합니다. |
 | 신뢰하는 TensorRT 10 엔진과 SHA-256 | [`TensorRTSlot::load`](include/axon/inference_tensorrt.hpp) · [`axon_infer_trt`](docs/inference-tensorrt.ko.md) | 별도 모듈에서 입력·출력 주소, 실행 컨텍스트, 스트림과 작업 공간을 고정합니다. |
@@ -397,6 +398,14 @@ run_axon_periodic_demo qualify && run_axon_periodic_demo auto
 </details>
 
 ### 베어메탈에서 PyTorch와 비교
+
+**최적화 후속 시험**에서 RTX PRO 4000의 8×64 MLP는 전송과 계산을 한 스트림에 제출하고 한 번 기다리자 p50이 51.13→19.43µs로 줄었습니다. 같은 시험의 PyTorch CUDA Graph는 35.19µs였습니다. 32×64 Attention은 기존 AXON 293.21µs, 융합 후 그래프 재생 17.47µs, PyTorch CUDA Graph 35.88µs였습니다. 매 요청에서 호스트가 출력 전체를 소비했습니다.
+
+Xeon w3-2423의 MNIST 배치 128에서 AVX-512 패널은 4스레드로 103.85µs, ONNX Runtime은 152.18µs였습니다. 1스레드에서는 각각 349.56µs와 342.74µs로 순위가 바뀌었습니다. 같은 TensorRT 엔진에 전후 처리를 연결한 시험에서는 중간 호스트 왕복을 줄였습니다. 학습 시험의 역전파와 가중치 갱신은 PyTorch가 수행했습니다.
+
+[최적화 사용법](docs/inference-optimized.ko.md) · [후속 비교와 한계](benchmarks/inference/optimized.ko.md) · [경로별 시간과 메모리](benchmarks/inference/optimized-results/inference.csv) · [쌍별 p50·p99와 신뢰구간](benchmarks/inference/optimized-results/pairs.csv) · [TensorRT 전후 처리](benchmarks/inference/optimized-results/tensorrt.csv) · [학습 입력](benchmarks/inference/optimized-results/training.csv)
+
+#### 최적화 전 24개 조건의 기준 측정
 
 **미리 변환한 모델로 시작해 1,024건을 처리할 때 AXON C++의 총시간이 PyTorch eager보다 짧았던 조건은 24개 중 24개였습니다.** 이미 실행 중인 프로세스에서 반복 지연 p50이 더 낮았던 조건은 17개였습니다. GPU에서는 12개 조건 모두 PyTorch CUDA Graph의 반복 지연이 가장 낮았습니다.
 

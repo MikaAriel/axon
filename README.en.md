@@ -330,6 +330,10 @@ Each vector from `c0` to `c2` holds one column from all eight rows. Without FMA,
 
 ### Model inference and memory reuse
 
+[Follow-up on optimized inference](benchmarks/inference/optimized.ko.md) · [timings and memory](benchmarks/inference/optimized-results/inference.csv) · [paired comparisons](benchmarks/inference/optimized-results/pairs.csv). On RTX PRO 4000, warm host-consumed p50 for the 8×64 MLP was 19.43 µs with a single wait, 51.13 µs for the original AXON replay and 35.19 µs for PyTorch CUDA Graph. Results vary by device, batch and thread count. See [runtime options](docs/inference.md).
+
+**Earlier baseline**
+
 [Bare-metal comparison with PyTorch](benchmarks/inference/metal.ko.md) · [Inference measurements](benchmarks/inference/metal-results/inference.csv) · [Training input](benchmarks/inference/metal-results/training.csv). AXON had lower startup-to-1,024-call times for a pre-exported 8×64 MLP. PyTorch CUDA Graph had lower warm latency on both GPUs. PyTorch performed all training updates.
 
 [`axon::prepare`](docs/automatic-profiling.ko.md) enables automatic calibration and a private cache. With a period and deadline, use `--profiling qualify` offline and `--profiling auto` at startup with the same executable and workload. Automatic startup refuses missing or expired evidence. The CLI and `Session::prepare` keep their original `standard` default. [Monitor latency](docs/performance-guard.ko.md) and [select measured database paths](docs/database-inference.ko.md) separately. CUDA requires explicit permission to use an idle device.
