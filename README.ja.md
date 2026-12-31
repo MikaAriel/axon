@@ -21,6 +21,7 @@
 </p>
 
 <p align="center">
+  <a href="#ai-の応用分野">AI の応用分野</a> ·
   <a href="#クイックスタート">クイックスタート</a> ·
   <a href="#python-と-numpy-の連携">Python</a> ·
   <a href="#ライブラリの構成">ライブラリの構成</a> ·
@@ -40,6 +41,19 @@
   <a href="docs/rt-slots.ko.md"><img src="docs/assets/readme/realtime.svg" width="23%" alt="Realtime · 固定スロットと CPU の分離"></a>
   <a href="#転送経路"><img src="docs/assets/readme/transport.svg" width="23%" alt="Transport · 転送経路"></a>
 </p>
+
+## AI の応用分野
+
+AXON は、**Physical AI（フィジカル AI）、ロボティクス、エッジ AI、AI 推論サービス**における反復計算とデータ転送の基盤として利用できます。これらの分野の開発者の皆様による活用と、実際のワークロードや計測結果の共有を歓迎します。
+
+| 分野 | 応用例 | AXON の関連機能 |
+|---|---|---|
+| Physical AI・ロボティクス | センサー入力の前処理、ロボットの状態推定・方策モデルの推論 | [周期実行スロット](docs/rt-slots.ko.md)、[数値計算カーネル](docs/numeric-kernels.ko.md)、[モデル推論](docs/inference.md) |
+| エッジ AI・組み込み AI | 組み込み Linux 機器でのローカル推論、反復的なセンサー処理 | [軽量ランタイム](docs/embedded-runtime.ko.md)、メモリプール、[自動プロファイリング](docs/automatic-profiling.ko.md) |
+| 産業 AI・スマートファクトリー | 設備監視、異常検知、マシンビジョンモデルの入出力処理 | [フレーム転送](docs/cpu-frames.ko.md)、[配列とグラフ](docs/arrays.ko.md)、[CUDA](docs/cuda-engine.ko.md) |
+| AI 推論基盤 | CPU/GPU 推論、複数リクエストの遅延計測、異種デバイス間のデータ転送 | [推論セッション](docs/inference-session.ko.md)、[遅延契約](docs/inference-latency.ko.md)、[DB・推論パイプライン](docs/database-inference.ko.md) |
+
+これらは既存ランタイムの応用分野であり、完成したロボット制御・ビジョンスタック、すべてのモデルへの対応、ハードリアルタイム保証、安全認証を意味するものではありません。対象機器と実際の負荷で正確性、遅延、デッドライン超過を検証してください。[実測記録](benchmarks/)と[コントリビューションガイド](CONTRIBUTING.md)もご参照ください。
 
 ## クイックスタート
 
