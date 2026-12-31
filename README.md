@@ -45,13 +45,14 @@
 
 ## AI 적용 분야
 
-AXON은 **Physical AI, 로보틱스, 엣지 AI 및 AI 추론 서비스**에서 반복 계산과 데이터 흐름을 효율적으로 실행하기 위한 기반 라이브러리로 사용할 수 있습니다. 다음 분야의 개발자들이 AXON을 활용하고, 실제 워크로드와 실측 결과를 공유해 주기를 바랍니다.
+AXON은 **Physical AI, 로보틱스, 엣지 AI, AI 추론 서비스 및 방산·항공우주 소프트웨어 개발**에서 반복 계산과 데이터 흐름을 효율적으로 실행하기 위한 기반 라이브러리로 사용할 수 있습니다. 다음 분야의 개발자들이 AXON을 활용하고, 실제 워크로드와 실측 결과를 공유해 주기를 바랍니다.
 
 | 분야 | 적용 예시 | 관련 AXON 기능 |
 |---|---|---|
 | Physical AI · 로보틱스 | 센서 입력 전처리, 로봇 상태 추정·정책 모델 추론 | [주기 실행 슬롯](docs/rt-slots.ko.md), [수치 커널](docs/numeric-kernels.ko.md), [모델 추론](docs/inference.md) |
 | Edge AI · 임베디드 AI | Linux 임베디드 장치의 로컬 추론, 반복 센서 처리 | [경량 런타임](docs/embedded-runtime.ko.md), 메모리 풀, [자동 프로파일링](docs/automatic-profiling.ko.md) |
 | 산업 AI · 스마트 팩토리 | 설비 상태 모니터링, 이상 탐지, 머신 비전 모델의 입력·출력 처리 | [프레임 전달](docs/cpu-frames.ko.md), [배열과 그래프](docs/arrays.ko.md), [CUDA](docs/cuda-engine.ko.md) |
+| 방산·항공우주 소프트웨어 개발 | 개발·시험 환경의 반복 연산, 장비 상태 진단, 유지보수 데이터 분석 | [실행 환경 및 자원](docs/embedded-runtime.ko.md), [수치 커널](docs/numeric-kernels.ko.md), [로컬 데이터 전달](docs/local-pipeline.ko.md) |
 | AI 추론 인프라 | CPU/GPU 추론, 다중 요청의 지연 측정, 이기종 데이터 전송 | [추론 세션](docs/inference-session.ko.md), [지연 계약](docs/inference-latency.ko.md), [DB-추론 파이프라인](docs/database-inference.ko.md) |
 
 이는 기존 런타임 기능을 적용할 수 있는 분야이며, 완성된 로봇 제어·비전 스택이나 모든 모델의 지원, 하드 실시간 또는 안전 인증을 의미하지 않습니다. 실제 장치와 부하에서 정확도, 지연, 마감 누락을 검증하세요. [예제와 실측 기록](benchmarks/)을 살펴보고 [기여 안내](CONTRIBUTING.md)를 통해 새로운 사용 사례를 공유해 주세요.
