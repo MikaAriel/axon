@@ -21,6 +21,7 @@
 </p>
 
 <p align="center">
+  <a href="#ai-application-areas">AI application areas</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#python-and-numpy">Python</a> ·
   <a href="#modules">Modules</a> ·
@@ -40,6 +41,19 @@
   <a href="docs/rt-slots.ko.md"><img src="docs/assets/readme/realtime.svg" width="23%" alt="Realtime · Fixed slots and CPU isolation"></a>
   <a href="#transport"><img src="docs/assets/readme/transport.svg" width="23%" alt="Transport · Communication paths"></a>
 </p>
+
+## AI application areas
+
+AXON can serve as a compute and data-movement foundation for **Physical AI, robotics, edge AI, and AI inference services**. We welcome developers in these fields to explore the library and share their real workloads and measurements.
+
+| Area | Example use cases | Relevant AXON capabilities |
+|---|---|---|
+| Physical AI & robotics | Sensor preprocessing, robot state estimation and policy inference | [Periodic execution slots](docs/rt-slots.ko.md), [numerical kernels](docs/numeric-kernels.ko.md), [model inference](docs/inference.md) |
+| Edge & embedded AI | Local inference on embedded Linux devices, recurring sensor processing | [Lightweight runtime](docs/embedded-runtime.ko.md), memory pools, [automatic profiling](docs/automatic-profiling.ko.md) |
+| Industrial AI & smart factories | Equipment monitoring, anomaly detection, machine-vision model input/output processing | [Frame transport](docs/cpu-frames.ko.md), [arrays and graphs](docs/arrays.ko.md), [CUDA](docs/cuda-engine.ko.md) |
+| AI inference infrastructure | CPU/GPU inference, multi-request latency measurement and heterogeneous data movement | [Inference sessions](docs/inference-session.ko.md), [latency contracts](docs/inference-latency.ko.md), [database-inference pipelines](docs/database-inference.ko.md) |
+
+These are application areas for the existing runtime, not claims of a complete robotics or vision stack, universal model support, hard real-time guarantees or safety certification. Validate correctness, latency and missed deadlines on the intended device and workload. Explore the [examples and measurements](benchmarks/) and share new use cases through the [contribution guide](CONTRIBUTING.md).
 
 ## Quick start
 
