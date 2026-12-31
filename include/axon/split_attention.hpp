@@ -20,10 +20,17 @@ struct AttentionShape {
 
 struct AttentionPlacement {
     enum class Tail { cpu, resident, streaming };
+    // Dense candidates require unmasked, unsplit attention with nonempty K/V.
+    // blocked (AVX2 CPU), vectorized (AVX-512F CPU), fused and warp
+    // (CUDA) target width 64, up to 128 tokens.
+    // batched (CUDA) uses two strided GEMMs with an in-place softmax.
+    enum class Algorithm { standard, blocked, batched, fused, vectorized, warp };
     std::size_t host_tokens{};  // prefix on CPU, remaining tokens on tail
     Tail tail{Tail::cpu};
     int device{};
     std::size_t budget_bytes{256u << 20};  // host + peak pinned + device payload
+    Algorithm algorithm{Algorithm::standard};
+    bool replay{}; // Required compute-only CUDA Graph on batched/fused/warp.
 };
 
 struct AttentionStorage {
@@ -44,6 +51,7 @@ struct AttentionTiming {
 // Empty or completely masked rows return zero. Ignored tokens may contain NaNs.
 class SplitAttention {
 public:
+    static bool vectorized_available() noexcept;
     static AttentionStorage storage(AttentionShape, AttentionPlacement);
     SplitAttention(AttentionShape, AttentionPlacement, std::span<const float> keys,
                    std::span<const float> values, std::span<const std::uint8_t> mask = {});

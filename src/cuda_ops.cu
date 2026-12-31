@@ -148,35 +148,37 @@ ROWS(double,rows64)
 
 // At most 32 inputs per row. The original block reduction's other seven
 // warps contain only identities. Keep its first warp's exact combine order.
-template<int op, class T>
+template<int op, unsigned lanes=32, class T>
 __device__ __forceinline__ T warp_reduce(T v) {
-    for (int step=16; step; step/=2)
-        v=combine(v,__shfl_down_sync(0xffffffffu,v,step),op);
-    return __shfl_sync(0xffffffffu,v,0);
+    for (int step=lanes/2; step; step/=2)
+        v=combine(v,__shfl_down_sync(0xffffffffu,v,step,lanes),op);
+    return __shfl_sync(0xffffffffu,v,0,lanes);
 }
 
-template<int op>
+template<int op, unsigned lanes=32>
 __device__ __forceinline__ void warp_row(const float* a, const float* b, const float* c,
                                         float* y, unsigned m, unsigned n, float eps, float scale) {
-    const unsigned row=blockIdx.x*4+threadIdx.x/32;
-    if (row>=m) return; // A whole warp leaves together, never a partial mask.
-    const unsigned lane=threadIdx.x%32, at=row*n;
-    const bool live=lane<n;
+    const unsigned row=blockIdx.x*(128/lanes)+threadIdx.x/lanes;
+    // A partial final warp must participate in every shuffle, even when
+    // only one of the four independent rows has any live elements.
+    if constexpr (lanes==32) { if (row>=m) return; }
+    const unsigned lane=threadIdx.x%lanes, at=row*n;
+    const bool live=row<m && lane<n;
     const float x=live ? a[at+lane] : 0.f;
     if constexpr (op==AXON_OP_SUM) {
-        const float sum=warp_reduce<AXON_OP_SUM>(0.f+x);
-        if (!lane) y[row]=sum;
+        const float sum=warp_reduce<AXON_OP_SUM,lanes>(0.f+x);
+        if (live && !lane) y[row]=sum;
     } else if constexpr (op==AXON_OP_SOFTMAX) {
-        const float high=warp_reduce<AXON_OP_MAX>(live ? x*scale : -__int_as_float(0x7f800000));
+        const float high=warp_reduce<AXON_OP_MAX,lanes>(live ? x*scale : -__int_as_float(0x7f800000));
         const float e=live ? exp(x*scale-high) : 0.f;
-        const float denom=warp_reduce<AXON_OP_SUM>(e);
+        const float denom=warp_reduce<AXON_OP_SUM,lanes>(e);
         if (live) y[at+lane]=e/denom;
     } else if constexpr (op==AXON_OP_LAYER_NORM) {
-        const double anchor=double(a[at])+0.;
+        const double anchor=double(lanes==32 ? a[at] : __shfl_sync(0xffffffffu,x,0,lanes))+0.;
         const double delta=live ? (double(x)+0.)-anchor : 0.;
-        const double mean_delta=warp_reduce<AXON_OP_SUM>(0.+delta)/n;
+        const double mean_delta=warp_reduce<AXON_OP_SUM,lanes>(0.+delta)/n;
         const double centered=delta-mean_delta;
-        const double square=warp_reduce<AXON_OP_SUM>(live ? centered*centered : 0.);
+        const double square=warp_reduce<AXON_OP_SUM,lanes>(live ? centered*centered : 0.);
         const double inv=1./sqrt(square/n+eps);
         if (live) {
             double value=centered*inv;
@@ -186,11 +188,14 @@ __device__ __forceinline__ void warp_row(const float* a, const float* b, const f
         }
     }
 }
-#define WARP_ROW(F, OP) extern "C" __global__ void F(const float* a, const float* b, const float* c, \
-    float* y, unsigned m, unsigned n, float eps, float scale) { warp_row<OP>(a,b,c,y,m,n,eps,scale); }
-WARP_ROW(warp_sum,AXON_OP_SUM)
-WARP_ROW(warp_softmax,AXON_OP_SOFTMAX)
-WARP_ROW(warp_layer_norm,AXON_OP_LAYER_NORM)
+#define WARP_ROW(F, OP, LANES) extern "C" __global__ void F(const float* a, const float* b, const float* c, \
+    float* y, unsigned m, unsigned n, float eps, float scale) { warp_row<OP,LANES>(a,b,c,y,m,n,eps,scale); }
+WARP_ROW(warp_sum,AXON_OP_SUM,32)
+WARP_ROW(warp_softmax,AXON_OP_SOFTMAX,32)
+WARP_ROW(warp_layer_norm,AXON_OP_LAYER_NORM,32)
+WARP_ROW(subwarp_sum,AXON_OP_SUM,8)
+WARP_ROW(subwarp_softmax,AXON_OP_SOFTMAX,8)
+WARP_ROW(subwarp_layer_norm,AXON_OP_LAYER_NORM,8)
 #undef WARP_ROW
 
 // Shift by the first element before computing moments, so identical rows
@@ -259,6 +264,72 @@ COMPACT(compact_softplus,AXON_OP_SOFTPLUS)
 COMPACT(compact_relu,AXON_OP_RELU)
 COMPACT(compact_tanh,AXON_OP_TANH)
 #undef COMPACT
+
+// The bias add is a separate rounded FP32 operation in the source graph.
+extern "C" __global__ void bias_silu(const float* a, const float* bias, float* y,
+                                     unsigned count, unsigned cols) {
+    const unsigned i=blockIdx.x*blockDim.x+threadIdx.x;
+    if (i>=count) return;
+    const float z=__fadd_rn(a[i],bias[i%cols]);
+    y[i]=z/(1.f+exp(-z));
+}
+
+extern "C" __global__ void bias_relu(const float* a, const float* bias, float* y,
+                                     unsigned count, unsigned cols) {
+    const unsigned i=blockIdx.x*blockDim.x+threadIdx.x;
+    if (i>=count) return;
+    const float z=__fadd_rn(a[i],bias[i%cols]);
+    y[i]=z<0.f ? 0.f : z;
+}
+
+// One warp owns two contiguous 32-column halves. Preserve each half's
+// reduction order before adding the partials, just as in rows32. Round
+// ADD to FP32 before computing the anchored FP64 moments and affine map.
+extern "C" __global__ void residual_norm64(const float* a, const float* residual,
+        const float* gamma, const float* beta, float* y, unsigned rows, float eps) {
+    const unsigned r=blockIdx.x*4+threadIdx.x/32;
+    if (r>=rows) return;
+    const unsigned lane=threadIdx.x%32, i=64*r+lane;
+    const double lo=double(__fadd_rn(a[i],residual[i]))+0.;
+    const double hi=double(__fadd_rn(a[i+32],residual[i+32]))+0.;
+    const double anchor=__shfl_sync(0xffffffffu,lo,0);
+    const double dl=lo-anchor, dh=hi-anchor;
+    const double mean=(warp_reduce<AXON_OP_SUM>(dl)+warp_reduce<AXON_OP_SUM>(dh))/64.;
+    const double cl=dl-mean, ch=dh-mean;
+    const double square=warp_reduce<AXON_OP_SUM>(cl*cl)+warp_reduce<AXON_OP_SUM>(ch*ch);
+    const double inv=1./sqrt(square/64.+eps);
+    double x=cl*inv, z=ch*inv;
+    if (gamma) { x*=gamma[lane]; z*=gamma[lane+32]; }
+    if (beta) { x+=beta[lane]; z+=beta[lane+32]; }
+    y[i]=float(x);
+    y[i+32]=float(z);
+}
+
+// Independent grid planes eliminate per-element division by the full
+// input size. The planner validates every product and the grid.y bound.
+extern "C" __global__ void repeat_rows_grid(const float* a, float* y, unsigned count) {
+    const unsigned i=blockIdx.x*blockDim.x+threadIdx.x;
+    if (i<count) y[blockIdx.y*count+i]=a[i];
+}
+
+template<bool multiply>
+__device__ __forceinline__ void broadcast_rows(const float* a, const float* b, float* y,
+                                              unsigned cols, unsigned groups,
+                                              unsigned b_rows, unsigned b_cols) {
+    const unsigned row=blockIdx.y*gridDim.x+blockIdx.x;
+    const unsigned start=(row/groups%b_rows)*b_cols;
+    for (unsigned j=threadIdx.x; j<cols; j+=blockDim.x) {
+        const float x=a[blockIdx.x*cols+j];
+        const float v=b[start+(b_cols==1 ? 0 : j)];
+        y[row*cols+j]=multiply ? x*v : x+v;
+    }
+}
+#define BROADCAST_ROWS(F, MUL) extern "C" __global__ void F(const float* a,const float* b,float* y, \
+    unsigned cols,unsigned groups,unsigned b_rows,unsigned b_cols) { \
+    broadcast_rows<MUL>(a,b,y,cols,groups,b_rows,b_cols); }
+BROADCAST_ROWS(broadcast_add_rows,false)
+BROADCAST_ROWS(broadcast_mul_rows,true)
+#undef BROADCAST_ROWS
 
 // One thread per packed result element. The host validates dimensions,
 // products and offsets before launch. Sources can share storage, y cannot.
@@ -406,3 +477,145 @@ extern "C" __global__ void WEIGHTED(const T *stats, const T *values, T *out, \
 }
 FUSED(float,stats32,weighted32)
 FUSED(double,stats64,weighted64)
+
+// Attention requires finite visible dot products and shifted scores. The
+// general softmax operator accepts -infinity, which would hide an overflow
+// here. A poisoned denominator reaches the checked host merge/output even
+// when all the other scores are finite. Fully masked rows still have l=0.
+extern "C" __global__ void attention_softmax32(float* scores, const float* mask,
+                                              float* stats, int n, float scale) {
+    __shared__ float tmp[threads/32];
+    const int tid=threadIdx.x;
+    scores+=(long long)blockIdx.x*n;
+    float local=-__int_as_float(0x7f800000);
+    for (int j=tid; j<n; j+=threads)
+        if (!mask || mask[j]!=0) local=combine(local,scores[j]*scale,AXON_OP_MAX);
+    const float high=reduce(local,tmp,AXON_OP_MAX);
+    local=0;
+    for (int j=tid; j<n; j+=threads) {
+        if (mask && mask[j]==0) continue;
+        const float shifted=scores[j]*scale-high;
+        const float weight=isfinite(shifted) ? expf(shifted) : __int_as_float(0x7fc00000);
+        local+=weight;
+        if (!stats && n>threads) scores[j]=weight;
+    }
+    const float total=reduce(local,tmp);
+    if (stats) {
+        // SplitAttention passes one row at a time and keeps its logits.
+        if (!tid) { stats[0]=high; stats[1]=total; }
+    } else if (n<=threads) {
+        if (tid<n) scores[tid]=local/total;
+    } else {
+        for (int j=tid; j<n; j+=threads) scores[j]/=total;
+    }
+}
+
+// Dense resident attention. One block owns a query and each warp computes
+// one score at a time. The score vector never leaves the block. Host-side
+// placement checks guarantee 1..128 keys, width 64 and no mask or split.
+extern "C" __global__ void attention_dense64(const float *queries, const float *keys,
+                                           const float *values, float *out,
+                                           int tokens, int group_rows) {
+    __shared__ float weights[128], sums[threads];
+    const int tid=threadIdx.x, lane=tid%32, warp=tid/32;
+    const long long row=blockIdx.x, base=(row/group_rows)*tokens*64;
+    const auto q=queries+row*64;
+    const float x=q[lane], y=q[lane+32];
+    for (int token=warp; token<tokens; token+=threads/32) {
+        const auto k=keys+base+token*64;
+        float dot=x*k[lane]+y*k[lane+32];
+        for (int offset=16; offset; offset/=2)
+            dot+=__shfl_down_sync(0xffffffffu,dot,offset);
+        if (!lane) weights[token]=isfinite(dot) ? dot*.125f : __int_as_float(0x7fc00000);
+    }
+    __syncthreads();
+    const float score=tid<tokens ? weights[tid] : -__int_as_float(0x7f800000);
+    const float high=reduce(score,sums,AXON_OP_MAX);
+    const float weight=tid<tokens ? expf(score-high) : 0.f;
+    const float total=reduce(weight,sums);
+    if (tid<tokens) weights[tid]=weight/total;
+    __syncthreads();
+    // Four disjoint token subsequences per channel. Adjacent lanes load
+    // adjacent V elements. Finish their reduction in the first two warps.
+    const int channel=tid%64;
+    float result=0;
+    for (int token=tid/64; token<tokens; token+=threads/64)
+        result+=weights[token]*values[base+token*64+channel];
+    sums[tid]=result;
+    __syncthreads();
+    if (tid<64)
+        out[row*64+tid]=(sums[tid]+sums[tid+64])+(sums[tid+128]+sums[tid+192]);
+}
+
+// One warp owns a full query. A lane keeps one score per 32-token tile
+// until the value pass, where it owns a pair of adjacent output channels.
+// The packed K snapshot is [16,tokens,4]. Q, V and output are row-major.
+// Each head and row boundary stays aligned to the vector type it uses.
+template<int tiles>
+__device__ __forceinline__ void attention_warp_row(const float4* q, const float4* k,
+                                                    const float2* v, float2* y, int tokens) {
+    const int lane=threadIdx.x;
+    float scores[tiles];
+    float high=-__int_as_float(0x7f800000);
+    #pragma unroll
+    for (int i=0; i<tiles; ++i) {
+        const int t=32*i+lane;
+        if (t<tokens) {
+            // Keep the reference eight-lane summation order, including
+            // rounding the products before adding cancelling terms.
+            float partial[8]={};
+            #pragma unroll
+            for (int j=0; j<16; ++j) {
+                const auto x=q[j], w=k[j*tokens+t];
+                const int d=(j&1)*4;
+                partial[d]=__fadd_rn(partial[d],__fmul_rn(x.x,w.x));
+                partial[d+1]=__fadd_rn(partial[d+1],__fmul_rn(x.y,w.y));
+                partial[d+2]=__fadd_rn(partial[d+2],__fmul_rn(x.z,w.z));
+                partial[d+3]=__fadd_rn(partial[d+3],__fmul_rn(x.w,w.w));
+            }
+            float dot=0.f;
+            #pragma unroll
+            for (int j=0; j<8; ++j) dot=__fadd_rn(dot,partial[j]);
+            scores[i]=isfinite(dot) ? dot*.125f : __int_as_float(0x7fc00000);
+            high=combine(high,scores[i],AXON_OP_MAX);
+        }
+    }
+    high=warp_reduce<AXON_OP_MAX>(high);
+    float total=0.f;
+    #pragma unroll
+    for (int i=0; i<tiles; ++i) {
+        if (32*i+lane<tokens) {
+            const float shifted=scores[i]-high;
+            scores[i]=isfinite(shifted) ? expf(shifted) : __int_as_float(0x7fc00000);
+            total+=scores[i];
+        } else scores[i]=0.f;
+    }
+    total=warp_reduce<AXON_OP_SUM>(total);
+    float2 result{0.f,0.f};
+    #pragma unroll
+    for (int i=0; i<tiles; ++i) {
+        const float weight=scores[i]/total;
+        // All lanes participate even when the last tile has fewer than
+        // 32 live tokens. A lane with no key still writes two outputs.
+        const int count=min(32,tokens-32*i);
+        #pragma unroll 8
+        for (int j=0; j<count; ++j) {
+            const auto value=v[(32*i+j)*32+lane];
+            const float p=__shfl_sync(0xffffffffu,weight,j);
+            result.x+=p*value.x;
+            result.y+=p*value.y;
+        }
+    }
+    y[lane]=result;
+}
+
+extern "C" __global__ void attention_warp64(const float4* queries, const float4* keys,
+                                           const float2* values, float2* out,
+                                           int tokens, int group_rows) {
+    const long long row=blockIdx.x, first=(row/group_rows)*tokens;
+    const auto *q=queries+row*16, *k=keys+first*16;
+    const auto* v=values+first*32;
+    auto* y=out+row*32;
+    if (tokens<=64) attention_warp_row<2>(q,k,v,y,tokens);
+    else attention_warp_row<4>(q,k,v,y,tokens);
+}

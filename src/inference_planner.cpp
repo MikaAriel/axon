@@ -63,6 +63,10 @@ void validate(const Goal& g) {
     if (g.profiling==Profiling::automatic &&
         (g.prepare_budget.count()<=0 || g.prepare_budget>std::chrono::hours(1)))
         throw std::invalid_argument("automatic preparation budget must be positive and at most one hour");
+    if (g.specialized_rows && (!g.cuda_idle || !g.fixed_arrivals() || g.background ||
+                               g.require_split || g.profiling==Profiling::standard))
+        throw std::invalid_argument("specialized rows require idle CUDA, fixed arrivals, qualify or auto, "
+                                    "and no background or SM partition");
     (void)PerformanceGuard(g.guard);
     check_range("cpu_threads",g.cpu_threads,1,16);
     if (g.cpu_threads>1 && !g.cpu_tiles)
@@ -121,9 +125,17 @@ std::string identity(const Machine& h) {
     Dl_info info{};
     if (!dladdr(reinterpret_cast<const void*>(&axon_math_build_id),&info) || !info.dli_fname)
         throw std::runtime_error("cannot locate AXON math image");
+    // An embedded Session may live in a Python extension or another DSO.
+    // The process executable alone does not identify the optimized kernels.
+    Dl_info sdk{};
+    if (!dladdr(reinterpret_cast<const void*>(&identity),&sdk) || !sdk.dli_fname)
+        throw std::runtime_error("cannot locate inference image");
+    std::error_code error;
+    const auto module=std::filesystem::equivalent(sdk.dli_fname,"/proc/self/exe",error) ?
+                      std::string{} : image(sdk.dli_fname);
     std::string boot;
     std::ifstream("/proc/sys/kernel/random/boot_id") >> boot;
-    return hash(boot+"|"+h.runtime_build+"|"+h.math_build+"|"+image("/proc/self/exe")+"|"+image(info.dli_fname));
+    return hash(boot+"|"+h.runtime_build+"|"+h.math_build+"|"+image("/proc/self/exe")+"|"+image(info.dli_fname)+"|"+module);
 }
 
 Binding bind_model(const Model& m,const Goal& g,const Machine& h,const Menu& menu,Input x,
@@ -142,12 +154,14 @@ Binding bind_model(const Model& m,const Goal& g,const Machine& h,const Menu& men
     const auto& guard=g.guard;
     cfg << " guard-v1 " << guard.target_ns << ' ' << guard.window << ' ' << guard.cooldown_windows
         << ' ' << guard.background_credits << ' ' << guard.min_background_credits;
+    if (g.optimize) cfg << " host-fp32-panels-v2 dense-attention-v2 chain-io-v1";
+    if (g.specialized_rows) cfg << " specialized-rows-v1";
     if (g.auto_device || !g.cpu_tiles || g.cpu_threads!=1)
         cfg << " cpu-v1 " << g.auto_device << g.cpu_tiles << ' ' << g.cpu_threads;
     if (!reference_sha256.empty()) cfg << " cuda-probes-v1 " << reference_sha256;
     if (g.fixed_arrivals())
         cfg << " fixed-v1 " << g.burst << ' ' << g.repeats << ' ' << g.background_period_ns
-            << ' ' << g.min_background_per_second << " stage-reservation-v1";
+            << ' ' << g.min_background_per_second << " stage-reservation-v1 alternating-canaries-v1";
     for (const auto* name:{"CUDA_DEVICE_MAX_CONNECTIONS","CUDA_VISIBLE_DEVICES","NVIDIA_TF32_OVERRIDE",
                            "CUBLAS_WORKSPACE_CONFIG","OMP_NUM_THREADS","MKL_NUM_THREADS",
                            "OPENBLAS_NUM_THREADS","LD_PRELOAD"}) {
@@ -161,6 +175,7 @@ Binding bind_model(const Model& m,const Goal& g,const Machine& h,const Menu& men
             << ' ' << o.latency_sms << ' ' << o.chunk_bytes << ' ' << o.chunks_per_wait
             << ' ' << o.latency_polls << ' ' << o.bulk_polls << ' ' << o.lt_slot << ' ' << o.lt_workspace_mib
             << ' ' << o.host_tokens << ' ' << o.device_bytes << ' ' << o.pinned_bytes << ' ' << o.arena_limit;
+        if (g.optimize) cfg << ' ' << o.cpu_panel << ' ' << o.single_wait << ' ' << int(o.attention_algorithm);
         if (o.cpu_tile_rows) cfg << ' ' << o.cpu_tile_rows << ' ' << o.cpu_threads;
     }
     return {m.digest,m.shapes.front(),g.expected_calls,hash(cfg.view()),hash(h.device+"|"+h.hardware_key),
@@ -193,6 +208,8 @@ void describe(std::ostream& s,const Window& w) {
           << R"(,"reservation_ns":)" << w.reservation_ns;
         s << R"(,"horizon_ns":)" << w.horizon << R"(,"passed":)" << w.passed << R"(,"foreground":)";
         describe(s,w.foreground,w.horizon);
+        if (w.canary_submitted)
+            s << R"(,"canary_submitted":[)" << (*w.canary_submitted)[0] << ',' << (*w.canary_submitted)[1] << ']';
         s << R"(,"background":)";
         describe(s,w.background,w.horizon);
     }
@@ -386,11 +403,11 @@ Decision plan(const std::filesystem::path& path,std::optional<Input> supplied,co
             cache="stale";
         }
     }
-    // A checked CUDA session has no background lane. Alternate the two
-    // foreground probes by round, identically for every candidate.
+    // Alternate explicit probes within each round and reverse their phase
+    // for the next round. A single supplied example keeps a fixed workload.
     auto replay=[&](Prepared& engine,const Candidate& route,unsigned round) {
-        const unsigned r=references || canaries ? round%2 : 0;
-        return replay_arrivals(engine,route,g,arrivals,inputs[r],expected[r],inputs[1-r],expected[1-r]);
+        return replay_arrivals(engine,route,g,arrivals,{inputs[0],inputs[1]},expected,
+                               references.has_value() || canaries.has_value(),round);
     };
     // Without a fixed trace, a hit shortlists the cached route and control.
     // A scheduled run always tests all candidates, even on a cache hit.
@@ -596,6 +613,7 @@ Decision plan(const std::filesystem::path& path,std::optional<Input> supplied,co
       << R"(,"workload":)" << quote(binding.workload) << R"(,"device":)" << quote(binding.device)
       << R"(,"driver":)" << quote(binding.driver) << R"(,"abi":)" << quote(binding.abi)
       << R"(,"topology":)" << quote(binding.topology) << "}"
+      << R"(,"optimize":)" << g.optimize
       << R"(,"auto_device":)" << g.auto_device << R"(,"cpu_thread_cap":)" << g.cpu_threads
       << R"(,"machine":{"allowed_cpus":)" << machine.host.cpus.size()
       << R"(,"worker_limit":)" << machine.host.worker_limit()
@@ -636,6 +654,8 @@ Decision plan(const std::filesystem::path& path,std::optional<Input> supplied,co
         if (!first) s<<',';
         first=false;
         s << R"({"name":)" << quote(t.route.name) << R"(,"slots":)" << t.route.slots
+          << R"(,"cpu_panel":)" << t.route.options.cpu_panel
+          << R"(,"single_wait":)" << t.route.options.single_wait
           << R"(,"cpu_tile_rows":)" << t.route.options.cpu_tile_rows
           << R"(,"cpu_threads":)" << (t.route.options.device<0 ? t.route.options.cpu_threads : 0)
           << R"(,"worker_cpu":)" << t.route.worker_cpu.value_or(-1)

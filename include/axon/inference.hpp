@@ -2,6 +2,7 @@
 
 #include "core/profile.hpp"
 #include "memory/budget.hpp"
+#include "split_attention.hpp"
 #include <cstddef>
 #include <filesystem>
 #include <memory>
@@ -33,6 +34,8 @@ private:
     const memory::MemoryBudget instances_, device_budget_, pinned_budget_;
 };
 
+using AttentionAlgorithm = experimental::AttentionPlacement::Algorithm;
+
 struct Options {
     int device = -1;  // CPU or an explicit CUDA ordinal. No automatic device selection.
     bool replay{}, duplex{}, profile_cuda{};
@@ -59,6 +62,10 @@ struct Options {
     // Nonzero caps concurrent backend arenas, including the unfused reference.
     // Zero preserves the per-backend arena_limit during verification.
     std::size_t prepare_arena_limit{};
+    // Explicit candidates. Engine rejects an unsupported request at prepare time.
+    unsigned cpu_panel{};   // 16 = AVX2, 32/64 = AVX-512, immutable FP32 RHS
+    bool single_wait{};     // one completion for H2D, OperatorChain, D2H
+    AttentionAlgorithm attention_algorithm{AttentionAlgorithm::standard};
 };
 
 // One synchronous caller per lane. The packed FP32 input and output must

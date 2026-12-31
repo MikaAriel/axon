@@ -5,7 +5,7 @@
 #include <vector>
 
 namespace axon {
-namespace detail { struct ArrayRegion; struct ArrayState; struct ArrayStorage; struct ArrayOperation; struct ArrayBatch; struct Comparison; }
+namespace detail { struct ArrayRegion; struct ArrayState; struct ArrayStorage; struct ArrayOperation; struct ArrayBatch; struct OperatorExchange; struct Comparison; }
 enum class ArrayGraphMode { staged, chained, replay };
 
 // Optional CUDA candidates. A measured plan may override the defaults for
@@ -23,6 +23,14 @@ inline constexpr unsigned warp_rows = 2048;
 inline constexpr unsigned packed_views = 4096;
 // Opt in to scaled FP32 moments for short warp layer norm only.
 inline constexpr unsigned fp32_moments = 8192;
+// Manual FP32 candidate: 8-lane reductions, tiled replication/broadcast,
+// single-use repeat + broadcast and bias + SiLU. Inspect plan diagnostics;
+// unsupported nodes keep their ordinary kernels. Never selected by default.
+inline constexpr unsigned specialized_rows = 16384;
+// Packed FP32 single-use bias + ReLU and residual + 64-column affine layer norm.
+// Combine with fuse_linear_bias for a required Lt ReLU+bias epilogue on
+// matching static linear triples. An unavailable algorithm fails preparation.
+inline constexpr unsigned fuse_mlp = 32768;
 }
 struct ArrayOptions {
     static constexpr int automatic = -2, cpu = -1;
@@ -134,6 +142,7 @@ using OperatorNode = axon_operator_node;
 // share one execution slot. A new plan owns its own private intermediates.
 class OperatorChain {
     friend class ArrayContext;
+    friend struct detail::OperatorExchange;
     struct Storage;
     std::shared_ptr<Storage> storage_;
     explicit OperatorChain(std::shared_ptr<Storage> storage) : storage_(std::move(storage)) {}
@@ -142,9 +151,22 @@ public:
     // After an initial execute(), require a captured graph. Never enqueue
     // the ordinary chain as a substitute if capture fails.
     void execute_replay() const;
+    // Copy a published pinned input into the first device binding, execute,
+    // then copy the result into a disjoint pinned output. Both arrays must
+    // belong to the same context. All exchange operands must be full AXON
+    // allocations. Publish every consumed input with one complete write
+    // (a write to an individual row does not qualify a later exchange).
+    // Only the compute nodes can be captured.
+    // Set require_replay after warming to reject an unavailable graph.
+    void run_pinned(const Array& input, Array& output, bool require_replay=false) const;
+    // For model pipelines, transfer only the outer endpoints. The other
+    // endpoint is the original device binding, shared with the adjacent plan.
+    void run_from_pinned(const Array& input, bool require_replay=false) const;
+    void run_to_pinned(Array& output, bool require_replay=false) const;
     // Device buffers for temporary values after reuse. Excludes library workspace.
     [[nodiscard]] std::size_t intermediate_bytes() const noexcept;
     [[nodiscard]] std::size_t fused_biases() const noexcept;
+    [[nodiscard]] std::size_t fused_mlp() const noexcept;
     [[nodiscard]] std::string diagnostics() const;
 };
 

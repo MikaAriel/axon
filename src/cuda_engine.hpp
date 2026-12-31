@@ -41,6 +41,9 @@ struct CudaReplay {
 
 inline constexpr std::size_t operator_workspace_bytes = 4*1024*1024;
 struct CudaEngine {
+    virtual void residual_norm64(const void*,const void*,const void*,const void*,void*,int,double) {
+        throw NumericError(AXON_NUMERIC_UNAVAILABLE, "CUDA residual norm unavailable");
+    }
     virtual void apply(unsigned, const void*, const void*, const void*, void*, unsigned,
                        int,int,int,int,double,double,void*,unsigned,int,int,int) {
         throw NumericError(AXON_NUMERIC_UNAVAILABLE, "operators disabled");
@@ -51,7 +54,7 @@ struct CudaEngine {
     virtual std::unique_ptr<CudaKernel> prepare(const NumericOptions&, bool bulk, unsigned flags = ~0u) = 0;
     // Optional fixed-binding linear epilogue. Unsupported descriptors
     // return an empty kernel before anything is submitted.
-    virtual std::unique_ptr<CudaKernel> prepare_linear(const NumericOptions&, const void*) { return {}; }
+    virtual std::unique_ptr<CudaKernel> prepare_linear(const NumericOptions&, const void*, bool) { return {}; }
     virtual void copy(void* dst, const void* src, std::size_t bytes, Transfer kind, bool bulk) = 0;
     virtual void synchronize(bool bulk) = 0;
     virtual std::unique_ptr<TransferEvent> transfer_event() {
@@ -66,6 +69,9 @@ struct CudaEngine {
     // Capture only submits to a recording stream. A null result means no
     // execution took place and the caller can safely use ordinary submission.
     virtual std::unique_ptr<CudaReplay> capture(bool bulk, void (*enqueue)(void*), void*) = 0;
+    // A failed drain also needs to cover errors entering a CUDA context.
+    // Production engines retain all outstanding allocations in this state.
+    virtual void quarantine() noexcept {}
 };
 std::shared_ptr<CudaEngine> make_cuda_engine(const CudaConfig&);
 } // namespace axon::detail

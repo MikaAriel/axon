@@ -98,6 +98,56 @@ def exercise(folder):
                  ["--cpu-threads", "2", "--require-key", cpu["key"], "--require-route", cpu["selected"]]):
         invoke(*args, session=True, reject=True)
 
+    # n=24 cannot provide a complete 16- or 32-column panel.
+    invoke("--fuse-cpu", "--cpu-panel=16", reject=True)
+    for cols in (32, 64):
+        # Reuse one weight twice as [K,N] and once as [N,K]. Last row is a
+        # single-row tail. The last layer has an ordinary ten-column output.
+        x = rng.integers(-8, 8, (33, cols)).astype("<f4") / 16
+        weights = rng.integers(-8, 8, (cols, cols)).astype("<f4") / 32
+        bias = rng.integers(-8, 8, cols).astype("<f4") / 32
+        last = rng.integers(-8, 8, (10, cols)).astype("<f4") / 32
+        x.tofile(folder / "x")
+        g = Graph(x.shape)
+        w = g.weight(weights)
+        stage = g.emit(Op.BATCH_MATMUL, g.input, w)
+        stage = g.emit(Op.ADD_BIAS, g.emit(Op.BATCH_MATMUL_T, stage, w), g.weight(bias))
+        stage = g.emit(Op.BATCH_MATMUL, g.emit(Op.RELU, stage), w)
+        g.save(folder / "model", g.emit(Op.BATCH_MATMUL_T, stage, g.weight(last)))
+        expected = (np.maximum((x @ weights) @ weights.T + bias, 0) @ weights) @ last.T
+        for args in (["--cpu-panel=16"], ["--cpu-panel=17", "--fuse-cpu"],
+                     ["--cpu-panel=16", "--fuse-cpu", "--cpu-tile-rows=1"]):
+            invoke(*args, reject=True)
+        candidates = session("--cpu-threads", "2")
+        if cols == 64:
+            queued = session("--cpu-threads", "4", "--concurrency", "2")["candidates"]
+            assert len(queued) <= 16
+            if any(c["cpu_panel"] == 64 for c in queued) and any(c["cpu_threads"] == 4 for c in queued):
+                assert any(c["cpu_panel"] == 64 and c["cpu_threads"] == 4 for c in queued)
+        disabled = session("--cpu-threads", "2", "--no-optimize")
+        assert not any(c["cpu_panel"] for c in disabled["candidates"])
+        for width in (16, 32, 64):
+            flags = ["--cpu-panel", str(width), "--fuse-cpu", "--cpu-tile-rows", "8"]
+            options = [c for c in candidates["candidates"] if c["cpu_panel"] == width]
+            if not options:
+                invoke(*flags, reject=True)
+                continue
+            assert candidates["key"] != disabled["key"]
+            if any(c["cpu_threads"] == 2 for c in options):
+                flags.append("--cpu-threads=2")
+            panel = invoke(*flags)
+            assert panel["backend"]["tail_rows"] == 1
+            plan = panel["backend"]["plan"]
+            assert plan["panel_columns"] == width and plan["panel_linear"] == 3
+            assert plan["packed_panel_bytes"] == weights.nbytes * 2
+            assert plan["packed_weight_bytes"] == weights.nbytes * 2 + last.nbytes
+            # Compare with the same unpanelled graph. The aggregate reservation
+            # includes both snapshots once, independent of thread and tail count.
+            control = invoke(*flags[2:])
+            assert panel["arena_bytes"] == control["arena_bytes"] + weights.nbytes * 2
+            invoke(*flags, "--arena-bytes", str(panel["arena_bytes"] - 1),
+                   "--prepare-arena-bytes", str(panel["prepare_arena_bytes"]), reject=True)
+
 
 with tempfile.TemporaryDirectory() as root:
     exercise(Path(root))

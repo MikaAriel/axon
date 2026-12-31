@@ -305,6 +305,7 @@ struct Engine final : CudaEngine, std::enable_shared_from_this<Engine> {
         }
     }
     void synchronize(bool bulk) override { submit(bulk, [](Lane& lane) { lane.wait(); }, true); }
+    void quarantine() noexcept override { poisoned=true; }
     std::unique_ptr<TransferEvent> transfer_event() override;
     void finish_exchange(bool bulk) override {
         // A blocking event forces a sleep and wakeup even for a short round
@@ -456,7 +457,7 @@ struct Engine final : CudaEngine, std::enable_shared_from_this<Engine> {
         });
     }
     std::unique_ptr<CudaKernel> prepare(const NumericOptions&, bool bulk, unsigned flags) override;
-    std::unique_ptr<CudaKernel> prepare_linear(const NumericOptions&, const void*) override;
+    std::unique_ptr<CudaKernel> prepare_linear(const NumericOptions&, const void*, bool) override;
 };
 
 struct DmaEvent final : TransferEvent {
@@ -731,7 +732,7 @@ struct Kernel final : CudaKernel {
     }
 };
 
-std::unique_ptr<CudaKernel> Engine::prepare_linear(const NumericOptions& op, const void* bias) {
+std::unique_ptr<CudaKernel> Engine::prepare_linear(const NumericOptions& op, const void* bias, bool relu) {
     require(op.op==AXON_NUMERIC_MATMUL && (op.precision==32 || op.precision==64) &&
             op.m && op.k && op.n && op.lda==op.k && op.ldb==op.k &&
             std::max({op.m,op.k,op.n})<=INT_MAX, "invalid linear layout");
@@ -745,7 +746,7 @@ std::unique_ptr<CudaKernel> Engine::prepare_linear(const NumericOptions& op, con
     kernel->b_bytes=op.n*op.k*unit;
     kernel->out_bytes=op.m*op.n*unit;
     kernel->a_alignment=kernel->out_alignment=unit;
-    kernel->lt.prepare(op,operator_workspace_bytes,unit,0,bias);
+    kernel->lt.prepare(op,operator_workspace_bytes,unit,0,bias,relu);
     if (!kernel->lt.ready()) return {};
     kernel->scratch=kernel->lt.workspace();
     return kernel;

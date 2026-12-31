@@ -92,6 +92,54 @@ On execution errors discard the output. Replace an engine after CUDA failure.
 `diagnostics()` reports the checked payload digest, device, workspace, probes,
 local comparisons and actual backend details. No background tuning occurs.
 
+## Python API
+
+Build the CPU wheel with
+`python -m pip install . -Ccmake.define.AXON_WITH_INFERENCE=ON`.
+For a CMake build enable both `AXON_WITH_PYTHON` and `AXON_WITH_INFERENCE`.
+With the `demo.axir` above, choose a fixed CPU engine for short jobs or let
+`Session` measure alternatives for repeated calls.
+
+```python
+import json
+import numpy as np
+import axon
+
+fixed = axon.load_cpu("demo.axir", fuse=False)
+x = np.ones_like(fixed.input_buffer())
+out = np.empty_like(fixed.output_buffer())
+fixed.bind(input=x, output=out)
+assert fixed.run() is out
+saved = out.copy()
+
+fused = axon.load_cpu("demo.axir", fuse=True)
+print(json.loads(fused.explain())["parity_probes"])
+fused.bind(x, out).run()
+
+session = axon.prepare("demo.axir", example=x, cpu_threads=2, expected_calls=4096)
+print(json.loads(session.explain())["selected"])
+session.bind(x, out).run()
+```
+
+* `load_cpu(model, *, fuse=False)` loads a fixed CPU `Engine`. It skips the
+  Session survey, profile access and CUDA. Its only option is a keyword-only
+  boolean. `fuse=True` requests eligible CPU rewrites and runs two parity
+  probes. Standalone attention requires `fuse=False` and always runs two
+  reference probes. `explain()` returns engine diagnostics as JSON.
+* `prepare` copies the optional representative input for its survey.
+  Fill the run buffer separately. Use `profiles` for a private profile
+  directory. Its JSON report includes the profile key and candidate selection.
+  Neither synchronous Python entry point provides deadline admission.
+* Both return an `axon.InferenceSession` with reusable, zero-filled input
+  and output arrays. `bind` retains the supplied arrays and returns the
+  session. Use plain, disjoint, aligned, C-contiguous 2-D NumPy arrays in the
+  exact model shapes with native FP32 dtype and a writable output.
+  `run(x)` overrides the input for one call. The next run overwrites the same
+  output object. Copy any result you need to keep.
+* Use the creating process and thread. Create a fresh session after a fork.
+  Preparation and execution release the GIL. Keep the arrays unchanged and
+  their storage valid throughout the call.
+
 ## What converts
 
 The default `axon_export.export` accepts one static packed 2-D FP32
@@ -285,15 +333,25 @@ invalid shapes, slices, operands, weights and unsupported exports.
   snapshots, fixed device endpoints, pinned host staging and `OperatorChain`.
   Use `--replay` for CUDA Graph capture. Check diagnostics for actual replay,
   captures and rewrites. Required replay fails if capture fails. `--fuse-linear-bias` requests an eligible
-  Lt bias epilogue. The activation remains separate on CUDA.
+  Lt bias epilogue. Combine it with `--fuse-mlp` to request an eligible FP32
+  ReLU epilogue. The MLP flag also permits single-use bias/ReLU and 64-column
+  residual/affine LayerNorm rewrites. `--single-wait` places pinned upload,
+  computation and download on one foreground stream with one final wait.
+  Capture covers compute only. Split transfers, Green Contexts and duplex
+  exclude this option.
   `--fuse-add-norm` applies to an adjacent single-use add and non-affine
   LayerNorm. `--blas-lt` requests an isolated multi-column X @ W.
   `--duplex` uses two equal panels for an even-row standalone X @ W.
   These last two options are mutually exclusive and exclude replay.
-* Attention uses `SplitAttention` with a complete host partition on CPU or a
-  resident GPU tail. `--host-tokens=N` adds a CPU prefix on CUDA. The default
-  is zero. The GPU returns partial summaries including the normalizer and
-  maximum. No ordinary graph rewrites apply to this mode.
+* For a constant right operand in an unbatched X @ W or X @ W.T,
+  `--fuse-cpu --cpu-panel 16` requests an AVX2/FMA tile up to 6×16.
+  `--fuse-cpu --cpu-panel 32` and `--fuse-cpu --cpu-panel 64` use up to
+  8×32 and 6×64 respectively. Both additionally require
+  `AXON_WITH_AVX512=ON` and AVX-512F at runtime. The model input and original product each need at
+  least two rows. The output width of the product must be divisible by the
+  panel width. A one-row tile setting is invalid. Each weight and orientation
+  shares one packed layout per engine. Check `cpu_panel` and
+  `packed_panel_bytes` to see the selected width and extra arena cost.
 * The default CPU mixed-graph arena and CUDA device budget are each 1 GiB.
   The default pin budget is 256 MiB. Adjust `Options` before loading.
   Use `--prepare-arena-bytes` (`Options::prepare_arena_limit` or
@@ -305,12 +363,55 @@ invalid shapes, slices, operands, weights and unsupported exports.
   budget too. For CUDA chains it covers the intermediates checked after
   construction, with device allocations separately bounded throughout.
   Attention reports its complete managed host payload including host K,V.
-  These limits exclude the serialized model, CPU weight snapshots, packed
-  copies, verification buffers, caller storage and opaque library allocations.
+  CPU panel storage counts toward the arena. These limits exclude the
+  serialized model, CPU weight snapshots, other packed weight copies,
+  verification buffers, caller storage and opaque library allocations.
   Keep additional headroom for preparation and use external resource limits
   when accepting large files. The format limits storage, not execution time.
 
+### Standalone attention
+
+The standard `SplitAttention` path runs on CPU or uses a resident GPU tail.
+On CUDA, `--host-tokens=N` adds a CPU prefix (default zero). The GPU returns
+partial summaries including the normalizer and maximum. For standalone
+unmasked AXIR attention with constant K/V and no CPU prefix, append one of
+these options to `axon_infer MODEL INPUT OUTPUT`.
+
+| Options | Execution |
+|---|---|
+| `--attention blocked` | AVX2 CPU, four queries per block |
+| `--attention vectorized` | AVX-512F/FMA CPU with `AXON_WITH_AVX512=ON`, 16 keys per vector and up to four queries at once |
+| `--device cuda:0 --attention batched` | Resident GPU, full score matrix and operator workspace |
+| `--device cuda:0 --attention fused` | Resident GPU, one 256-thread block per query |
+| `--device cuda:0 --attention warp` | Resident GPU, one 32-thread warp per query, K packed during upload |
+
+All except `batched` in this table require width 64 and 1–128 K/V tokens.
+Invalid device, ISA, prefix or shape combinations fail at preparation.
+The three GPU options support `--replay` after warmup. Capture covers compute
+only. The engine uploads K/V once, then each call uploads Q and downloads the output.
+Required capture failure rejects the plan. Attention excludes `--single-wait`,
+`--profile-cuda`, CPU fusion and isolated lanes. Queue workers exclude replay.
+
+For Q query rows, T K/V rows and P = 16 × ceil(T/16), the vectorized CPU
+payload is `64*(P+T) + 64*Q + 4*P` FP32 elements for K/V, output and scores.
+The vector exponential approximation and reduction order can affect rounding.
+For fused and warp GPU execution the managed device and peak pinned payloads
+are each `2*64*(Q+T)` FP32 elements. Steady pinned storage is `2*64*Q`.
+These counts exclude driver and context overhead. See the
+[kernel comparison](../benchmarks/inference/kernel-followup.ko.md).
+
 ### Verification and adaptive profiles
+
+`Session` surveys eligible CPU panels from 32 input rows and short CPU
+attention variants from four query rows. With an authorized idle GPU it
+can compare eligible resident variants with and without replay. A plan
+meeting the goal takes priority. For equally eligible latency candidates,
+both measurement windows must show no increase in misses, p50, p99 or
+amortized p50 and a lower p99 including amortized preparation cost.
+Inspect `candidates`, `selected` and `validation` in the Session report.
+`axon_infer_session --no-optimize` or `axon.prepare(..., optimize=False)`
+keeps the original candidate set, including eligible CPU rewrites and tiles.
+These measurements do not establish a worst-case deadline.
 
 By default, CPU fusion and CUDA candidates must pass two deterministic
 end-to-end probes against unfused CPU execution before use. Attention uses

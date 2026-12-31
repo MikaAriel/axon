@@ -3,6 +3,7 @@
 #include <axon/db/trace.hpp>
 
 #include <array>
+#include <cmath>
 #include <source_location>
 
 using namespace axon::db;
@@ -179,10 +180,30 @@ void postgres(Pool& pool) {
     }
     {
         auto c = pool.acquire();
+        // All binary widths, mixed key types, signed limits and a padded
+        // destination. Odd field lengths can misalign subsequent values.
+        const std::int64_t ids[]{-32768, INT32_MAX, INT64_MIN, 32767, INT32_MIN, INT64_MAX};
+        auto mixed = c.prepare(
+            "SELECT * FROM (VALUES "
+            "('-32768'::int2,2147483647::int4,'-9223372036854775808'::int8,"
+            "'-0'::real,-7.125::float8,-123::int2,42::int4,-1234567890123::int8),"
+            "(32767::int2,'-2147483648'::int4,9223372036854775807::int8,"
+            "0.5::real,0.25::float8,99::int2,-9::int4,1234567890123::int8)"
+            ") src ORDER BY 1");
+        std::array<float, 14> padded{};
+        padded.fill(79);
+        mixed.read_into({padded, 2, 5, 7, ids});
+        check(padded[0] == 0 && std::signbit(padded[0]) && padded[1] == -7.125f);
+        check(padded[2] == -123 && padded[3] == 42 && padded[4] == float(-1234567890123LL));
+        check(padded[7] == .5f && padded[8] == .25f && padded[9] == 99 && padded[10] == -9);
+        check(padded[11] == float(1234567890123LL));
+        for (int i : {5, 6, 12, 13}) check(padded[i] == 79);
         auto empty = c.prepare("SELECT cardinality(:ids::bigint[])");
         empty.read_into({values, 1, 1}, {{"ids", pg_int8_array({})}});
         check(values[0] == 0);
         for (auto sql : {"SELECT 'NaN'::real", "SELECT 'Infinity'::float8", "SELECT 1::numeric",
+                         "SELECT NULL::int2", "SELECT NULL::int4", "SELECT NULL::int8",
+                         "SELECT NULL::real", "SELECT NULL::float8", "SELECT 1e80::float8",
                          "SELECT 10/(3-i) FROM generate_series(1,3) i"}) {
             auto invalid = c.prepare(sql);
             fails<Error>([&] { invalid.read_into({values, 1, 1}); });

@@ -10,6 +10,7 @@
 #include <cmath>
 #include <complex>
 #include <cstdint>
+#include <cstring>
 #include <iostream>
 #include <limits>
 #include <random>
@@ -215,6 +216,40 @@ void scalar_suite(bool large) {
             scalar_case<T>(op, 0, n, 0);
 }
 
+bool gemv_pairs(size_t m, size_t k, size_t pad) {
+    auto shape = axon::numeric_options(AXON_NUMERIC_MATMUL, 32, 1);
+    shape.m = m;
+    shape.k = k;
+    shape.lda = k + pad;
+    shape.ldb = 1;
+    const auto control = axon::detail::bind_numeric_kernel(shape);
+    const auto trial = axon::detail::gemv_pairs_kernel(shape);
+    if (!trial.run) {
+        std::cerr << "AVX2/FMA pair candidate unavailable\n";
+        return false;
+    }
+    std::minstd_rand random(114);
+    std::vector<float> a((m - 1) * shape.lda + k), b(k), out(m), reference(m);
+    auto sample = [&] { return (int(random() % 4097) - 2048) / 1234.f; };
+    std::ranges::generate(a, sample);
+    std::ranges::generate(b, sample);
+    control.run(shape, nullptr, a.data(), b.data(), reference.data());
+    pairs([&] { std::ranges::fill(out, std::numeric_limits<float>::quiet_NaN()); },
+          [&](int mode) {
+              (mode ? trial : control).run(shape, nullptr, a.data(), b.data(), out.data());
+              return AXON_OK;
+          },
+          [&] {
+              if (std::memcmp(out.data(), reference.data(), m * sizeof(float)))
+                  throw std::runtime_error("GEMV candidate changed the reference bits");
+          },
+          [&](int mode) {
+              std::cout << "gemv,32," << m << ",1," << k << ',' << shape.lda << ','
+                        << (mode ? trial : control).name;
+          }, "trial");
+    return true;
+}
+
 template<Real T>
 bool wide_matrices(size_t m, size_t n, size_t k) {
     auto shape = axon::numeric_options(AXON_NUMERIC_MATMUL, 8 * sizeof(T), n);
@@ -271,6 +306,14 @@ void run() {
 int main(int argc, char** argv) {
     if (argc != 1) {
         const std::string_view mode = argv[1];
+        if (argc == 2 && mode == "--gemv-pairs") {
+            std::cout << "op,bits,m,n,k,lda,path,pair,mode,ns\n";
+            for (size_t m : {2, 7, 32, 513, 1024})
+                for (size_t k : {33, 65, 96, 128, 129, 192, 257, 513})
+                    for (size_t pad : {0, 3})
+                        if (!gemv_pairs(m, k, pad)) return 77;
+            return 0;
+        }
         if (argc == 2 && mode == "--wide") {
             std::cout << "op,bits,m,n,k,comparison,path,pair,mode,ns\n";
             for (size_t n : {63, 64, 65, 127, 128, 129}) {
@@ -281,7 +324,7 @@ int main(int argc, char** argv) {
             return wide_matrices<float>(37, 67, 113) && wide_matrices<double>(37, 67, 113) ? 0 : 77;
         }
         if (argc != 2 || (mode != "--scalar" && mode != "--scalar-large")) {
-            std::cerr << "usage: axon_numeric_bench [--scalar|--scalar-large|--wide]\n";
+            std::cerr << "usage: axon_numeric_bench [--scalar|--scalar-large|--wide|--gemv-pairs]\n";
             return 2;
         }
         std::cout << "op,bits,m,n,k,comparison,path,pair,mode,ns\n";

@@ -48,7 +48,7 @@ jobs:
         run: |
           cmake --preset inference -B build -DBUILD_TESTING=ON \
             -DAXON_WITH_HETEROGENEOUS=${{ matrix.python }} -DAXON_WITH_FABRIC=${{ matrix.python }} \
-            -DAXON_TEST_TORCH_EXPORT=${{ matrix.python }} \
+            -DAXON_BENCH_METAL=${{ matrix.python }} -DAXON_TEST_TORCH_EXPORT=${{ matrix.python }} \
             -DAXON_WITH_ADAPTIVE=${{ matrix.python }} \
             -DAXON_WITH_LOCAL=${{ matrix.local }} -DAXON_WITH_PYTHON=${{ matrix.python }} \
             -DPython3_EXECUTABLE="$(command -v python)"
@@ -67,6 +67,12 @@ jobs:
           python -B benchmarks/inference/verify_arrival_matrix.py
           python -B benchmarks/inference/verify_arrival_matrix.py benchmarks/inference/arrivals-matrix-20261229.json
           python -B benchmarks/inference/verify_total.py
+          python -B benchmarks/inference/metal_report.py --html build/metal.html
+          python -B benchmarks/inference/test_metal_report.py
+          python -B benchmarks/inference/test_metal_compare.py
+          python -B benchmarks/inference/optimized_report.py
+          python -B benchmarks/inference/optimized_report.py --kernels
+          PYTHONPATH="$prefix/lib:$prefix/share/axon" python -B tests/python_inference_test.py
           python -B benchmarks/inference/run_arrival_matrix.py fixture build/arrival-fixture
           python -B benchmarks/inference/run_arrival_matrix.py run build/arrival-fixture --binary "$prefix/bin/axon_infer_session" --out build/arrival-cpu --samples 16
           python -B benchmarks/inference/verify.py
@@ -205,14 +211,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: ARMv6 compile and link only
+          - name: ARMv6 link and ARMv7 QEMU math
             cpu: armv6
             triplet: arm-linux-gnueabihf
-            extra: ""
           - name: AArch64 cross build and QEMU math
             cpu: aarch64
             triplet: aarch64-linux-gnu
-            extra: qemu-user
     steps:
       - uses: actions/checkout@v7
         with:
@@ -220,7 +224,32 @@ jobs:
       - name: Install cross compiler
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y g++-${{ matrix.triplet }} ${{ matrix.extra }}
+          sudo apt-get install --no-install-recommends -y g++-${{ matrix.triplet }} qemu-user clang-18
+      - name: Check Clang NEON intrinsics and execute both precisions under QEMU
+        run: |
+          triplet=${{ matrix.triplet }}
+          sys=/usr/"$triplet"
+          gcc=/usr/lib/gcc-cross/"$triplet"/13
+          if [[ "${{ matrix.cpu }}" == armv6 ]]; then
+            # ARMv6 has no NEON. Exercise the adjacent ARMv7 hard-float target.
+            flags=(-mcpu=cortex-a7 -marm -mfpu=neon-vfpv4 -mfloat-abi=hard)
+            emu=(qemu-arm -cpu cortex-a7)
+          else
+            flags=(-mcpu=cortex-a53)
+            emu=(qemu-aarch64 -cpu cortex-a53)
+          fi
+          args=(--target="$triplet" --gcc-install-dir="$gcc" -nostdinc++
+                -isystem "$sys/include/c++/13" -isystem "$sys/include/c++/13/$triplet"
+                -isystem "$sys/include" -std=c++23 -O3 -DNDEBUG -fPIC -Iinclude
+                -fno-fast-math -ffp-contract=off "${flags[@]}")
+          for unit in math matmul fft; do
+            clang++-18 "${args[@]}" -c "src/$unit.cpp" -o "$unit.o"
+          done
+          for unit in matmul fft; do
+            clang++-18 "${args[@]}" -c "tests/${unit}_test.cpp" -o test.o
+            "$triplet-g++" test.o math.o matmul.o fft.o -latomic -o "clang-$unit"
+            "${emu[@]}" -L "$sys" "./clang-$unit"
+          done
       - name: Compile and link targets and installed SDK
         run: |
           if [[ "${{ matrix.cpu }}" == armv6 ]]; then

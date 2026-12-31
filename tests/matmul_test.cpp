@@ -7,6 +7,8 @@
 #include <cfenv>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
+#include <random>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
@@ -334,6 +336,87 @@ void check_large_gemm(auto multiply) {
 #endif
 }
 
+void check_gemv_pairs() {
+    using namespace axon::detail;
+    axon_numeric_options s = AXON_NUMERIC_OPTIONS_INIT;
+    s.op = AXON_NUMERIC_MATMUL;
+    s.precision = 32;
+    s.n = s.ldb = 1;
+    s.m = 7;
+    s.k = s.lda = 33;
+    const auto reference = bind_numeric_kernel(s);
+    const bool supported = reference.name == "gemv_avx2_fma"sv;
+    NumericKernel invalid;
+    check(!axon_bind_gemv_pairs_kernel(s, invalid, 1), "GEMV accepted wrong ABI size");
+    auto reject = [&](auto modify) {
+        auto shape = s;
+        modify(shape);
+        check(!gemv_pairs_kernel(shape).run, "unsupported GEMV trial");
+    };
+    reject([](auto& x) { x.abi_version = 2; });
+    reject([](auto& x) { x.precision = 64; });
+    reject([](auto& x) { x.m = 1; });
+    reject([](auto& x) { x.n = x.ldb = 2; });
+    reject([](auto& x) { x.ldb = 2; });
+    reject([](auto& x) { x.lda = x.k - 1; });
+    reject([](auto& x) { x.lda = UINT64_MAX; });
+    reject([](auto& x) { x.op = AXON_NUMERIC_FFT; });
+    reject([](auto& x) { x.kernel = AXON_MATH_KERNEL_AVX2; });
+    reject([](auto& x) { x.kernel = AXON_MATH_KERNEL_BASELINE; });
+    for (size_t k : {1, 16, 31, 32, 34, 63, 64, 127, 255, 256, 512, 1024})
+        reject([k](auto& x) { x.k = x.lda = k; });
+    reject([](auto& x) { x.k = 513; x.lda = 520; });
+    check(bool(gemv_pairs_kernel(s).run) == supported, "GEMV capability mismatch");
+    if (!supported) return;
+
+    // The two inputs may alias. Guard every last valid byte and compare
+    // the full bit pattern, including signed zero and cancellation.
+    std::mt19937 random(0x48e1);
+    auto value = [&] {
+        return std::ldexp(float(int(random() % 65537) - 32768), int(random() % 51) - 40);
+    };
+    for (size_t m : {2, 3, 6, 17}) {
+        for (size_t k : {33, 65, 96, 97, 128, 129, 192, 257, 480, 512, 513, 1025}) {
+            for (size_t pad : {0, 1, 3, 8}) {
+                s.m = m;
+                s.k = k;
+                s.lda = k + pad;
+                const auto trial = gemv_pairs_kernel(s);
+                if (k >= 512 && s.lda % 8 == 0) {
+                    check(!trial.run, "GEMV pointer-dependent head escaped");
+                    continue;
+                }
+                check(trial.run && trial.fused && trial.name == "gemv_pairs_avx2_fma"sv,
+                      "missing FP32 GEMV trial");
+                const size_t span = (m - 1) * s.lda + k;
+                Guarded<float> a(span), b(k), out(m + 1);
+                std::generate_n(a.data, span, value);
+                std::generate_n(b.data, k, value);
+                std::vector<float> expected(m);
+                auto compare_bits = [&](const float* vector) {
+                    out.data[0] = -123.f;
+                    std::fill_n(out.data + 1, m, std::numeric_limits<float>::quiet_NaN());
+                    bind_numeric_kernel(s).run(s, nullptr, a.data, vector, expected.data());
+                    trial.run(s, nullptr, a.data, vector, out.data + 1);
+                    check(out.data[0] == -123.f, "GEMV overwrote prefix");
+                    check(!std::memcmp(expected.data(), out.data + 1, m * sizeof(float)),
+                          "GEMV reduction tree changed");
+                };
+                compare_bits(b.data);
+                compare_bits(a.data + span - k);
+                for (size_t i = 0; i < span; ++i) a.data[i] = i % 2 ? -0.f : 0.f;
+                compare_bits(b.data);
+                std::fill_n(b.data, k, 1.f);
+                a.data[0] = std::numeric_limits<float>::quiet_NaN();
+                a.data[s.lda + k - 1] = -std::numeric_limits<float>::infinity();
+                trial.run(s, nullptr, a.data, b.data, out.data + 1);
+                check(std::isnan(out.data[1]) && std::isinf(out.data[2]) && out.data[2] < 0,
+                      "GEMV nonfinite propagation");
+            }
+        }
+    }
+}
+
 template<class T>
 bool check_wide() {
     using namespace axon::detail;
@@ -563,6 +646,7 @@ void exercise(auto multiply, auto path) {
 int main() {
     exercise<float>(axon_math_matmul_f32_v1, axon_math_matmul_path_f32_v1);
     exercise<double>(axon_math_matmul_f64_v1, axon_math_matmul_path_f64_v1);
+    check_gemv_pairs();
     const bool wide = check_wide<float>();
     check(wide == check_wide<double>(), "inconsistent AVX-512 availability");
     std::cout << "PASS matmul f32=" << axon_math_matmul_path_f32_v1(8, 16, 8, 0)

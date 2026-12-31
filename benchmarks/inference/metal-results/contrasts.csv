@@ -1,0 +1,5 @@
+platform,base,conditions,shorter_to_1024,shorter_p50,no_worse_p99_in_all_pairs
+cpu,eager,12,12,7,7
+cpu,ort,12,11,6,5
+cuda,eager,12,12,10,10
+cuda,graph,12,12,0,0

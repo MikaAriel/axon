@@ -3,6 +3,7 @@
 #include <libpq-fe.h>
 
 #include <bit>
+#include <cstring>
 #include <cerrno>
 #include <exception>
 #include <climits>
@@ -195,8 +196,23 @@ template <class T> T binary(PGresult* r, int column) {
     using Word = std::conditional_t<sizeof(T) == 8, std::uint64_t,
                     std::conditional_t<sizeof(T) == 4, std::uint32_t, std::uint16_t>>;
     Word bits{};
-    for (std::size_t i = 0; i < sizeof(T); ++i)
-        bits = static_cast<Word>((bits << 8) | p[i]);
+    // PQgetvalue may point at any byte boundary. A fixed-size memcpy
+    // allows a single unaligned load on targets that support it.
+    static_assert(sizeof(Word) == sizeof(T));
+#if defined(AXON_WITH_PG_BYTESWAP) && AXON_WITH_PG_BYTESWAP
+    if constexpr (std::endian::native == std::endian::big) {
+        std::memcpy(&bits, p, sizeof bits);
+#if defined(__cpp_lib_byteswap) && __cpp_lib_byteswap >= 202110L
+    } else if constexpr (std::endian::native == std::endian::little) {
+        std::memcpy(&bits, p, sizeof bits);
+        bits = std::byteswap(bits);
+#endif
+    } else
+#endif
+    {
+        for (std::size_t i = 0; i < sizeof(T); ++i)
+            bits = static_cast<Word>((bits << 8) | p[i]);
+    }
     return std::bit_cast<T>(bits);
 }
 

@@ -25,9 +25,11 @@ struct Engine {
         : spec(std::move(s)),
           session(spec.example.empty() ? inference::Session::prepare(spec.model, spec.goal)
                                        : inference::Session::prepare(spec.model, spec.example, spec.goal)),
-          store(spec.sink, spec.limits), input(session.input().size()), output(session.output().size()) {}
+          store(spec.sink, spec.limits), input(session.input().size()),
+          output(session.queued() ? 0 : session.output().size()) {}
 
-    std::optional<State> compute(const context& ctx, CycleResult& r) {
+    std::optional<State> compute(const context& ctx, CycleResult& r,
+                                 std::optional<inference::ResultLease>& lease) {
         trace::Timer timer(Stage::inference);
         if (!session.queued()) {
             r.session_sequence = ++sequence;
@@ -50,11 +52,11 @@ struct Engine {
                 if (done->uncertain) return State::uncertain;
                 if (done->late || done->delivery_late) return State::expired;
                 if (!done->outcome) return State::inference_error;
-                std::ranges::copy(done->outcome->values(), output.begin());
+                lease.emplace(std::move(*done->outcome));
                 break;
             }
         }
-        r.output_bytes = output.size()*sizeof(float);
+        r.output_bytes = lease ? lease->values().size_bytes() : output.size()*sizeof(float);
         return std::nullopt;
     }
 
@@ -75,13 +77,17 @@ struct Engine {
             }
             if (stopped()) return stop_reason();
             failure = State::inference_error;
-            const auto computed = compute(ctx, r);
-            if (computed) return *computed;
+            // The queued service owns the output. Encode into an owning
+            // record before releasing the lease, including on exceptions.
+            std::optional<inference::ResultLease> lease;
+            if (const auto computed = compute(ctx, r, lease)) return *computed;
             if (stopped()) return stop_reason();
-            if (!std::ranges::all_of(output, [](float x) { return std::isfinite(x); }))
+            const auto values = lease ? lease->values() : std::span<const float>(output);
+            if (!std::ranges::all_of(values, [](float x) { return std::isfinite(x); }))
                 return State::invalid;
             failure = State::invalid;
-            ResultRecord result = spec.encode(cycle, output);
+            ResultRecord result = spec.encode(cycle, values);
+            lease.reset();
             r.payload_bytes = result.payload.size();
             if (!spec.current(cycle)) return State::stale;
             if (stopped()) return stop_reason();

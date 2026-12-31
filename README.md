@@ -27,6 +27,7 @@
   <a href="#python과-numpy-연동">Python</a> ·
   <a href="#라이브러리-구조">라이브러리 구조</a> ·
   <a href="#axon-inference">모델 추론</a> ·
+  <a href="#베어메탈에서-pytorch와-비교">실측 결과</a> ·
   <a href="#자동-설정과-실행-중-감시">자동 설정</a> ·
   <a href="#메모리-구조와-명령-순서">메모리와 실행 순서</a> ·
   <a href="#cuda-데이터-이동">CUDA</a> ·
@@ -261,9 +262,12 @@ for weights in ((1, 2, 3), (3, 2, 1)):
 
 **고정된 FP32 모델을 한 번 준비하고 입력만 바꿔 실행합니다.** GPU가 없는 Linux 장비에서는 `inference` 프리셋으로 CPU 추론 SDK를 설치해 시작할 수 있습니다. PyTorch 모델은 변환 환경에서 AXIR로 내보냅니다. 추론 호스트에는 Python과 PyTorch가 필요 없습니다. C++ 실행 파일은 학습을 수행하지 않습니다.
 
+[CPU·CUDA 커널 비교와 적용 조건](docs/isa-qualification.ko.md)에서 AVX2 행렬·벡터 곱과 CUDA 행 연산 7개의 선택 방법을 설명합니다. [DB 재현 시험](benchmarks/db/isa/README.md)에는 스냅샷 복사와 PostgreSQL 읽기 전체의 결과가 있습니다.
+
 | 가지고 있는 모델 | 시작점 | 준비하는 자원 |
 |---|---|---|
 | 정적 PyTorch 모델 | [`torch.export` → AXIR v1](docs/inference.md#what-converts) · [고차원 중간 텐서](docs/inference.md#packed-tensor-graphs) | 변환기가 가중치와 연산을 저장합니다. 로더는 버전·형상·자료형·stride를 검사하고 가중치가 포함된 페이로드의 SHA-256을 확인합니다. |
+| Python에서 AXIR 반복 실행 | [설치와 NumPy 바인딩](docs/inference-optimized.ko.md) · `axon.prepare`, `axon.load_cpu`, `bind`, `run` | `prepare`는 후보를 측정합니다. `load_cpu`는 측정을 생략하고 단일 CPU 엔진과 입출력 배열을 재사용합니다. |
 | AXIR 파일과 예시 입력 또는 형상 | [`axon::prepare`](#자동-설정과-실행-중-감시) · [`Session::prepare`](include/axon/inference_session.hpp) · [`axon_infer_session`](docs/inference-session.ko.md) | 장치와 부하에 맞춰 실행 계획을 비교하고 가중치, 중간 버퍼와 요청 슬롯을 확보합니다. |
 | 실행 설정을 직접 정한 AXIR | [`Engine::load`](include/axon/inference.hpp) · [`axon_infer`](docs/inference.md#c-api) | CPU 또는 지정 CUDA 장치에서 같은 실행 계획과 메모리를 반복 사용합니다. |
 | 신뢰하는 TensorRT 10 엔진과 SHA-256 | [`TensorRTSlot::load`](include/axon/inference_tensorrt.hpp) · [`axon_infer_trt`](docs/inference-tensorrt.ko.md) | 별도 모듈에서 입력·출력 주소, 실행 컨텍스트, 스트림과 작업 공간을 고정합니다. |
@@ -438,6 +442,326 @@ run_axon_periodic_demo qualify && run_axon_periodic_demo auto
 **측정값은 시험한 장비와 부하에서만 유효합니다.** 최악 실행 시간(WCET)을 증명하거나 무제한 경쟁과 장치 오류에서 하드 실시간성을 보장하지 않습니다.
 
 </details>
+
+### 베어메탈에서 PyTorch와 비교
+
+**입력 모양과 실행 방식에 따라 가장 빠른 경로가 달랐습니다.** 2026-12-31에 Xeon w3-2423, RTX PRO 4000 Blackwell, RTX A4000에서 같은 FP32 입력을 사용했습니다. 매 요청마다 호스트에서 출력 전체를 FP64로 더할 때까지 쟀습니다. 다음은 [2차 커널 시험](benchmarks/inference/kernel-followup.ko.md)의 요청당 **p50 / p99**입니다. 단위는 µs이며 작은 값이 빠릅니다.
+
+| 모델과 장치 | PyTorch | AXON 기존 | AXON 신규 |
+|---|---:|---:|---:|
+| Attention 32×64 · Xeon 1스레드 | eager 33.34 / 39.09 | AVX2 23.05 / 25.35 | **AVX-512 6.82 / 6.91** |
+| MLP 8×64 · Python 1스레드 | eager 27.81 / 32.45 | `prepare` 7.89 / 8.49 | **`load_cpu` 7.38 / 7.92** |
+| MNIST 배치 32 · Xeon 1스레드 | eager 138.19 / 165.14 | **32열 83.47 / 96.49** | 64열 83.76 / 98.06 |
+| MNIST 배치 128 · Xeon 1스레드 | eager 409.33 / 483.04 | 32열 340.17 / 403.64 | 64열 348.04 / 402.82 |
+| MNIST 배치 32 · Xeon 4스레드 | eager 77.00 / 100.28 | 32열 **27.06** / 47.37 | 64열 35.62 / **43.48** |
+| MNIST 배치 128 · Xeon 4스레드 | eager 187.30 / 229.06 | **32열 102.42 / 114.04** | 64열 102.60 / 114.95 |
+| Attention 32×64 · RTX PRO 4000 | Graph 35.87 / 39.48 | **융합 그래프 17.42 / 23.17** | warp 그래프 19.66 / 28.23 |
+| Attention 32×64 · RTX A4000 | Graph 40.04 / 49.06 | **융합 그래프 29.75 / 38.43** | warp 그래프 29.93 / 38.61 |
+
+- **짧은 Attention**은 고정 K/V, 폭 64, 64토큰, 질의 32개입니다. CPU에서 K를 16토큰 단위로 재배열하고 V를 네 질의가 공유해 eager 대비 p50의 대응 시간비가 **4.89배**였습니다. 95% 구간은 4.31~4.98배입니다. ONNX Runtime(ORT)은 12.79 / 15.93µs였습니다. 이 입력에서 두 GPU를 각각 허용한 `Session`은 모두 CPU AVX-512를 골랐습니다.
+- **Python 앱**에서 [`axon.load_cpu(model, fuse=True)`](docs/inference-optimized.ko.md)는 자동 탐색을 생략합니다. 이 MLP에서 시작부터 첫 소비까지 `prepare` 367.53ms, `load_cpu` 323.22ms, ORT 277.63ms였습니다. 두 AXON 호출의 반복 p50 시간비 구간은 0.98~1.15배로 우위가 불확실합니다.
+- **CPU 배치와 GPU 커널**은 실제 형상으로 비교하세요. MNIST 배치 128·1스레드에서 ORT는 334.93 / 389.51µs로 두 패널보다 빨랐습니다. 4스레드에서 32열 패널은 초당 9,542건을 처리했지만 관측 최대 지연은 1.85ms였습니다. GPU의 새 warp 경로도 256스레드 융합 경로를 일괄 대체할 근거가 없었습니다.
+
+<details>
+<summary>2차 추론 시험 전체 8개 조건과 37개 경로 · 준비, 첫 결과, p50·p95·p99·최대, 처리량과 메모리</summary>
+
+[실행 조건과 재현](benchmarks/inference/kernel-followup.ko.md) · [경로별 CSV](benchmarks/inference/kernel-results/inference.csv) · [대응 비교와 95% 구간](benchmarks/inference/kernel-results/pairs.csv) · [프로세스 기록과 주기 검증](benchmarks/inference/kernel-results/measurements.json.gz) · [SHA-256](benchmarks/inference/kernel-results/measurements.sha256)
+
+- 각 경로를 새 프로세스로 10회 실행하고 라운드마다 순서를 뒤집었습니다. 370개 프로세스에서 각각 입력 32개를 순환해 4,096건을 처리하고 100회 더 예열한 다음 2,000건씩, **총 740,000건**의 지연을 측정했습니다. 표의 분위수는 프로세스별 분위수의 중앙값입니다. 시간비는 같은 라운드끼리 나눈 값의 중앙값입니다.
+- 준비 열은 작업자 내부의 모델 준비 구간입니다. PyTorch 모듈 로딩은 이 구간보다 앞섭니다. 시작 비용을 비교하려면 프로세스 실행부터 첫 출력 소비까지인 첫 결과 열을 보세요. 파일 변환은 별도입니다. 처리량은 1,024번째부터 4,096번째까지의 구간이며 한 배치가 한 요청입니다.
+- RSS는 프로세스 최고치, VRAM은 NVML 50ms 간격의 관측 최고치입니다. 짧은 할당은 놓칠 수 있습니다. CPU 시험과 GPU 제어 스레드를 다른 논리 CPU에 배치했고 일부 시간대는 겹쳤습니다. 두 GPU는 순차 사용했습니다.
+- `native-python`은 `axon.prepare`, `fixed-python`은 `axon.load_cpu`, `bridge`는 실험용 ctypes 바인딩입니다. GPU에서 `graph`는 PyTorch CUDA Graph입니다. AXON `dense`와 `warp`는 질의당 각각 256·32스레드를 사용합니다. `-replay`는 계산 그래프 재생을 뜻합니다.
+
+**Attention 32×64 · CPU 1스레드**
+
+| 실행 경로 | 준비 ms | 첫 결과 ms | p50 µs | p95 µs | p99 µs | 최대 µs | 요청/s | RSS MiB | VRAM MiB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `eager` | 6.43 | 2,222.06 | 33.34 | 36.99 | 39.09 | 62.89 | 29,264 | 743 | — |
+| `ort` | 46.05 | 281.70 | 12.79 | 15.32 | 15.93 | 36.72 | 74,770 | 75 | — |
+| `blocked` | 1.37 | 45.11 | 23.05 | 23.69 | 25.35 | 81.93 | 43,128 | 188 | — |
+| `vectorized` | 1.34 | 45.48 | 6.82 | 6.86 | 6.91 | 26.37 | 146,297 | 188 | — |
+
+**MLP 8×64 · CPU 1스레드**
+
+| 실행 경로 | 준비 ms | 첫 결과 ms | p50 µs | p95 µs | p99 µs | 최대 µs | 요청/s | RSS MiB | VRAM MiB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `eager` | 7.21 | 2,161.51 | 27.81 | 31.63 | 32.45 | 106.99 | 35,404 | 740 | — |
+| `ort` | 46.11 | 277.63 | 11.49 | 13.09 | 13.62 | 35.03 | 87,420 | 75 | — |
+| `bridge` | 50.05 | 288.58 | 11.12 | 11.67 | 12.59 | 39.04 | 89,976 | 221 | — |
+| `native-python` | 136.50 | 367.53 | 7.89 | 8.26 | 8.49 | 41.65 | 130,699 | 229 | — |
+| `fixed-python` | 94.56 | 323.22 | 7.38 | 7.70 | 7.92 | 49.08 | 135,141 | 228 | — |
+
+**MNIST B32 · CPU 1스레드**
+
+| 실행 경로 | 준비 ms | 첫 결과 ms | p50 µs | p95 µs | p99 µs | 최대 µs | 요청/s | RSS MiB | VRAM MiB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `eager` | 7.96 | 2,169.22 | 138.19 | 158.91 | 165.14 | 244.94 | 7,082 | 742 | — |
+| `ort` | 45.59 | 275.45 | 92.33 | 104.65 | 109.78 | 144.32 | 10,723 | 79 | — |
+| `panel32` | 4.76 | 49.49 | 83.47 | 95.05 | 96.49 | 138.92 | 11,703 | 195 | — |
+| `panel64` | 4.74 | 48.51 | 83.76 | 95.32 | 98.06 | 156.33 | 11,808 | 195 | — |
+
+**MNIST B32 · CPU 4스레드**
+
+| 실행 경로 | 준비 ms | 첫 결과 ms | p50 µs | p95 µs | p99 µs | 최대 µs | 요청/s | RSS MiB | VRAM MiB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `eager` | 20.87 | 2,107.02 | 77.00 | 89.33 | 100.28 | 158.85 | 12,791 | 738 | — |
+| `ort` | 50.73 | 307.46 | 49.83 | 56.56 | 62.28 | 95.55 | 19,704 | 79 | — |
+| `panel32` | 5.53 | 53.14 | 27.06 | 43.23 | 47.37 | 1,022.29 | 38,051 | 195 | — |
+| `panel64` | 5.63 | 51.22 | 35.62 | 40.03 | 43.48 | 273.18 | 28,459 | 195 | — |
+
+**MNIST B128 · CPU 1스레드**
+
+| 실행 경로 | 준비 ms | 첫 결과 ms | p50 µs | p95 µs | p99 µs | 최대 µs | 요청/s | RSS MiB | VRAM MiB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `eager` | 8.54 | 2,145.81 | 409.33 | 472.41 | 483.04 | 824.19 | 2,364 | 751 | — |
+| `ort` | 47.14 | 282.71 | 334.93 | 384.06 | 389.51 | 561.67 | 3,078 | 88 | — |
+| `panel32` | 7.29 | 57.94 | 340.17 | 393.88 | 403.64 | 575.57 | 2,960 | 204 | — |
+| `panel64` | 7.30 | 58.36 | 348.04 | 394.93 | 402.82 | 575.81 | 2,863 | 204 | — |
+
+**MNIST B128 · CPU 4스레드**
+
+| 실행 경로 | 준비 ms | 첫 결과 ms | p50 µs | p95 µs | p99 µs | 최대 µs | 요청/s | RSS MiB | VRAM MiB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `eager` | 20.58 | 2,107.35 | 187.30 | 203.70 | 229.06 | 373.47 | 5,289 | 752 | — |
+| `ort` | 51.29 | 310.42 | 150.61 | 156.38 | 181.84 | 382.39 | 6,584 | 88 | — |
+| `panel32` | 8.20 | 62.14 | 102.42 | 107.73 | 114.04 | 1,852.48 | 9,542 | 205 | — |
+| `panel64` | 8.37 | 62.24 | 102.60 | 108.96 | 114.95 | 2,163.92 | 9,554 | 205 | — |
+
+**Attention 32×64 · PRO 4000**
+
+| 실행 경로 | 준비 ms | 첫 결과 ms | p50 µs | p95 µs | p99 µs | 최대 µs | 요청/s | RSS MiB | VRAM MiB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `eager` | 302.58 | 3,011.00 | 109.25 | 138.90 | 143.91 | 872.02 | 8,868 | 1,262 | 344 |
+| `graph` | 816.76 | 3,038.13 | 35.87 | 36.97 | 39.48 | 637.43 | 27,138 | 1,275 | 416 |
+| `dense` | 176.31 | 225.94 | 23.51 | 24.08 | 24.53 | 622.01 | 43,210 | 361 | 228 |
+| `dense-replay` | 175.79 | 225.36 | 17.42 | 22.66 | 23.17 | 598.13 | 52,571 | 361 | 228 |
+| `warp` | 174.66 | 222.62 | 23.48 | 24.09 | 25.05 | 613.83 | 42,627 | 361 | 228 |
+| `warp-replay` | 174.80 | 223.38 | 19.66 | 27.74 | 28.23 | 579.86 | 43,454 | 361 | 228 |
+
+**Attention 32×64 · A4000**
+
+| 실행 경로 | 준비 ms | 첫 결과 ms | p50 µs | p95 µs | p99 µs | 최대 µs | 요청/s | RSS MiB | VRAM MiB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `eager` | 328.98 | 2,644.62 | 112.86 | 125.89 | 137.01 | 888.65 | 8,713 | 1,158 | 254 |
+| `graph` | 432.22 | 2,632.69 | 40.04 | 48.16 | 49.06 | 694.16 | 20,630 | 1,166 | 278 |
+| `dense` | 165.85 | 221.52 | 29.76 | 37.86 | 38.37 | 690.44 | 31,983 | 367 | 164 |
+| `dense-replay` | 158.30 | 210.01 | 29.75 | 37.90 | 38.43 | 670.70 | 31,819 | 367 | 164 |
+| `warp` | 159.92 | 213.52 | 29.93 | 38.09 | 38.53 | 630.95 | 31,613 | 367 | 164 |
+| `warp-replay` | 166.70 | 218.99 | 29.93 | 38.33 | 38.61 | 628.39 | 31,697 | 367 | 164 |
+
+</details>
+
+#### 마감 시간과 정확성
+
+[독립 도착 시험](benchmarks/inference/kernel-results/arrivals.csv)은 예정 시각부터 결과 소비 완료까지 셉니다. CPU에서 두 입력을 번갈아 1ms 주기로 보냈고 동시 요청은 최대 2개였습니다. 후보별 탐색 2회와 별도 검증 2회, 선정 후 최종 확인을 구분했습니다. 배경 부하는 없었습니다.
+
+| 마감 | 시험 | 정시 / 예정 | p99 | 최대 | 판정 |
+|---|---|---:|---:|---:|---|
+| 500µs | AVX-512 독립 검증 1 | 128 / 128 | 113.93µs | 116.19µs | 통과 |
+| 500µs | AVX-512 독립 검증 2 | 127 / 128 | 124.20µs | 723.76µs | 1건 지연으로 탈락 |
+| 500µs | AVX2 최종 확인 | 128 / 128 | 170.53µs | 171.88µs | 채택 |
+| 1µs | 전 후보 독립 검증 8구간 | 0 / 1,024 | 측정 불가 | 측정 불가 | 제출 전 기한 경과로 전부 거절 |
+
+빠른 반복 호출만으로 마감 준수를 판정할 수 없습니다. AVX2 최종 확인에서도 생산자가 예정 시각보다 늦게 깨어난 횟수는 128회, 최대 지각은 56.37µs였습니다. 마감 1µs에서 선택한 경로와 결과 파일은 없었습니다. 이 시험은 하드 실시간이나 최악 실행 시간을 보장하지 않습니다.
+
+- 모든 입력과 첫 입력 재사용 결과를 원소별 `atol=2e-5`, `rtol=1e-4`로 대조했습니다. MNIST 분류기의 기준 정답은 10,000개 중 9,709개였고 비교한 경로 사이의 top-1 불일치는 0건이었습니다. 별도 `--audit-order` 시험에서 CPU 6개 경로와 GPU별 4개 경로의 출력 소비 순서도 확인했습니다.
+- 상쇄가 큰 입력에서 초기 CPU·GPU Attention의 출력이 0.5312094에서 0.5로 달라졌습니다. 내적의 부분합을 8개로 맞춘 뒤 세 장치에서 0.5312094를 확인했습니다. [회귀 시험](tests/split_attention_test.cpp)에는 32·33·65·96·97토큰 경계, 마스크와 형상 거절, 비유한 입력, 오버플로 검사도 포함합니다. 수정 전 예비 자료는 표에서 제외했습니다.
+
+<details>
+<summary>1차 최적화 전체 10개 조건과 40개 경로 · 전송 대기, CUDA Graph, cuBLASLt, CPU 패널과 Python</summary>
+
+[1차 보고서](benchmarks/inference/optimized.ko.md) · [경로별 CSV](benchmarks/inference/optimized-results/inference.csv) · [쌍별 시간비](benchmarks/inference/optimized-results/pairs.csv) · [원자료](benchmarks/inference/optimized-results/measurements.json.gz)
+
+400개 프로세스에서 2차와 별도로 실행했습니다. 두 실험 각각에서 기준과 변경 경로를 다시 측정했습니다. RTX PRO 4000의 8×64 MLP에서 입력과 출력 각각 2,048바이트를 그대로 전송하면서 같은 스트림에 H2D, 계산, D2H를 순서대로 제출해 한 번만 기다렸습니다. p50이 51.13→19.43µs로 줄었고 같은 시험의 PyTorch CUDA Graph는 35.19µs였습니다. RTX A4000에서는 cuBLASLt 결합 경로가 16.37µs를 기록했습니다.
+
+Attention은 준비 시 K/V 32,768바이트를 GPU에 한 번 올립니다. 질의와 결과 각각 8,192바이트의 전송은 매 호출에 남습니다. GPU 계산만 캡처한 융합 그래프의 p50은 PRO 4000에서 기존 293.21→17.47µs, A4000에서 346.24→30.74µs였습니다. 전용 버퍼와 [메모리 계산식](docs/inference-optimized.ko.md)을 참고하세요. 표의 단위와 집계 방식은 2차와 같습니다.
+
+**MLP 8×64 · CPU 1스레드**
+
+| 실행 경로 | 준비 ms | 첫 결과 ms | p50 µs | p95 µs | p99 µs | 최대 µs | 요청/s | RSS MiB | VRAM MiB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `ort` | 46.48 | 272.38 | 10.94 | 12.97 | 13.67 | 46.29 | 88,890 | 75 | — |
+| `bridge` | 49.72 | 279.63 | 11.27 | 11.78 | 12.92 | 46.41 | 89,343 | 221 | — |
+| `native-python` | 135.82 | 369.10 | 7.50 | 7.82 | 8.03 | 39.02 | 133,137 | 229 | — |
+
+**Attention 32×64 · CPU 1스레드**
+
+| 실행 경로 | 준비 ms | 첫 결과 ms | p50 µs | p95 µs | p99 µs | 최대 µs | 요청/s | RSS MiB | VRAM MiB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `ort` | 46.01 | 274.22 | 12.82 | 15.35 | 16.12 | 49.56 | 74,675 | 75 | — |
+| `axon` | 1.40 | 44.23 | 45.18 | 50.86 | 52.21 | 84.89 | 21,653 | 188 | — |
+| `blocked` | 1.34 | 44.03 | 23.32 | 23.93 | 25.70 | 38.29 | 42,612 | 188 | — |
+
+**MNIST B32 · CPU 1스레드**
+
+| 실행 경로 | 준비 ms | 첫 결과 ms | p50 µs | p95 µs | p99 µs | 최대 µs | 요청/s | RSS MiB | VRAM MiB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `ort` | 47.87 | 280.42 | 92.24 | 104.10 | 106.84 | 150.52 | 10,702 | 79 | — |
+| `fused` | 5.50 | 50.69 | 232.27 | 266.71 | 269.64 | 318.83 | 4,236 | 195 | — |
+| `panel16` | 4.94 | 50.20 | 177.91 | 203.14 | 206.83 | 249.57 | 5,555 | 195 | — |
+| `panel32` | 4.88 | 49.57 | 83.30 | 94.65 | 95.21 | 151.69 | 11,755 | 195 | — |
+
+**MNIST B32 · CPU 4스레드**
+
+| 실행 경로 | 준비 ms | 첫 결과 ms | p50 µs | p95 µs | p99 µs | 최대 µs | 요청/s | RSS MiB | VRAM MiB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `ort` | 52.34 | 320.22 | 49.90 | 55.24 | 62.76 | 1,907.32 | 19,792 | 79 | — |
+| `fused` | 6.55 | 57.28 | 71.54 | 77.72 | 85.29 | 304.78 | 13,943 | 195 | — |
+| `panel16` | 6.02 | 55.14 | 78.78 | 85.99 | 94.28 | 301.99 | 12,578 | 195 | — |
+| `panel32` | 5.65 | 55.61 | 25.16 | 29.73 | 33.88 | 1,192.36 | 38,432 | 195 | — |
+
+**MNIST B128 · CPU 1스레드**
+
+| 실행 경로 | 준비 ms | 첫 결과 ms | p50 µs | p95 µs | p99 µs | 최대 µs | 요청/s | RSS MiB | VRAM MiB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `ort` | 51.96 | 306.35 | 342.74 | 386.91 | 398.16 | 505.82 | 2,829 | 88 | — |
+| `fused` | 9.60 | 64.64 | 946.48 | 1,078.63 | 1,093.72 | 1,360.86 | 1,036 | 204 | — |
+| `panel16` | 9.19 | 62.72 | 664.81 | 756.79 | 769.40 | 973.33 | 1,440 | 204 | — |
+| `panel32` | 7.42 | 62.68 | 349.56 | 398.05 | 407.41 | 632.03 | 2,754 | 204 | — |
+
+**MNIST B128 · CPU 4스레드**
+
+| 실행 경로 | 준비 ms | 첫 결과 ms | p50 µs | p95 µs | p99 µs | 최대 µs | 요청/s | RSS MiB | VRAM MiB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `ort` | 54.74 | 327.54 | 152.18 | 161.16 | 183.11 | 633.47 | 6,507 | 88 | — |
+| `fused` | 10.29 | 67.12 | 279.78 | 313.54 | 454.09 | 1,114.11 | 3,444 | 205 | — |
+| `panel16` | 9.99 | 65.23 | 216.08 | 238.82 | 336.49 | 7,366.01 | 4,498 | 205 | — |
+| `panel32` | 8.48 | 65.91 | 103.85 | 114.25 | 128.79 | 8,930.92 | 9,272 | 205 | — |
+
+**MLP 8×64 · PRO 4000**
+
+| 실행 경로 | 준비 ms | 첫 결과 ms | p50 µs | p95 µs | p99 µs | 최대 µs | 요청/s | RSS MiB | VRAM MiB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `graph` | 743.47 | 3,212.35 | 35.19 | 37.97 | 40.09 | 712.37 | 28,364 | 1,187 | 416 |
+| `replay` | 496.16 | 550.38 | 51.13 | 54.24 | 56.69 | 693.82 | 19,426 | 543 | 264 |
+| `single-replay` | 497.37 | 553.39 | 19.43 | 20.46 | 20.97 | 659.82 | 50,557 | 543 | 264 |
+| `mlp-replay` | 503.92 | 558.09 | 19.43 | 19.97 | 20.89 | 782.73 | 50,322 | 543 | 264 |
+| `lt-replay` | 491.19 | 545.77 | 19.44 | 20.45 | 20.54 | 641.24 | 51,012 | 538 | 228 |
+
+**Attention 32×64 · PRO 4000**
+
+| 실행 경로 | 준비 ms | 첫 결과 ms | p50 µs | p95 µs | p99 µs | 최대 µs | 요청/s | RSS MiB | VRAM MiB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `graph` | 801.11 | 2,915.48 | 35.88 | 37.02 | 39.45 | 691.98 | 27,204 | 1,275 | 416 |
+| `axon` | 448.35 | 499.45 | 293.21 | 356.20 | 369.56 | 970.49 | 3,319 | 542 | 264 |
+| `dense` | 165.23 | 214.68 | 23.54 | 23.98 | 25.45 | 549.15 | 42,359 | 360 | 228 |
+| `dense-replay` | 154.19 | 202.72 | 17.47 | 23.56 | 23.73 | 610.04 | 52,848 | 360 | 228 |
+
+**MLP 8×64 · A4000**
+
+| 실행 경로 | 준비 ms | 첫 결과 ms | p50 µs | p95 µs | p99 µs | 최대 µs | 요청/s | RSS MiB | VRAM MiB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `graph` | 417.39 | 2,555.30 | 29.72 | 37.53 | 37.89 | 627.19 | 32,504 | 1,129 | 278 |
+| `replay` | 243.90 | 298.34 | 85.56 | 90.78 | 92.58 | 718.88 | 12,354 | 487 | 200 |
+| `single-replay` | 243.68 | 298.20 | 24.56 | 24.69 | 25.70 | 705.67 | 40,293 | 487 | 200 |
+| `mlp-replay` | 223.98 | 273.54 | 24.56 | 24.68 | 25.63 | 702.68 | 40,310 | 487 | 200 |
+| `lt-replay` | 214.28 | 265.14 | 16.37 | 16.49 | 17.40 | 587.34 | 60,028 | 489 | 164 |
+
+**Attention 32×64 · A4000**
+
+| 실행 경로 | 준비 ms | 첫 결과 ms | p50 µs | p95 µs | p99 µs | 최대 µs | 요청/s | RSS MiB | VRAM MiB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `graph` | 432.82 | 2,559.23 | 47.90 | 48.25 | 50.06 | 674.43 | 20,642 | 1,166 | 278 |
+| `axon` | 224.70 | 279.77 | 346.24 | 354.26 | 373.49 | 1,082.73 | 2,856 | 484 | 200 |
+| `dense` | 167.45 | 222.40 | 30.32 | 37.80 | 38.70 | 630.64 | 31,349 | 367 | 164 |
+| `dense-replay` | 154.12 | 205.95 | 30.74 | 38.95 | 39.29 | 647.01 | 31,064 | 367 | 164 |
+
+</details>
+
+<details>
+<summary>TensorRT, 학습 입력, GPU 부하와 데이터베이스 시험</summary>
+
+**TensorRT**에서 [동일한 엔진을 직접 실행한 비교](benchmarks/inference/metal-results/tensorrt.csv)는 일관된 가속이 없었습니다. [전후 처리 시험](benchmarks/inference/trt_resident.md)은 ReLU → TensorRT → tanh → 호스트 소비까지 8회 예열 후 128쌍을 측정했습니다. 두 경로 모두 세 번 대기합니다. 중간 결과를 GPU에 유지한 경우 ResNet-18 배치 32의 논리 전송량은 58,186,752→19,395,584바이트로 줄었습니다. 실제 PCIe 카운터는 측정하지 않았습니다.
+
+| 장치 | MLP p50 µs | ResNet-18 배치 1 p50 ms | ResNet-18 배치 32 p50 ms |
+|---|---:|---:|---:|
+| RTX PRO 4000 | 29.06 → 25.91 | 0.701 → 0.672 | 8.565 → 7.093 |
+| RTX A4000 | 36.67 → 25.76 | 1.031 → 0.925 | 13.825 → 10.742 |
+
+[전체 지연표](benchmarks/inference/optimized-results/tensorrt.csv). 사전학습 ResNet-18의 엔진 비교는 공개 이미지 2장의 크롭 32개로 logits와 top-1을 대조했습니다. 이 표에서 ImageNet 정확도나 다른 엔진의 속도를 추정할 수 없습니다.
+
+**학습 입력**은 [두 GPU에서 배치 32·128, 7개 시드, 7개 경로](benchmarks/inference/optimized-results/training.csv)를 비교했습니다. 합성 표본 4,099개와 4에폭, DataLoader 작업자 0명 조건입니다. PyTorch가 역전파와 SGD를 수행했습니다. 첫 에폭을 뺀 최종 처리량은 AXON 직접 입력이 PyTorch CPU 전처리 대비 0.993~1.029배, 상주 입력끼리는 1.000~1.026배였습니다. 일반적인 학습 가속은 확인되지 않았습니다. [작업자 2·4명 시험](benchmarks/inference/metal-results/loader-controls.csv)은 데이터 크기와 시드 수가 다른 연동 점검입니다.
+
+**GPU 요청과 전송**은 [단일 슬롯에 1·10ms 주기, 동시 도착 1·2·4건](benchmarks/inference/metal-results/arrivals.csv)을 재생했습니다. 배경 전송은 1ms마다 256KiB입니다. 두 GPU에서 각각 AXON의 단건은 576/576건이 정시였지만 2건 버스트는 576/1,152건, 4건 버스트는 576/2,304건이었습니다. 장치마다 슬롯 만석 2,304건도 분모에 넣었습니다. [CUPTI 진단](benchmarks/inference/metal-results/activity.csv)에서 초기 MLP 재생의 커널은 7개였고 합산 시간은 PRO 4000 11.65µs, A4000 17.54µs였습니다. 한 호출을 별도로 관찰한 값입니다.
+
+**DB 시험**은 [격리한 Linux 가상 머신의 합성 데이터](benchmarks/db/isa/README.md)를 사용했습니다. [스냅샷 20개 조건](benchmarks/db/isa/window-summary.csv)에서 p50과 p99가 모두 줄었지만 4개 조건에서 최댓값이 늘었습니다. [PostgreSQL 준비문 읽기](benchmarks/db/isa/pg-summary.csv)는 6개 중 4개 조건에서 p99가 증가해 `AXON_WITH_PG_BYTESWAP`을 기본으로 끄고 있습니다.
+
+</details>
+
+#### 최적화 전 24개 조건의 기준 측정
+
+**미리 변환한 모델로 시작해 1,024건을 처리할 때 AXON C++의 총시간이 PyTorch eager보다 짧았던 조건은 24개 중 24개였습니다.** 이미 실행 중인 프로세스에서 반복 지연 p50이 더 낮았던 조건은 17개였습니다. GPU에서는 12개 조건 모두 PyTorch CUDA Graph의 반복 지연이 가장 낮았습니다.
+
+[24개 조건](benchmarks/inference/metal-results/contrasts.csv)은 잔차 MLP 두 형상, 단일 헤드 attention, MNIST 분류기 세 배치를 CPU 1·4스레드와 GPU 두 장에서 실행한 결과입니다. 같은 모델을 여러 형상에서 반복했으므로 전체 모델의 승률로 해석할 수 없습니다. 아래는 8×64 잔차 MLP의 한 요청마다 호스트에서 전체 결과를 소비한 시간입니다.
+
+| 장치 | 실행 경로 | 시작 → 1,024건 ms | 반복 p50 µs | 반복 p99 µs | 최대 RSS MiB | 관측 VRAM MiB |
+|---|---|---:|---:|---:|---:|---:|
+| Xeon w3-2423 · 1스레드 | PyTorch eager | 2,269.64 | 27.88 | 33.30 | 740 | — |
+| | ONNX Runtime | 296.38 | 11.85 | 14.27 | 75 | — |
+| | AXON C++ 융합 | **49.83** | **5.06** | **5.36** | 189 | — |
+| RTX PRO 4000 Blackwell | PyTorch eager | 3,298.08 | 140.97 | 182.93 | 1,169 | 344 |
+| | PyTorch CUDA Graph | 3,250.10 | **33.61** | **39.54** | 1,187 | 416 |
+| | AXON C++ 그래프 재생 | **598.93** | 51.37 | 56.61 | 543 | 264 |
+| RTX A4000 | PyTorch eager | 2,885.60 | 140.11 | 180.93 | 1,114 | 254 |
+| | PyTorch CUDA Graph | 2,759.09 | **30.57** | **37.91** | 1,128 | 278 |
+| | AXON C++ 그래프 재생 | **392.85** | 61.42 | 91.00 | 487 | 200 |
+
+2026-12-31, AXON [3143848](https://github.com/MikaAriel/axon/commit/3143848deeda38a30ee300b010532de18e596590), PyTorch 2.10.0, FP32. 32개 입력을 순환했습니다. 시간은 실행 경로별 새 프로세스 10개의 중앙값이며 각 프로세스의 반복 측정은 2,000회입니다. Python 모듈 로드·초기화와 GPU 전송은 시작 시간에 포함합니다. 변환은 별도이며 이 모델의 첫 AXIR 내보내기는 3.78초였습니다. VRAM은 50ms 간격으로 관찰해 짧은 정점을 놓칠 수 있습니다.
+
+- **Python에서 모두 호출**한 별도 비교에서 같은 CPU의 반복 p50은 PyTorch eager 27.74µs, AXON 시험용 바인딩 11.39µs, ONNX Runtime 10.87µs였습니다. 같은 방식의 RTX PRO 4000 비교는 PyTorch eager 140.33µs, AXON 53.81µs, PyTorch CUDA Graph 32.76µs였습니다.
+- **모델과 배치에 따라 순위가 달라졌습니다.** CPU 1스레드 MNIST 배치 128은 PyTorch eager 421.86µs, AXON C++ 744.71µs였습니다. 사전학습 ResNet-18의 동일 TensorRT plan을 비교한 배치 1도 AXON의 일관된 이점이 없었습니다.
+- **학습**은 PyTorch CUDA가 수행합니다. 고정 전처리를 AXON CPU에 맡긴 시험에서 PyTorch CPU 전처리 대비 처리량은 조건별 0.987~1.026배였습니다.
+
+[실험 조건과 재현 방법](benchmarks/inference/metal.ko.md) · [모델별 총시간·지연·메모리](benchmarks/inference/metal-results/inference.csv) · [쌍별 시간비와 신뢰구간](benchmarks/inference/metal-results/pairs.csv) · [Python 호출](benchmarks/inference/metal-results/python.csv) · [학습 입력](benchmarks/inference/metal-results/training.csv) · [주기 요청과 거절](benchmarks/inference/metal-results/arrivals.csv) · [TensorRT](benchmarks/inference/metal-results/tensorrt.csv)
+
+<details>
+<summary>최적화 전 24개 조건 전체 · p50 / p99 (µs)</summary>
+
+| 장치 | 모델 | PyTorch eager | CPU는 ORT, GPU는 CUDA Graph | AXON C++ | AXON 경로 |
+|---|---|---:|---:|---:|---|
+| Xeon 1스레드 | MLP 8×64 | 27.88 / 33.30 | 11.85 / 14.27 | 5.06 / 5.36 | `fused` |
+| Xeon 1스레드 | MLP 1×256 | 39.39 / 47.08 | 21.13 / 26.25 | 18.71 / 20.67 | `fused` |
+| Xeon 1스레드 | Attention 32×64 | 35.52 / 42.75 | 14.40 / 16.85 | 48.79 / 60.05 | `axon` |
+| Xeon 1스레드 | MNIST B1 | 36.74 / 44.70 | 16.54 / 19.17 | 13.45 / 15.96 | `fused` |
+| Xeon 1스레드 | MNIST B32 | 137.68 / 163.74 | 92.96 / 109.24 | 182.61 / 213.74 | `fused` |
+| Xeon 1스레드 | MNIST B128 | 421.86 / 491.16 | 341.62 / 400.86 | 744.71 / 868.38 | `fused` |
+| Xeon 4스레드 | MLP 8×64 | 33.73 / 37.03 | 18.45 / 21.21 | 6.35 / 12.69 | `fused` |
+| Xeon 4스레드 | MLP 1×256 | 33.18 / 35.80 | 18.80 / 21.23 | 16.44 / 18.33 | `fused` |
+| Xeon 4스레드 | Attention 32×64 | 42.86 / 46.03 | 17.85 / 20.92 | 47.35 / 57.57 | `axon` |
+| Xeon 4스레드 | MNIST B1 | 33.08 / 36.27 | 15.22 / 17.67 | 13.45 / 15.48 | `fused` |
+| Xeon 4스레드 | MNIST B32 | 76.87 / 101.69 | 49.34 / 61.65 | 55.24 / 64.72 | `fused` |
+| Xeon 4스레드 | MNIST B128 | 192.70 / 238.52 | 151.71 / 183.35 | 227.38 / 291.99 | `fused` |
+| PRO 4000 | MLP 8×64 | 140.97 / 182.93 | 33.61 / 39.54 | 51.37 / 56.61 | `replay` |
+| PRO 4000 | MLP 1×256 | 103.39 / 132.16 | 32.76 / 36.90 | 51.01 / 58.17 | `replay` |
+| PRO 4000 | Attention 32×64 | 111.84 / 141.01 | 36.75 / 39.76 | 297.82 / 366.49 | `axon` |
+| PRO 4000 | MNIST B1 | 130.44 / 167.45 | 32.72 / 35.65 | 46.74 / 55.65 | `replay` |
+| PRO 4000 | MNIST B32 | 201.91 / 263.67 | 54.19 / 60.28 | 79.62 / 88.41 | `replay` |
+| PRO 4000 | MNIST B128 | 253.51 / 323.14 | 93.87 / 106.79 | 119.62 / 146.15 | `replay` |
+| A4000 | MLP 8×64 | 140.11 / 180.93 | 30.57 / 37.91 | 61.42 / 91.00 | `replay` |
+| A4000 | MLP 1×256 | 103.06 / 131.65 | 38.74 / 42.51 | 61.43 / 89.85 | `replay` |
+| A4000 | Attention 32×64 | 115.36 / 138.90 | 41.49 / 50.13 | 345.04 / 368.07 | `axon` |
+| A4000 | MNIST B1 | 129.50 / 164.19 | 38.02 / 42.04 | 58.82 / 89.48 | `replay` |
+| A4000 | MNIST B32 | 210.67 / 260.37 | 65.79 / 76.18 | 93.49 / 99.10 | `replay` |
+| A4000 | MNIST B128 | 268.93 / 332.30 | 111.41 / 123.92 | 171.77 / 194.05 | `replay` |
+
+CPU 1스레드의 8×64 MLP를 [따로 컴파일해 비교](benchmarks/inference/metal-results/compiled.csv)한 반복 p50은 `torch.compile` 47.91µs, AOTInductor 25.51µs, AXON 시험용 Python 브리지 11.35µs, AXON C++ 5.03µs였습니다. 같은 AOTInductor 패키지를 썼으며 컴파일 캐시 적중 여부는 매번 확인하지 못했습니다. 2차 시험에서는 컴파일 경로를 다시 측정하지 않았습니다.
+
+[준비 및 실행 제어](benchmarks/inference/metal-results/controls.csv) · [입력 순서 검사](benchmarks/inference/metal-results/order.csv) · [측정 환경](benchmarks/inference/metal-results/telemetry.csv) · [원자료](benchmarks/inference/metal-results/measurements.json.gz)
+
+</details>
+
+#### 검증 범위와 재현 방법
+
+- CPU 전용 CTest 153개가 통과했습니다. 확장 빌드에서 204개 중 194개가 통과하고 장비가 필요한 10개는 건너뛰었습니다. 그중 CUDA 9개는 두 GPU에서 각각 실행해 통과했습니다. cuBLASLt, L2, 행 연산, 엔진, Green Context, 파이프라인과 오류 주입, 배열 그래프, 추론을 포함합니다. RDMA 실장비 시험은 하지 않았습니다.
+- [Python wheel 설치와 SDK 예제](docs/inference-optimized.ko.md)를 확인했습니다. `load_cpu`의 융합 켜기·끄기와 C++ 실행 결과는 예제 PyTorch 출력과 최대 절대 오차 1.20×10⁻⁷ 이내였습니다. 잘못된 장치·형상, 버퍼 겹침, 예산 초과, 후보 누락과 측정 기록 손상도 시험했습니다.
+- NVRTC 12.6으로 만든 `attention_warp64`를 `ptxas` 12.8로 조립한 결과 SM70·75·86·120에서 각각 레지스터 48·68·46·46개, 스필 읽기와 쓰기는 모두 0바이트였습니다. 이 커널의 실장비 실행은 SM86과 SM120에서만 확인했습니다.
+- [빌드와 입력 생성](benchmarks/inference/metal.ko.md) · [단계별 명령](benchmarks/inference/kernel-followup.ko.md) · [CPU 및 GPU 커널 선택](docs/isa-qualification.ko.md). 아래 명령은 저장된 원자료에서 표를 다시 계산합니다. Python과 NumPy가 필요합니다. GPU나 DB에 접속하지 않습니다.
+
+```sh
+python3 -B benchmarks/inference/metal_report.py
+python3 -B benchmarks/inference/optimized_report.py
+python3 -B benchmarks/inference/optimized_report.py --kernels
+```
 
 ### 합성 모델 벤치마크
 
@@ -788,11 +1112,11 @@ C에서는 `AXON_RUNTIME_OPTIONS_INIT`으로 옵션을 초기화하고 `axon_run
 | [Raspberry Pi Zero W Rev 1.1](benchmarks/devices/INDEX.md) | ARMv6 · Raspberry Pi OS 13 | 고정 풀, 로컬 작업자, 행렬곱, Python RFFT와 온도 센서 |
 | [Intel Xeon E5-2696 v4](benchmarks/runtime.ko.md) | KVM 게스트 · x86-64 Linux | 프레임 풀, 보정 캐시, [Python 실행 계획과 CPU 그래프](benchmarks/adaptive-execution-20261228/README.ko.md) |
 | [Intel Xeon E5-2696 v4](benchmarks/rt-scaling/INDEX.md) | KVM 게스트 · Debian 13 PREEMPT_RT | 작업자 1~4개로 1ms 주기 행렬·벡터 곱과 행렬곱 실행 |
-| [Intel Xeon w3-2423](benchmarks/performance-20261227/xeon/counter-summary.csv) | Linux · x86-64 | AVX2·AVX-512, CPU와 L1D 카운터 |
+| [Intel Xeon w3-2423](benchmarks/performance-20261227/xeon/counter-summary.csv) | Linux · x86-64 | AVX2·AVX-512, CPU와 L1D 카운터, [FP32 추론과 주기 검증](benchmarks/inference/kernel-followup.ko.md) |
 | [NVIDIA DGX Spark · GB10](benchmarks/execution/dgx-spark-gb10/) | Linux · AArch64 · CUDA | NEON, CUDA 그래프, [통합 메모리 전송](benchmarks/pcie-20261228/README.md), [공동 연산](benchmarks/heterogeneous-20261228/README.md) |
 | [NVIDIA Tesla V100-SXM2-16GB](benchmarks/execution/xeon-e5-2696-v4-kvm-v100/) | Linux · CUDA 12.6 | 고정 호스트 메모리, GPU 상주 배열, cuBLAS, 그래프 재생 |
 | [NVIDIA GeForce RTX 2080 Ti](benchmarks/execution/xeon-e5-2696-v4-kvm-2080ti/) | KVM · Linux · CUDA | 장치 배열, 고정·매핑 메모리, 그래프 실행과 행 분할 |
-| [NVIDIA RTX A4000 × 2 · RTX PRO 4000 Blackwell](benchmarks/python-fleet-20261227/) | Linux · CUDA | GPU별 Python 연동, [일부 장치의 GDRCopy](benchmarks/pcie-20261228/README.md), [Fabric과 NCCL](benchmarks/fabric-20261228/README.md) |
+| [NVIDIA RTX A4000 × 2 · RTX PRO 4000 Blackwell](benchmarks/python-fleet-20261227/) | Linux · CUDA | GPU별 Python 연동, [일부 장치의 GDRCopy](benchmarks/pcie-20261228/README.md), [Fabric과 NCCL](benchmarks/fabric-20261228/README.md), [A4000 1장과 PRO 4000의 추론 비교](benchmarks/inference/optimized.ko.md) |
 
 추론 전용 검증에서는 [고정 도착과 SM 분할](benchmarks/inference/arrivals-gpu.md), [TensorRT 슬롯](docs/inference-tensorrt.ko.md#합성-모델-실측)을 SM86과 SM120에서 실행했습니다. V100과 2080 Ti의 기존 배열 시험과 [CUDA 12.6 오프라인 커널 컴파일](benchmarks/inference/cpu/cuda-compile.json)만으로는 두 장치에서 추론 엔진의 동작이나 성능을 확인할 수 없습니다.
 

@@ -497,6 +497,11 @@ struct Preparation {
                 }
                 std::array<detail::PanelLayout, detail::KernelTrials::capacity> panels{};
                 if (o.op == AXON_NUMERIC_MATMUL) {
+                    // GEMV and the wider GEMM tiles are mutually exclusive.
+                    if (o.n == 1) {
+                        const auto pairs = detail::gemv_pairs_kernel(o);
+                        if (pairs.run) trials.entries[trials.count++] = pairs;
+                    }
                     // Compare the 4-row tile at equal blocking with AVX2,
                     // then add taller candidates only if a full tile fits.
                     const auto wide = detail::avx512_kernel(o, 4, &wide_status);

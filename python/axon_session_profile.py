@@ -78,6 +78,7 @@ def _inspect(row, count, graph, shape, synthetic, expected_calls=128):
             and row["deadline_miss"] is False and type(row["checksum"]) in (int, float)
             and math.isfinite(row["checksum"]) and integer(row["request_ns"], 1)
             and info["machine"]["cuda"] is False and info["mode"] == "latency"
+            and info["optimize"] is False
             and info["cache"] == "disabled" and info["target_met"] is True
             and info["queued"] is False and info["concurrency"] == 1 and info["slots"] == 0
             and info["latency_ns"] == info["deadline_ns"] == info["period_ns"] == 0,
@@ -95,7 +96,9 @@ def _inspect(row, count, graph, shape, synthetic, expected_calls=128):
     require(selected in ROUTES and engine["payload_sha256"] == graph and engine["device"] == -1
             and engine["candidate_selected"] is (selected == "cpu-fused")
             and contract["flags"] == contract["requested_latency_sms"] == contract["chunk_bytes"] == 0
-            and all(contract[k] is False for k in ("failed", "background", "lanes", "replay")),
+            and engine["cpu_panel"] == engine["cpu_tile_rows"] == 0 and engine["cpu_threads"] == 1
+            and contract["attention_algorithm"] == "standard"
+            and all(contract[k] is False for k in ("failed", "background", "lanes", "replay", "single_wait")),
             "selected engine mismatch")
     if selected == "cpu-fused":
         backend = engine["backend"]
@@ -111,6 +114,7 @@ def _inspect(row, count, graph, shape, synthetic, expected_calls=128):
     for c in candidates:
         require(c["slots"] == 0 and c["worker_cpu"] == c["device"] == -1
                 and c.get("replay", False) is False and c.get("flags", 0) == 0
+                and c["cpu_panel"] == c["cpu_tile_rows"] == 0 and c["single_wait"] is False
                 and c["fused"] is (c["name"] == "cpu-fused") and len(c["rounds"]) == 2
                 and c["reason"] == ("selected" if c["name"] == selected
                                     else "no consistent advantage over selected route"),
@@ -148,7 +152,7 @@ def profile(model, *, binary, profiles, input_path=None, samples=128, expected_c
         result = Path(tmp) / "result.f32"
         if input_path is not None:
             cmd.extend([Path(input_path).resolve(strict=True), result])
-        cmd.extend(["--no-cpu-tiles", "--mode", "latency", "--samples", str(samples),
+        cmd.extend(["--no-cpu-tiles", "--no-optimize", "--mode", "latency", "--samples", str(samples),
                     "--expected-calls", str(expected_calls), "--contention", contention])
         if apply is not None:
             cmd.extend(["--require-key", apply, "--require-route", "cpu-fused"])

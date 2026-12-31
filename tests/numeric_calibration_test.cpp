@@ -571,6 +571,49 @@ void narrow_plans() {
     check(!forced.diagnostics().contains("kernel_trials"));
 }
 
+void gemv_plans() {
+    Temp directory;
+    RuntimeOptions options{.cache_directory = directory.path, .backend = Parallel::serial,
+                           .numeric_only = true};
+    auto s = numeric_options(AXON_NUMERIC_MATMUL, 32, 1);
+    s.m = 67;
+    s.k = s.lda = 33;
+    s.ldb = 1;
+    s.axon_only = true;
+    auto prepare = [&] {
+        Runtime runtime(options);
+        runtime.initialize();
+        return runtime.prepare_numeric(s);
+    };
+    auto plain = prepare();
+    check(!plain.diagnostics().contains("gemv_pairs_avx2_fma"));
+    if (std::string_view(plain.kernel_name()) != "gemv_avx2_fma") return;
+
+    options.tune_kernels = true;
+    auto measured = prepare();
+    check(measured.diagnostics().contains(R"("gemv_pairs_avx2_fma":{"reason":)"));
+    check(measured.diagnostics().contains(R"("kernel_cache":"written")"));
+    options.cache_only = true;
+    options.calibration_budget_bytes = 0;
+    auto replay = prepare();
+    check(replay.diagnostics().contains(R"("kernel_cache":"hit")"));
+    check(std::string_view(measured.kernel_name()) == replay.kernel_name());
+    std::array<float, 67 * 33> a;
+    std::array<float, 33> b;
+    std::array<float, 67> out{};
+    a.fill(2);
+    b.fill(-3);
+    check(replay.execute(a.data(), a.size(), b.data(), b.size(), out.data(), out.size()) == AXON_OK);
+    check(std::ranges::all_of(out, [](float v) { return v == -198; }));
+    s.lda = 34;
+    auto miss = prepare();
+    check(!miss.diagnostics().contains(R"("kernel_cache":"hit")"));
+    check(std::string_view(miss.kernel_name()) == "gemv_avx2_fma");
+    s.lda = 33;
+    s.kernel = AXON_MATH_KERNEL_AVX2;
+    check(!prepare().diagnostics().contains("kernel_trials"));
+}
+
 void wide_plans() {
     Temp directory;
     RuntimeOptions options{.cache_directory = directory.path, .backend = Parallel::serial,
@@ -833,6 +876,7 @@ int main() {
     cached(Profile::throughput);
     scalar_plans();
     narrow_plans();
+    gemv_plans();
     wide_plans();
     runtime_narrowed_replay();
     cache_only_lazy_stripe();

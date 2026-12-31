@@ -376,6 +376,27 @@ out[8]    ←  storeu(s2)
 
 希望推理主机不再依赖 Python？可以通过 AXON 的原生运行时尝试运行支持的模型。
 
+**[第二轮内核测试](benchmarks/inference/kernel-followup.ko.md)**使用相同的 FP32 输入，计时到主机读完整个输出。各列为 10 个进程分别测得的 p50 / p99 的中位数，单位为 µs。单头 Attention 有 32 个查询，宽度为 64，K/V 固定，共 64 个词元。
+
+| 模型与设备 | PyTorch | AXON 原路径 | AXON 新候选路径 |
+|---|---:|---:|---:|
+| Attention · Xeon w3-2423 单线程 | eager 33.34 / 39.09 | AVX2 23.05 / 25.35 | AVX-512 6.82 / 6.91 |
+| Attention · RTX PRO 4000 | Graph 35.87 / 39.48 | 融合计算图 17.42 / 23.17 | warp 计算图 19.66 / 28.23 |
+| Attention · RTX A4000 | Graph 40.04 / 49.06 | 融合计算图 29.75 / 38.43 | warp 计算图 29.93 / 38.61 |
+| MNIST 批量 128 · Xeon 4 线程 | eager 187.30 / 229.06 | 32 列 102.42 / 114.04 | 64 列 102.60 / 114.95 |
+
+- CPU Attention 中，eager 与 AVX-512 的 p50 配对比值中位数为 4.89。GPU 的 warp 内核和 CPU 的 64 列分块均未带来稳定提升。单线程处理批量为 128 的 MNIST 时，ONNX Runtime 快于两种分块方案。
+- 在单独的[周期 1 ms、时限 500 µs 测试](benchmarks/inference/kernel-results/arrivals.csv)中，AVX-512 有一次耗时 723.76 µs，未通过验证。Session 选用 AVX2 的 `blocked` 路径，最终验证的 128 次请求全部按时完成。这些测量无法保证硬实时性。
+- 启用推理功能的 [Python 扩展](docs/inference.md#python-api)支持用 `axon.prepare` 实测候选路径。也可用 `axon.load_cpu("demo.axir")` 跳过测量，直接加载固定的 CPU 引擎。
+
+[准备时间、吞吐量与内存](benchmarks/inference/kernel-results/inference.csv) · [配对比较与置信区间](benchmarks/inference/kernel-results/pairs.csv) · [原始测量记录](benchmarks/inference/kernel-results/measurements.json.gz)
+
+[第一轮优化后的复测](benchmarks/inference/optimized.ko.md) · [测量表](benchmarks/inference/optimized-results/inference.csv)。RTX PRO 4000 上的 8×64 MLP 包括主机消费输出的 p50 从原 AXON 的 51.13 µs 降至单次等待的 19.43 µs，PyTorch CUDA Graph 为 35.19 µs。
+
+**优化前的测量**
+
+[与 PyTorch 的裸机对比](benchmarks/inference/metal.ko.md) · [推理数据](benchmarks/inference/metal-results/inference.csv) · [训练数据输入](benchmarks/inference/metal-results/training.csv)。在预先转换的 8×64 MLP 上，AXON 从启动到处理完 1,024 次请求的耗时更短。两张 GPU 上预热后的 PyTorch CUDA Graph 延迟更低。所有训练权重更新均由 PyTorch 完成。
+
 [`axon::prepare`](docs/automatic-profiling.ko.md) 启用自动校准和用户专用缓存。指定周期和截止时间时，先使用相同的可执行文件和负载运行 `--profiling qualify` 离线验证，再用 `--profiling auto` 启动。记录缺失或过期时会拒绝启动。CLI 和 `Session::prepare` 仍默认使用 `standard`。另见[延迟监测](docs/performance-guard.ko.md)和[数据库路径选择](docs/database-inference.ko.md)。使用 CUDA 需要明确授权使用空闲 GPU。
 
 将可信的 `torch.export` 模型[转换为 AXIR](docs/inference.md#run-a-synthetic-model) 后，运行时无需 Python 或 PyTorch。推理模块支持固定形状的 FP32 模型，不支持训练和动态形状，遇到不支持的算子会拒绝加载。
@@ -776,5 +797,7 @@ python3 tools/profile_catalog.py --write-index
 ## 了解更多
 
 期待看到你用 AXON 构建的项目！欢迎分享问题反馈、改进建议、可复现的测量结果和贡献。
+
+请参阅[CPU 和 CUDA 内核选择](docs/isa-qualification.ko.md)及[数据库基准测试](benchmarks/db/isa/README.md)，两份文档均为韩文。
 
 [贡献指南](CONTRIBUTING.md) · [许可证](LICENSE) · [Python 输入与输出](docs/python.ko.md) · [性能档案索引](benchmarks/PROFILES.md) · [原始数据与复现步骤](benchmarks/adaptive-execution-20261228/README.ko.md)

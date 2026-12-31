@@ -1,0 +1,5 @@
+platform,mode,api_version,calls,captured,d2d_bytes,d2d_ns,d2h_bytes,d2h_ns,gpu_span_ns,h2d_bytes,h2d_ns,kernel_count,kernel_ns,source,vendor_dropped
+sm120,normal,26,1,95,0,0,2048,480,160001,2048,384,7,12608,cupti,0
+sm120,replay,26,1,51,0,0,2048,448,100385,2048,416,7,11648,cupti,0
+sm86,normal,26,1,95,0,0,2048,1184,195711,2048,544,7,19554,cupti,0
+sm86,replay,26,1,51,0,0,2048,1183,108703,2048,512,7,17536,cupti,0

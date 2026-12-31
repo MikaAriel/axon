@@ -376,6 +376,27 @@ out[8]    ←  storeu(s2)
 
 Python を推論ホストに残さずモデルを実行したい場合にも、AXON の対応モデルでネイティブ推論を試せます。
 
+**[第 2 回カーネル比較](benchmarks/inference/kernel-followup.ko.md)**では、同じ FP32 入力を使い、ホストが出力をすべて読み取るまでを測定しました。各欄は 10 プロセスで得た p50 / p99 の中央値（µs）です。Attention は単一ヘッドで、クエリ 32 行、幅 64、固定 K/V 64 トークンです。
+
+| モデルと実行環境 | PyTorch | AXON 従来 | AXON 新候補 |
+|---|---:|---:|---:|
+| Attention · Xeon w3-2423、1 スレッド | eager 33.34 / 39.09 | AVX2 23.05 / 25.35 | AVX-512 6.82 / 6.91 |
+| Attention · RTX PRO 4000 | Graph 35.87 / 39.48 | 融合グラフ 17.42 / 23.17 | warp グラフ 19.66 / 28.23 |
+| Attention · RTX A4000 | Graph 40.04 / 49.06 | 融合グラフ 29.75 / 38.43 | warp グラフ 29.93 / 38.61 |
+| MNIST バッチ 128 · Xeon、4 スレッド | eager 187.30 / 229.06 | 32 列 102.42 / 114.04 | 64 列 102.60 / 114.95 |
+
+- CPU の Attention では、eager と AVX-512 の p50 の比はペアごとの中央値で 4.89 倍でした。GPU の warp と CPU の 64 列パネルには一貫した改善が見られませんでした。MNIST バッチ 128 の 1 スレッドでは ONNX Runtime が両パネルより高速でした。
+- [周期 1 ms、期限 500 µs の別試験](benchmarks/inference/kernel-results/arrivals.csv)では、AVX-512 で 1 件が 723.76 µs かかり、検証に失敗しました。Session が選んだ AVX2 の `blocked` は最終確認の 128 件すべてで期限を守りました。ハードリアルタイムの保証はありません。
+- 推論機能を有効にした [Python 版](docs/inference.md#python-api)では、`axon.prepare` で候補を測定できます。`axon.load_cpu("demo.axir")` は測定を省き、固定 CPU エンジンを読み込みます。
+
+[準備時間・処理量・メモリ](benchmarks/inference/kernel-results/inference.csv) · [ペア比較と信頼区間](benchmarks/inference/kernel-results/pairs.csv) · [測定記録](benchmarks/inference/kernel-results/measurements.json.gz)
+
+[第 1 回最適化後の再測定](benchmarks/inference/optimized.ko.md) · [測定表](benchmarks/inference/optimized-results/inference.csv)。RTX PRO 4000 の 8×64 MLP で、出力の消費までの p50 は従来の AXON で 51.13 µs、待機を 1 回にした場合は 19.43 µs、PyTorch CUDA Graph は 35.19 µs でした。
+
+**最適化前の測定**
+
+[PyTorch とのベアメタル比較](benchmarks/inference/metal.ko.md) · [推論結果](benchmarks/inference/metal-results/inference.csv) · [学習データの供給](benchmarks/inference/metal-results/training.csv)。変換済みの 8×64 MLP では起動から 1,024 回の処理完了までの時間は AXON の方が短く、両 GPU とも起動後の反復推論は PyTorch CUDA Graph の方が高速でした。学習時の重み更新は PyTorch が行いました。
+
 [`axon::prepare`](docs/automatic-profiling.ko.md) は初回の自動計測とユーザー専用キャッシュを有効にします。周期と期限を指定する場合、同じ実行ファイルと負荷で事前に `--profiling qualify` を実行し、起動時は `--profiling auto` を使います。記録がない場合や期限切れの場合は起動を拒否します。CLI と `Session::prepare` の既定値は従来の `standard` です。 [遅延監視](docs/performance-guard.ko.md) と [DB 経路選択](docs/database-inference.ko.md) も利用できます。CUDA はアイドル状態の GPU に対する明示的な許可が必要です。
 
 信頼できる `torch.export` モデルを [AXIR に変換](docs/inference.md#run-a-synthetic-model)すると、実行時に Python や PyTorch は不要です。対象は固定形状の FP32 推論です。学習や動的形状には対応せず、未対応の演算は拒否します。
@@ -776,5 +797,7 @@ python3 tools/profile_catalog.py --write-index
 ## 関連資料
 
 AXON を使った皆様のプロジェクトをぜひ教えてください。問題報告、改善案、再現可能な計測結果やコントリビューションを歓迎します。
+
+[CPU と CUDA のカーネル選択](docs/isa-qualification.ko.md)と[データベースの比較試験](benchmarks/db/isa/README.md)を韓国語で公開しています。
 
 [コントリビューションガイド](CONTRIBUTING.md) · [ライセンス](LICENSE) · [Python の入出力](docs/python.ko.md) · [プロファイル一覧](benchmarks/PROFILES.md) · [測定データと再現手順](benchmarks/adaptive-execution-20261228/README.ko.md)

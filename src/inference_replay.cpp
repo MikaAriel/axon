@@ -140,11 +140,16 @@ void replay_background(Prepared& engine,const Goal& g,const Arrivals& a,Time epo
 } // namespace
 
 Window replay_arrivals(Prepared& engine,const Candidate& plan,const Goal& g,const Arrivals& a,
-                       Input x,Input expected,Input bulk_input,Input bulk_expected) {
+                       std::array<Input,2> inputs,std::array<Input,2> references,bool alternate,unsigned round) {
     if (!engine.worker || !a.horizon) throw std::logic_error("fixed arrivals require a queued engine");
     Window w{};
     w.setup=engine.setup_ns;
     w.horizon=a.horizon;
+    if (alternate) w.canary_submitted.emplace();
+    auto probe_index=[&](unsigned index) { return alternate ? (index+round)%2 : 0u; };
+    const auto first=probe_index(0);
+    const auto x=inputs[first], expected=references[first];
+    const auto bulk_input=inputs[1-first], bulk_expected=references[1-first];
     auto& fg=w.foreground;
     auto& bg=w.background;
     struct Pending { Time release,offered,published; unsigned index; task::SlotTicket ticket; };
@@ -206,9 +211,13 @@ Window replay_arrivals(Prepared& engine,const Candidate& plan,const Goal& g,cons
                         record(index,release,false);
                         continue;
                     }
-                    auto id=gate.submit(*engine.worker,{due},x,release,
+                    // Index by the scheduled arrival, including skipped offers.
+                    // Every candidate sees the same input at a given offset.
+                    const auto probe=probe_index(index);
+                    auto id=gate.submit(*engine.worker,{due},inputs[probe],release,
                                         g.mode==Mode::strict ? g.period_ns : 0,g.burst);
                     if (id) {
+                        if (w.canary_submitted) ++(*w.canary_submitted)[probe];
                         pending[fg.submitted%plan.slots]={release,now,clock::now(),index,*id};
                         ++fg.submitted;
                     } else {
@@ -235,7 +244,8 @@ Window replay_arrivals(Prepared& engine,const Candidate& plan,const Goal& g,cons
                     std::ranges::copy(values,y.begin());
                     const double sum=std::accumulate(y.begin(),y.end(),0.);
                     consumed=clock::now();
-                    ok=std::isfinite(sum) && matches_reference(y,expected);
+                    const auto reference=references[probe_index(p.index)];
+                    ok=std::isfinite(sum) && matches_reference(y,reference);
                 }
             }
             if (ok) {

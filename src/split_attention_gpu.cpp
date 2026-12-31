@@ -14,6 +14,7 @@ namespace axon::experimental {
 namespace {
 using std::size_t;
 using Buffer = std::shared_ptr<void>;
+using Algorithm = AttentionPlacement::Algorithm;
 using detail::Transfer;
 
 void check(CUresult result, const char* what) {
@@ -43,15 +44,18 @@ struct SplitAttention::Device::Data {
     CUcontext context{};
     CUstream stream{};
     CUmodule module{};
-    CUfunction stats{}, weighted{}, finish{};
+    CUfunction stats{}, weighted{}, finish{}, fused{};
     CUevent begin{}, end{};
     Buffer host_kv, host_q, host_summary, host_mask;
     Buffer kv, q, summary, mask, scores, unit, sums, workspace;
-    size_t count{}, group_rows{}, kv_elements{};
+    size_t count{}, group_rows{}, kv_elements{}, result_size{};
+    Algorithm algorithm{};
+    std::unique_ptr<detail::CudaReplay> graph;
     int n{}, width{}, tiles{}, tile = detail::pool_tile_tokens(32u);
     float scale{};
 
     ~Data() {
+        graph.reset(); // release graph references before unloading its kernels
         if (!context || cuCtxPushCurrent(context) != CUDA_SUCCESS) return;
         if (begin) cuEventDestroy(begin);
         if (end) cuEventDestroy(end);
@@ -75,9 +79,37 @@ struct SplitAttention::Device::Data {
         engine->copy(kv.get(), host_kv.get(), 2 * kv_elements * sizeof(float), Transfer::h2d, false);
     }
 
+    // All buffers are private to this plan and remain bound through completion.
+    // The head groups form contiguous batches with the same K and V strides.
+    void dense() {
+        auto *queries=at(q), *keys=at(kv), *values=at(kv,kv_elements), *out=at(summary);
+        const auto rows=int(count);
+        if (algorithm==Algorithm::fused || algorithm==Algorithm::warp) {
+            auto height=int(group_rows);
+            void* args[]{&queries,&keys,&values,&out,&n,&height};
+            const unsigned threads=algorithm==Algorithm::warp ? 32u : 256u;
+            check(cuLaunchKernel(fused,rows,1,1,threads,1,1,0,stream,args,nullptr),
+                  "attention dense kernel");
+            return;
+        }
+        const auto groups=int(count/group_rows);
+        auto* logits=at(scores);
+        engine->apply(AXON_OP_BATCH_MATMUL_T,queries,keys,nullptr,logits,32,rows,width,n,groups,
+                      0.,1.,workspace.get(),0,groups*n,width,rows);
+        // Checked attention softmax operates in place. Only the split path
+        // needs a visibility mask and separate statistics.
+        float *no_mask{}, *no_stats{};
+        void* args[]{&logits,&no_mask,&no_stats,&n,&scale};
+        check(cuLaunchKernel(stats,rows,1,1,256,1,1,0,stream,args,nullptr),
+              "attention dense softmax");
+        engine->apply(AXON_OP_BATCH_MATMUL,logits,values,nullptr,out,32,rows,n,width,groups,
+                      0.,1.,workspace.get(),0,groups*n,width,rows);
+    }
+
     void prepare(AttentionShape s, AttentionPlacement p, std::span<const float> k,
                  std::span<const float> v, std::span<const std::uint8_t> visibility) {
         count = s.batches * s.query_heads * s.queries;
+        algorithm = p.algorithm;
         group_rows = s.queries * (s.query_heads / s.kv_heads);
         n = int(s.tokens - p.host_tokens);
         width = int(s.width);
@@ -88,6 +120,58 @@ struct SplitAttention::Device::Data {
         stream = reinterpret_cast<CUstream>(engine->stream(false));
         check(cuStreamGetCtx(stream, &context), "attention stream context");
         Current current(context);
+        check(cuEventCreate(&begin, CU_EVENT_DEFAULT), "attention start event");
+        check(cuEventCreate(&end, CU_EVENT_DEFAULT), "attention end event");
+        auto allocate = [&](size_t floats, bool pinned = false) {
+            return engine->allocate(floats * sizeof(float), pinned);
+        };
+        result_size = count * (width + (algorithm == Algorithm::standard ? 2 : 0));
+        host_kv = allocate(2 * kv_elements, true);
+        host_q = allocate(count * width, true);
+        host_summary = allocate(result_size, true);
+        kv = allocate(2 * kv_elements);
+        q = allocate(count * width);
+        summary = allocate(result_size);
+        for (size_t h = 0; h < s.batches * s.kv_heads; ++h) {
+            const auto offset = (h * s.tokens + p.host_tokens) * width;
+            auto* dst = at(host_kv, h * stride);
+            if (algorithm == Algorithm::warp) {
+                // Adjacent lanes read a group of four channels from adjacent
+                // tokens. Pack in the upload buffer once, without padding.
+                for (size_t d=0; d<64; d+=4)
+                    for (size_t t=0; t<s.tokens; ++t)
+                        std::copy_n(k.data()+offset+t*64+d,4,dst+d*s.tokens+t*4);
+            } else {
+                std::copy_n(k.data() + offset, stride, dst);
+            }
+            std::copy_n(v.data() + offset, stride, at(host_kv, kv_elements + h * stride));
+        }
+        static const char ptx[] =
+#include "axon_cuda_ops.inc"
+        ;
+        check(cuModuleLoadData(&module, ptx), "attention row module");
+        if (algorithm == Algorithm::standard || algorithm == Algorithm::batched)
+            check(cuModuleGetFunction(&stats,module,"attention_softmax32"), "attention statistics kernel");
+        if (algorithm != Algorithm::standard) {
+            if (algorithm == Algorithm::warp || algorithm == Algorithm::fused) {
+                const auto* symbol=algorithm == Algorithm::warp ? "attention_warp64" : "attention_dense64";
+                check(cuModuleGetFunction(&fused,module,symbol), "attention dense kernel");
+            } else {
+                workspace = engine->allocate(detail::operator_workspace_bytes,false);
+                scores = allocate(count * n);
+            }
+            upload_kv();
+            // Run on the allocated, zero-filled Q before capture. This also
+            // creates the private cuBLAS handle outside the request loop.
+            dense();
+            engine->synchronize(false);
+            host_kv.reset();
+            if (p.replay) {
+                graph = engine->capture(false,[](void* d){ static_cast<Data*>(d)->dense(); },this);
+                if (!graph) throw std::runtime_error("required attention CUDA Graph capture failed");
+            }
+            return;
+        }
         auto op = numeric_options(AXON_NUMERIC_MATMUL, 32, 1);
         op.m = n;
         op.k = width;
@@ -95,37 +179,15 @@ struct SplitAttention::Device::Data {
         if (gemv->workspace_bytes() != detail::operator_workspace_bytes)
             throw std::runtime_error("attention workspace estimate changed");
         workspace = engine->allocate(gemv->workspace_bytes(), false);
-        auto allocate = [&](size_t floats, bool pinned = false) {
-            return engine->allocate(floats * sizeof(float), pinned);
-        };
-        host_kv = allocate(2 * kv_elements, true);
-        host_q = allocate(count * width, true);
-        host_summary = allocate(count * (width + 2), true);
         host_mask = allocate(count * n, true);
-        kv = allocate(2 * kv_elements);
-        q = allocate(count * width);
-        summary = allocate(count * (width + 2));
         mask = allocate(count * n);
         scores = allocate(n);
         unit = allocate(2);
         sums = allocate(size_t(tiles) * width);
-        for (size_t h = 0; h < s.batches * s.kv_heads; ++h) {
-            const auto offset = (h * s.tokens + p.host_tokens) * width;
-            std::copy_n(k.data() + offset, stride, at(host_kv, h * stride));
-            std::copy_n(v.data() + offset, stride, at(host_kv, kv_elements + h * stride));
-        }
         for (size_t r = 0; r < count; ++r)
             std::copy_n(visibility.data() + r * s.tokens + p.host_tokens, n, at(host_mask, r * n));
-
-        static const char ptx[] =
-#include "axon_cuda_ops.inc"
-        ;
-        check(cuModuleLoadData(&module, ptx), "attention row module");
-        check(cuModuleGetFunction(&stats, module, "stats32"), "attention stats kernel");
         check(cuModuleGetFunction(&weighted, module, "weighted32"), "attention tile kernel");
         check(cuModuleGetFunction(&finish, module, "finish32"), "attention reduction kernel");
-        check(cuEventCreate(&begin, CU_EVENT_DEFAULT), "attention start event");
-        check(cuEventCreate(&end, CU_EVENT_DEFAULT), "attention end event");
 
         const bool streaming = p.tail == AttentionPlacement::Tail::streaming;
         if (!streaming) upload_kv();
@@ -188,8 +250,10 @@ void SplitAttention::Device::submit(std::span<const float> query) {
         check(cuEventRecord(d.begin, d.stream), "attention start");
         if (d.host_kv) d.upload_kv();
         d.engine->copy(d.q.get(), d.host_q.get(), query.size_bytes(), Transfer::h2d, false);
-        for (size_t r = 0; r < d.count; ++r) d.row(r);
-        d.engine->copy(d.host_summary.get(), d.summary.get(), d.count * (d.width + 2) * sizeof(float),
+        if (d.graph) d.graph->launch();
+        else if (d.algorithm!=Algorithm::standard) d.dense();
+        else for (size_t r = 0; r < d.count; ++r) d.row(r);
+        d.engine->copy(d.host_summary.get(), d.summary.get(), d.result_size * sizeof(float),
                        Transfer::d2h, false);
         check(cuEventRecord(d.end, d.stream), "attention end");
     } catch (...) {
@@ -206,7 +270,7 @@ std::span<const float> SplitAttention::Device::wait(std::uint64_t& elapsed_ns) {
         float ms{};
         check(cuEventElapsedTime(&ms, d.begin, d.end), "attention elapsed time");
         elapsed_ns = std::llround(double(ms) * 1e6);
-        return {at(d.host_summary), d.count * (d.width + 2)};
+        return {at(d.host_summary), d.result_size};
     } catch (...) {
         Data::fail(data);
         throw;

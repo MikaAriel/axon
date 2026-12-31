@@ -1,4 +1,5 @@
 #include "inference_detail.hpp"
+#include "array_exchange.hpp"
 
 #include <axon/cuda_pipeline.hpp>
 #include <cuda.h>
@@ -59,9 +60,11 @@ struct StreamTiming {
     void mark(unsigned index) {
         check(cuEventRecord(events[index], stream), "record timing event");
     }
-    void finish() {
-        mark(3);
-        check(cuEventSynchronize(events[3]), "wait for timing event");
+    void finish(bool already_completed=false) {
+        if (!already_completed) {
+            mark(3);
+            check(cuEventSynchronize(events[3]), "wait for timing event");
+        }
         for (unsigned i=0; i<last.size(); ++i) {
             float ms{};
             check(cuEventElapsedTime(&ms, events[i], events[i+1]), "read timing event");
@@ -164,13 +167,14 @@ class Resident final : public Backend {
     std::optional<OperatorChain> chain;
     std::optional<ArrayPlan> product;
     std::optional<StreamTiming> timing;
-    bool strict_replay{}, warmed{};
+    bool strict_replay{}, single_wait{}, warmed{};
 
 public:
     Resident(const Model& model, const Options& options)
         : ctx(context(options)),
           input(ctx.empty(descriptor(model.shapes.front(), options.device))),
-          output(ctx.empty(descriptor(model.shapes.back(), options.device))), strict_replay(options.replay) {
+          output(ctx.empty(descriptor(model.shapes.back(), options.device))), strict_replay(options.replay),
+          single_wait(options.single_wait) {
         std::vector<Array> inputs{input};
         for (const auto& weight : model.weights)
             inputs.push_back(snapshot(ctx,model.shapes[inputs.size()],weight));
@@ -183,6 +187,8 @@ public:
             chain.emplace(ctx.prepare_operators(model.nodes,inputs,output,options.replay,options.flags));
             if (options.require_linear_bias && !chain->fused_biases())
                 throw std::runtime_error("required CUDA bias fusion unavailable");
+            if ((options.flags & cuda_options::fuse_mlp) && !chain->fused_mlp())
+                throw std::runtime_error("required CUDA MLP fusion unavailable");
             if (arena_bytes()>options.arena_limit)
                 throw std::length_error("CUDA intermediates exceed inference arena limit");
         }
@@ -193,12 +199,27 @@ public:
 
     void run(std::span<const float> x, std::span<float> y) override {
         // Engine checks caller extents, disjointness and exclusive access.
-        std::memcpy(upload.descriptor().data,x.data(),x.size_bytes());
         std::optional<StreamTiming::Current> current;
-        if (timing) {
-            current.emplace(timing->context);
-            timing->mark(0);
+        if (timing) current.emplace(timing->context);
+        if (single_wait) {
+            int status;
+            auto writer=upload.try_write(status);
+            if (!writer) throw NumericError(status,"cannot stage inference input");
+            std::memcpy(writer.data(),x.data(),x.size_bytes());
+            writer.commit();
+            axon::detail::OperatorExchange exchange{&upload,&download};
+            if (timing) {
+                exchange.timing=&*timing;
+                exchange.record=[](void* t,unsigned index) { static_cast<StreamTiming*>(t)->mark(index); };
+            }
+            exchange.run(*chain,strict_replay && warmed);
+            if (timing) timing->finish(true);
+            warmed=true;
+            std::memcpy(y.data(),download.descriptor().data,y.size_bytes());
+            return;
         }
+        std::memcpy(upload.descriptor().data,x.data(),x.size_bytes());
+        if (timing) timing->mark(0);
         ctx.copy(upload,input);
         if (timing) timing->mark(1);
         if (chain) {
@@ -217,6 +238,7 @@ public:
     std::size_t arena_bytes() const override { return chain ? chain->intermediate_bytes() : 0; }
     std::string diagnostics() const override {
         return "{\"kind\":\"cuda\",\"context\":" + ctx.diagnostics() +
+               ",\"single_wait\":" + (single_wait ? "true" : "false") +
                ",\"plan\":" + (chain ? chain->diagnostics() : product->diagnostics()) +
                ",\"last_stream_intervals_ns\":" + (timing ? timing->diagnostics() : "null") + "}";
     }

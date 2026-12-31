@@ -23,7 +23,8 @@ public:
     Attention(AttentionShape shape, Input keys, Input values, const Options& o) {
         AttentionPlacement placement{.host_tokens=o.host_tokens,
             .tail=o.device<0 ? AttentionPlacement::Tail::cpu : AttentionPlacement::Tail::resident,
-            .device=std::max(0,o.device), .budget_bytes=SIZE_MAX};
+            .device=std::max(0,o.device), .budget_bytes=SIZE_MAX,
+            .algorithm=o.attention_algorithm, .replay=o.replay};
         storage=SplitAttention::storage(shape,placement);
         if (storage.host_bytes>o.arena_limit || storage.device_bytes>o.device_bytes ||
             storage.peak_pinned_bytes>o.pinned_bytes) throw std::length_error("attention budget exceeded");
@@ -37,6 +38,8 @@ public:
             << R"(,"peak_pinned_bytes":)" << storage.peak_pinned_bytes
             << R"(,"prepare_h2d_bytes":)" << storage.prepare_h2d_bytes
             << R"(,"h2d_bytes":)" << storage.h2d_bytes << R"(,"d2h_bytes":)" << storage.d2h_bytes
+            << R"(,"last_submit_ns":)" << last.submit_ns << R"(,"last_wait_ns":)" << last.wait_ns
+            << R"(,"last_merge_ns":)" << last.merge_ns << R"(,"last_cpu_ns":)" << last.cpu_ns
             << R"(,"last_gpu_ns":)" << last.gpu_ns << "}";
         return out.str();
     }
@@ -135,6 +138,7 @@ struct Engine::State {
                 backend->run(x,y);
                 compare(y,attention_reference(shape,x,keys,values));
             }
+            selected=o.attention_algorithm!=AttentionAlgorithm::standard;
             model.weights.clear(); // SplitAttention owns the snapshot.
             return;
         }
@@ -251,6 +255,7 @@ std::string Engine::diagnostics() const {
     const auto& o=s.options;
     std::ostringstream out;
     out << R"({"payload_sha256":")" << s.model.digest << R"(","device":)" << s.options.device
+        << R"(,"cpu_panel":)" << (s.selected ? o.cpu_panel : 0)
         << R"(,"cpu_tile_rows":)" << (s.selected ? o.cpu_tile_rows : 0)
         << R"(,"cpu_threads":)" << (o.device>=0 ? 0 : s.selected ? o.cpu_threads : 1)
         << R"(,"arena_bytes":)" << arena_bytes()
@@ -266,6 +271,12 @@ std::string Engine::diagnostics() const {
         << R"(,"candidate_median_ns":)" << s.times.candidate_median_ns
         << R"(,"candidate_p95_ns":)" << s.times.candidate_p95_ns
         << R"(,"contract":{"background":)" << o.background << R"(,"replay":)" << o.replay
+        << R"(,"single_wait":)" << o.single_wait
+        << R"(,"attention_algorithm":")" << (o.attention_algorithm==AttentionAlgorithm::blocked ? "blocked" :
+              o.attention_algorithm==AttentionAlgorithm::vectorized ? "vectorized" :
+              o.attention_algorithm==AttentionAlgorithm::warp ? "warp" :
+              o.attention_algorithm==AttentionAlgorithm::batched ? "batched" :
+              o.attention_algorithm==AttentionAlgorithm::fused ? "fused" : "standard") << '"'
         << R"(,"lanes":)" << (o.device>=0 && (o.lanes || o.latency_sms || o.background))
         << R"(,"requested_latency_sms":)" << o.latency_sms << R"(,"chunk_bytes":)" << o.chunk_bytes
         << R"(,"chunks_per_wait":)" << o.chunks_per_wait << R"(,"latency_polls":)" << o.latency_polls

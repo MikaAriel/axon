@@ -152,12 +152,16 @@ class SessionProfile(unittest.TestCase):
 
     def test_tamper(self):
         # Validation-only mutations of a fresh receipt never reach publish().
-        raw = subprocess.check_output([BINARY, self.model, "--mode", "latency",
+        raw = subprocess.check_output([BINARY, self.model, "--no-optimize", "--no-cpu-tiles",
+                                       "--mode", "latency",
                                        "--samples", "100"], env=helper.ENV)
         source = json.loads(raw)
         graph, shape, _ = helper._model(self.model)
         helper._inspect(source, 100, graph, shape, True)
         for path, value in (
+            (("optimize",), True), (("engine", "cpu_panel"), 32),
+            (("candidates", 1, "cpu_panel"), 16), (("candidates", 0, "single_wait"), True),
+            (("engine", "contract", "single_wait"), True), (("engine", "cpu_threads"), 2),
             (("binding", "calls"), 101), (("trace", "uncertain"), 1),
             (("machine", "cuda"), True), (("cache",), "hit"),
             (("candidates", 0, "rounds", 1, "n"), 0),

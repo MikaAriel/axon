@@ -30,6 +30,15 @@ inline NumericKernel bind_numeric_kernel(const axon_numeric_options& shape) noex
     return result;
 }
 
+// Eligible only when the default GEMV uses the same unpeeled FMA tree.
+extern "C" bool axon_bind_gemv_pairs_kernel(const axon_numeric_options&, NumericKernel&,
+                                             std::size_t size) noexcept;
+inline NumericKernel gemv_pairs_kernel(const axon_numeric_options& shape) noexcept {
+    NumericKernel result;
+    if (!axon_bind_gemv_pairs_kernel(shape, result, sizeof(result))) return {};
+    return result;
+}
+
 // Private probe for measured GEMM candidates. The binder runs at the
 // portable baseline and rejects unsupported hosts before returning code.
 extern "C" const char* axon_bind_avx512_kernel(const axon_numeric_options&, unsigned rows,

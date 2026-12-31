@@ -299,7 +299,14 @@ void verify(App& app) {
     spec.goal.async = true;
     {
         auto p = InferencePipeline::prepare_fixed(spec);
-        check(run(p, async_ok, State::consumed).acknowledged);
+        // An exception in the encoder must return the queued result lease.
+        // Exhaust every slot several times before a successful write.
+        for (int i = 0; i < 32; ++i)
+            check(!run(p, encode_error, State::invalid).committed);
+        const auto first = run(p, async_ok, State::consumed);
+        check(first.acknowledged && first.output_bytes == sizeof(answer));
+        for (int i = 0; i < 16; ++i)
+            check(run(p, async_ok, State::duplicate).acknowledged);
     }
     // Inspect the committed state from a new checkout, independent of callbacks.
     ReceiptStore receipts(app.sink);

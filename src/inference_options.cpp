@@ -64,13 +64,30 @@ void detail::validate_options(const Model& model, const Options& o) {
     const bool polling=o.latency_polls!=-1 || o.bulk_polls!=-1;
     validate_device(o,polling);
     validate_transfers(o);
+    if (o.cpu_panel && ((o.cpu_panel!=16 && o.cpu_panel!=32 && o.cpu_panel!=64) || !o.fuse_cpu ||
+                        o.device>=0 || o.background || model.shapes.front().rows<2 || o.cpu_tile_rows==1))
+        throw std::invalid_argument("cpu_panel requires 16, 32 or 64 and fused CPU rows >= 2");
+    if (o.single_wait && (o.device<0 || o.latency_sms || o.lanes || o.background || o.duplex ||
+                          n.op==attention || (o.flags & blas_lt)))
+        throw std::invalid_argument("single_wait requires a foreground CUDA OperatorChain");
+    const auto algo=o.attention_algorithm;
+    if (n.op!=attention && algo!=AttentionAlgorithm::standard)
+        throw std::invalid_argument("attention algorithm requires attention");
     if (o.latency_sms || o.background || o.lanes) {
         if (!product || o.replay || o.duplex || o.flags || o.profile_cuda || o.host_tokens || o.fuse_cpu)
             throw std::invalid_argument("isolated lanes require standalone X @ W without replay or accelerator flags");
         return;
     }
     if (n.op==attention) {
-        if (polling || o.profile_cuda || o.flags || o.duplex || o.replay || o.fuse_cpu ||
+        const bool resident=algo==AttentionAlgorithm::batched || algo==AttentionAlgorithm::fused ||
+                            algo==AttentionAlgorithm::warp;
+        const bool host=algo==AttentionAlgorithm::blocked || algo==AttentionAlgorithm::vectorized;
+        if (algo!=AttentionAlgorithm::standard && ((!resident && !host) ||
+                resident!=(o.device>=0) || o.host_tokens ||
+                (algo!=AttentionAlgorithm::batched &&
+                 (model.shapes.front().cols!=64 || model.shapes[n.b].rows>128))))
+            throw std::invalid_argument("incompatible attention algorithm, device, prefix or shape");
+        if (polling || o.profile_cuda || o.flags || o.duplex || (o.replay && !resident) || o.fuse_cpu ||
             (o.device>=0 && o.host_tokens>=model.shapes[n.b].rows))
             throw std::invalid_argument("unsupported attention options");
         return;
@@ -82,7 +99,7 @@ void detail::validate_options(const Model& model, const Options& o) {
         if (!product || model.shapes.back().cols==1 || o.replay || o.flags!=blas_lt)
             throw std::invalid_argument("blas_lt requires a standalone multi-column X @ W without replay or other flags");
     } else if (o.flags & ~(fuse_add_norm | fuse_linear_bias | fold_transpose | tiled_transpose | compact_pointwise |
-                           warp_rows | packed_views | fp32_moments)) {
+                           warp_rows | packed_views | fp32_moments | specialized_rows | fuse_mlp)) {
         throw std::invalid_argument("unsupported CUDA inference flag");
     }
 }
