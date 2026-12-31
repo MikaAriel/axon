@@ -13,10 +13,12 @@ inline constexpr unsigned compact_mask = 1024u;
 inline constexpr unsigned warp_rows_mask = 2048u;
 inline constexpr unsigned fp32_moments_mask = 8192u;
 inline constexpr unsigned specialized_mask = 16384u;
+inline constexpr unsigned mlp_mask = 32768u;
 // Set by lowering only. It cannot be requested by an external node or flag.
 inline constexpr unsigned lowered_bias_silu = 1u<<31;
+inline constexpr unsigned lowered_bias_relu = 1u<<30;
 inline constexpr unsigned row_mask = pool_mask | 2u | 128u | 256u | 512u | compact_mask |
-                                     warp_rows_mask | 4096u | fp32_moments_mask | specialized_mask;
+                                     warp_rows_mask | 4096u | fp32_moments_mask | specialized_mask | mlp_mask;
 
 inline constexpr bool subwarp(unsigned flags, unsigned precision, unsigned op,
                               std::uint64_t cols) noexcept {
@@ -56,6 +58,7 @@ inline constexpr const char* warp_kernel(unsigned flags, unsigned precision, uns
 // Use the same dispatch for the actual module lookup and plan diagnostics.
 inline constexpr const char* compact_kernel(unsigned flags, unsigned precision, unsigned op) noexcept {
     if ((flags & lowered_bias_silu) && op==AXON_OP_ADD_BIAS && precision==32) return "bias_silu";
+    if ((flags & lowered_bias_relu) && op==AXON_OP_ADD_BIAS && precision==32) return "bias_relu";
     if (!(flags & compact_mask) || precision!=32) return nullptr;
     switch (op) {
     case AXON_OP_ADD_BIAS: return "compact_add_bias";

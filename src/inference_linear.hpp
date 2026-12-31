@@ -1,8 +1,22 @@
 #pragma once
+#include <algorithm>
 #include <cstddef>
 #include <span>
 
 namespace axon::inference::detail {
+
+inline bool cpu_panel_available(unsigned columns) noexcept {
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+    if (!__builtin_cpu_supports("avx2") || !__builtin_cpu_supports("fma")) return false;
+#ifdef AXON_WITH_AVX512
+    if (columns==32) return __builtin_cpu_supports("avx512f");
+#endif
+    return columns==16;
+#else
+    (void)columns;
+    return false;
+#endif
+}
 
 // Only small panels with a complete SIMD inner dimension. Bound each
 // product before using it as an element offset, including the batch stride.
@@ -25,23 +39,37 @@ inline bool direct_grouped_supported(std::size_t groups, std::size_t m,
 #include <stdexcept>
 namespace axon::inference::detail {
 
-// A tile has 1..4 rows and one or two complete AVX vectors. Specialize
+// A tile has 1..6 rows and one or two complete AVX vectors. Specialize
 // both dimensions so a short panel never touches a nonexistent row or
 // reads a second vector beyond the last eight columns of the packed RHS.
-template<unsigned Rows, unsigned Vectors>
+template<unsigned Rows, unsigned Vectors, bool Panel=false>
 [[gnu::target("avx2,fma"), gnu::always_inline]]
 inline void linear_tile(const float* a, const float* b, const float* bias, float* out,
-                        std::size_t k, std::size_t n, bool relu) {
-    static_assert(Rows>=1 && Rows<=4 && Vectors>=1 && Vectors<=2);
+                        std::size_t k, std::size_t n, bool relu,
+                        std::size_t first=0, std::size_t last=0) {
+    static_assert(Rows>=1 && Rows<=6 && Vectors>=1 && Vectors<=2);
     __m256 dot[Rows][Vectors]{};
-    for (std::size_t p=0; p<k; ++p) {
+    if constexpr (Panel) {
+        if (first) for (unsigned r=0; r<Rows; ++r)
+            for (unsigned v=0; v<Vectors; ++v)
+                dot[r][v]=_mm256_loadu_ps(out+r*n+8*v);
+    } else { first=0; last=k; }
+    for (std::size_t p=first; p<last; ++p) {
         __m256 weights[Vectors];
         for (unsigned v=0; v<Vectors; ++v)
-            weights[v]=_mm256_loadu_ps(b+p*n+8*v);
+            weights[v]=_mm256_loadu_ps(b+p*(Panel ? 16 : n)+8*v);
         for (unsigned r=0; r<Rows; ++r) {
             const auto x=_mm256_broadcast_ss(a+r*k+p);
             for (unsigned v=0; v<Vectors; ++v)
                 dot[r][v]=_mm256_fmadd_ps(x,weights[v],dot[r][v]);
+        }
+    }
+    if constexpr (Panel) {
+        if (!bias || last!=k) {
+            for (unsigned r=0; r<Rows; ++r)
+                for (unsigned v=0; v<Vectors; ++v)
+                    _mm256_storeu_ps(out+r*n+8*v,dot[r][v]);
+            return;
         }
     }
     for (unsigned v=0; v<Vectors; ++v) {
@@ -54,6 +82,92 @@ inline void linear_tile(const float* a, const float* b, const float* bias, float
         }
     }
 }
+
+// A panel occupies [K,16] or [K,32] contiguous elements. Reuse each L1
+// slice across all rows before moving to the next K slice. FP32 partial
+// stores preserve the same ordered FMA chain. Bias and activation are
+// applied exactly once, after the final slice.
+[[gnu::target("avx2,fma")]]
+inline void linear_panels16(const float* a, const float* b, const float* bias, float* out,
+                            std::size_t m, std::size_t k, std::size_t n, bool relu,
+                            std::size_t depth) {
+    if (!depth || n%16) throw std::invalid_argument("invalid AVX2 panel");
+    for (std::size_t j=0; j<n; j+=16) {
+        const auto* offset=bias ? bias+j : nullptr;
+        for (std::size_t first=0; first<k; first+=depth) {
+            const auto last=std::min(first+depth,k);
+            std::size_t i=0;
+            for (; m-i>=6; i+=6)
+                linear_tile<6,2,true>(a+i*k,b+j*k,offset,out+i*n+j,k,n,relu,first,last);
+            if (m-i>=4) {
+                linear_tile<4,2,true>(a+i*k,b+j*k,offset,out+i*n+j,k,n,relu,first,last);
+                i+=4;
+            }
+            for (; i<m; ++i)
+                linear_tile<1,2,true>(a+i*k,b+j*k,offset,out+i*n+j,k,n,relu,first,last);
+        }
+    }
+}
+
+#ifdef AXON_WITH_AVX512
+template<unsigned Rows>
+[[gnu::target("avx512f,fma"), gnu::always_inline]]
+inline void panel_tile32(const float* a, const float* b, const float* bias, float* out,
+                         std::size_t k, std::size_t n, bool relu,
+                         std::size_t first, std::size_t last) {
+    static_assert(Rows>=1 && Rows<=8);
+    __m512 low[Rows]{}, high[Rows]{};
+    if (first) for (unsigned r=0; r<Rows; ++r) {
+        low[r]=_mm512_loadu_ps(out+r*n);
+        high[r]=_mm512_loadu_ps(out+r*n+16);
+    }
+    for (std::size_t p=first; p<last; ++p) {
+        const auto w0=_mm512_loadu_ps(b+p*32), w1=_mm512_loadu_ps(b+p*32+16);
+        for (unsigned r=0; r<Rows; ++r) {
+            const auto x=_mm512_set1_ps(a[r*k+p]);
+            low[r]=_mm512_fmadd_ps(x,w0,low[r]);
+            high[r]=_mm512_fmadd_ps(x,w1,high[r]);
+        }
+    }
+    if (bias && last==k) {
+        const auto b0=_mm512_loadu_ps(bias), b1=_mm512_loadu_ps(bias+16);
+        for (unsigned r=0; r<Rows; ++r) {
+            low[r]=_mm512_add_ps(low[r],b0);
+            high[r]=_mm512_add_ps(high[r],b1);
+            if (relu) {
+                low[r]=_mm512_maskz_max_ps(0xffff,_mm512_setzero_ps(),low[r]);
+                high[r]=_mm512_maskz_max_ps(0xffff,_mm512_setzero_ps(),high[r]);
+            }
+        }
+    }
+    for (unsigned r=0; r<Rows; ++r) {
+        _mm512_storeu_ps(out+r*n,low[r]);
+        _mm512_storeu_ps(out+r*n+16,high[r]);
+    }
+}
+
+[[gnu::target("avx512f,fma")]]
+inline void linear_panels32(const float* a, const float* b, const float* bias, float* out,
+                            std::size_t m, std::size_t k, std::size_t n, bool relu,
+                            std::size_t depth) {
+    if (!depth || n%32) throw std::invalid_argument("invalid AVX-512 panel");
+    for (std::size_t j=0; j<n; j+=32) {
+        const auto* offset=bias ? bias+j : nullptr;
+        for (std::size_t first=0; first<k; first+=depth) {
+            const auto last=std::min(first+depth,k);
+            std::size_t i=0;
+            for (; m-i>=8; i+=8)
+                panel_tile32<8>(a+i*k,b+j*k,offset,out+i*n+j,k,n,relu,first,last);
+            if (m-i>=4) {
+                panel_tile32<4>(a+i*k,b+j*k,offset,out+i*n+j,k,n,relu,first,last);
+                i+=4;
+            }
+            for (; i<m; ++i)
+                panel_tile32<1>(a+i*k,b+j*k,offset,out+i*n+j,k,n,relu,first,last);
+        }
+    }
+}
+#endif
 
 template<unsigned Rows>
 [[gnu::target("avx2,fma"), gnu::always_inline]]

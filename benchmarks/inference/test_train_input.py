@@ -31,6 +31,12 @@ class Inputs(unittest.TestCase):
             ):
                 t.cli(argv)
         self.assertEqual(t.cli([]).batches, [32, 128])
+        self.assertEqual(t.cli([]).seeds, 5)
+        self.assertNotIn("additional_routes", vars(t.cli([])))
+        extended = t.cli(["--additional-routes"])
+        self.assertEqual(extended.seeds, 7)
+        self.assertEqual(t.routes_for(extended), t.EXTENDED_ROUTES)
+        self.assertEqual(t.cli(["--additional-routes", "--seeds", "1"]).seeds, 1)
 
     def test_fixture(self):
         for seed in range(7731, 7736):
@@ -50,6 +56,9 @@ class Inputs(unittest.TestCase):
         except ModuleNotFoundError:
             self.skipTest("build the Python extension to check AXON plans")
         raw, basis, exact, _ = t.fixture(4099, 7731)
+        projected = np.empty_like(exact[:4099])
+        axon.matmul(raw[:4099], basis, out=projected)
+        self.assertEqual(t.digest(projected), t.digest(exact[:4099]))
         for batch in (32, 128):
             slots = [np.zeros((batch, t.FEATURES), np.float32) for _ in range(t.RING)]
             plans = {n: t.Projection(axon, basis, slots, n) for n in (batch, 4099 % batch)}
@@ -60,6 +69,10 @@ class Inputs(unittest.TestCase):
                 np.testing.assert_array_equal(
                     slots[slot][: len(data)], exact[start : start + len(data)]
                 )
+                out = slots[slot][: len(data)]
+                out.fill(np.nan)
+                axon.matmul(data, basis, out=out)
+                np.testing.assert_array_equal(out, exact[start : start + len(data)])
 
     def test_order(self):
         t.validate_ids([np.arange(4), np.arange(4, 7)], 7, 4)
@@ -170,25 +183,72 @@ class Inputs(unittest.TestCase):
         )
         labels = NS(cuda=lambda non_blocking: None, is_pinned=lambda: True)
         loader = [(Buffer(raw[i : min(19, i + 4)]), labels, None) for i in range(0, 19, 4)]
-        pipe = t.Pipeline(fake, None, "numpy", loader, raw[:19], basis, labels, 4)
-        list(pipe.batches())
-        np.testing.assert_array_equal(np.concatenate(complete), exact[:12])
-        np.testing.assert_array_equal(pipe.fences[0].src, exact[16:19])
-        np.testing.assert_array_equal(pipe.fences[1].src, exact[12:16])
+        native = NS(matmul=Mock(side_effect=np.matmul))
+        for route in ("numpy", "axon-direct"):
+            complete.clear()
+            pipe = t.Pipeline(fake, native, route, loader, raw[:19], basis, labels, 4)
+            list(pipe.batches())
+            np.testing.assert_array_equal(np.concatenate(complete), exact[:12])
+            np.testing.assert_array_equal(pipe.fences[0].src, exact[16:19])
+            np.testing.assert_array_equal(pipe.fences[1].src, exact[12:16])
+        self.assertEqual(native.matmul.call_count, len(loader))
+        for i, call in enumerate(native.matmul.call_args_list):
+            self.assertIs(call.args[0], loader[i][0].data)
+            self.assertIs(call.args[1], basis)
+            self.assertTrue(np.shares_memory(call.kwargs["out"], pipe.arrays[i % t.RING]))
+
+    def test_resident_projection_is_private_and_excludes_holdout(self):
+        class Host:
+            def __init__(self, data):
+                self.data = data
+
+            def numpy(self):
+                return self.data
+
+            def cuda(self):
+                return self.data.copy()
+
+        fake = NS(
+            from_numpy=Host,
+            arange=np.arange,
+            float32=np.float32,
+            empty=lambda shape, dtype, pin_memory: Host(np.empty(shape, dtype)),
+        )
+        native = NS(matmul=Mock(side_effect=np.matmul))
+        n = 19
+        raw, basis, exact, labels = t.fixture(n, 7731)
+        expected = t.digest(raw[:n], basis, exact[:n], labels[:n])
+        pipe = t.Pipeline(fake, native, "axon-resident", None, raw[:n], basis, labels[:n], 4)
+        self.assertEqual(pipe.cache_sha256, expected)
+        raw[0, 0] += 1
+        basis[0, 0] += 1
+        for _ in range(2):
+            x, y, ids = zip(*pipe.batches())
+            t.validate_ids(ids, n, 4)
+            np.testing.assert_array_equal(np.concatenate(x), exact[:n])
+            np.testing.assert_array_equal(np.concatenate(y), labels[:n])
+        self.assertEqual(native.matmul.call_count, 1)
+        changed = t.Pipeline(fake, native, "axon-resident", None, raw[:n], basis, labels[:n], 4)
+        self.assertNotEqual(changed.cache_sha256, expected)
+        self.assertEqual(native.matmul.call_count, 2)
 
 
 class Report(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        cls.report = cls.make_report(t.ROUTES)
+
+    @staticmethod
+    def make_report(routes):
         # Build a complete report without running a training framework.
         pairs = []
         rates = {}
         for batch in (32, 128):
-            rates[str(batch)] = {k: 40990.0 for k in t.ROUTES}
+            rates[str(batch)] = {k: 40990.0 for k in routes}
             steps = (4099 + batch - 1) // batch
-            for i, seed in enumerate(range(7731, 7736)):
+            for i, seed in enumerate(range(7731, 7731 + len(routes))):
                 runs = []
-                for route in t.ROUTES[i:] + t.ROUTES[:i]:
+                for route in routes[i:] + routes[:i]:
                     epoch = dict(
                         wall_ms=100.0,
                         mean_step_ms=100.0 / steps,
@@ -214,6 +274,9 @@ class Report(unittest.TestCase):
                             train_ms_to_target=300.0,
                         )
                     )
+                    if route == "axon-resident":
+                        x, w, expected, y = t.fixture(4099, seed)
+                        runs[-1]["cache_sha256"] = t.digest(x[:4099], w, expected[:4099], y[:4099])
                 pairs.append(
                     dict(
                         seed=seed,
@@ -223,17 +286,38 @@ class Report(unittest.TestCase):
                         runs=runs,
                     )
                 )
-        cls.report = dict(
+        args = dict(batches=[32, 128], seeds=len(routes), workers=0, epochs=4, samples=4099)
+        if routes == t.EXTENDED_ROUTES:
+            args.update(additional_routes=True)
+        return dict(
             scope="fixed_projection_for_pytorch_cuda_training",
             device="offline",
             torch="test",
             cuda="test",
             numpy="test",
             validation_target=0.8,
-            arguments=dict(batches=[32, 128], seeds=5, workers=0, epochs=4, samples=4099),
+            arguments=args,
             samples_per_s=rates,
             paired=pairs,
         )
+
+    def test_full_extended_protocol(self):
+        report = self.make_report(t.EXTENDED_ROUTES)
+        self.assertEqual(len(verify.verify(report)), 14)
+        for change in (
+            lambda r: r["arguments"].update(additional_routes=1),
+            lambda r: r["arguments"].pop("additional_routes"),
+            lambda r: r["arguments"].update(seeds=5),
+            lambda r: r["paired"][0]["runs"][-1].update(cache_sha256="0" * 64),
+            lambda r: r["paired"][0]["runs"][-1].pop("cache_sha256"),
+            lambda r: r["paired"][0]["runs"][-2].update(cache_sha256="0" * 64),
+            lambda r: r["paired"][0]["runs"][-2].update(weights_sha256="0" * 64),
+            lambda r: r["paired"][0]["runs"].pop(),
+        ):
+            invalid = deepcopy(report)
+            change(invalid)
+            with self.assertRaises(ValueError):
+                verify.verify(invalid)
 
     def test_summary_and_unreached_target(self):
         rows = verify.verify(self.report)

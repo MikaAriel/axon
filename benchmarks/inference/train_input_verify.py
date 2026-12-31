@@ -38,9 +38,17 @@ def same(value, expected):
     require(math.isclose(number(value), expected, rel_tol=1e-12), "derived measurement mismatch")
 
 
-@lru_cache(maxsize=len(SEEDS))
+@lru_cache(maxsize=len(bench.EXTENDED_ROUTES))
+def fixture_digests(seed):
+    raw, basis, exact, labels = bench.fixture(SAMPLES, seed)
+    return (
+        bench.digest(raw, basis, exact, labels),
+        bench.digest(raw[:SAMPLES], basis, exact[:SAMPLES], labels[:SAMPLES]),
+    )
+
+
 def fixture_digest(seed):
-    return bench.digest(*bench.fixture(SAMPLES, seed))
+    return fixture_digests(seed)[0]
 
 
 def check_run(row, batch):
@@ -87,10 +95,10 @@ def check_run(row, batch):
     same(row["samples_per_s"], 1000 * SAMPLES * (EPOCHS - 1) / warm)
 
 
-def summarize(report, batch, groups):
+def summarize(report, batch, groups, routes=bench.ROUTES):
     rates = report["samples_per_s"][str(batch)]
-    require(set(rates) == set(bench.ROUTES), "missing or unexpected route summary")
-    for route in bench.ROUTES:
+    require(set(rates) == set(routes), "missing or unexpected route summary")
+    for route in routes:
         runs = [g[route] for g in groups]
         rates_per_seed = [r["samples_per_s"] for r in runs]
         same(rates[route], median(rates_per_seed))
@@ -126,17 +134,23 @@ def _verify(report):
         "missing device or software version",
     )
     args = report["arguments"]
+    require(type(args) is dict, "missing training protocol")
+    extended = "additional_routes" in args
+    if extended:
+        require(args["additional_routes"] is True, "invalid extended protocol flag")
+    routes = bench.EXTENDED_ROUTES if extended else bench.ROUTES
+    seeds = range(SEEDS.start, SEEDS.start + len(routes))
     require(
-        type(args) is dict
-        and type(args["workers"]) is int
+        type(args["workers"]) is int
         and args["workers"] in (0, 2, 4)
         and args
         == dict(
             workers=args["workers"],
-            seeds=len(SEEDS),
+            seeds=len(seeds),
             batches=list(BATCHES),
             samples=SAMPLES,
             epochs=EPOCHS,
+            **({"additional_routes": True} if extended else {}),
         )
         and all(
             type(x) is int for x in [args["epochs"], args["samples"], args["seeds"], *args["batches"]]
@@ -145,7 +159,7 @@ def _verify(report):
     )
     require(set(report["samples_per_s"]) == {str(n) for n in BATCHES}, "incorrect batch summary")
     pairs = report["paired"]
-    require(type(pairs) is list and len(pairs) == len(SEEDS) * len(BATCHES), "incorrect trial count")
+    require(type(pairs) is list and len(pairs) == len(seeds) * len(BATCHES), "incorrect trial count")
     groups = {b: [] for b in BATCHES}
     seen = set()
     for group in pairs:
@@ -154,31 +168,36 @@ def _verify(report):
             type(batch) is int
             and batch in BATCHES
             and type(seed) is int
-            and seed in SEEDS
+            and seed in seeds
             and (batch, seed) not in seen,
             "unknown or repeated batch/seed pair",
         )
         seen.add((batch, seed))
-        require(group["fixture_sha256"] == fixture_digest(seed), "synthetic fixture mismatch")
+        full_digest, cache_digest = fixture_digests(seed)
+        require(group["fixture_sha256"] == full_digest, "synthetic fixture mismatch")
         number(group["loader_first_pass_ms"], minimum=1e-6)
         runs = group["runs"]
-        offset = seed - SEEDS.start
+        offset = seed - seeds.start
         require(
             type(runs) is list
-            and tuple(r["route"] for r in runs) == bench.ROUTES[offset:] + bench.ROUTES[:offset],
+            and tuple(r["route"] for r in runs) == routes[offset:] + routes[:offset],
             "incomplete or unbalanced routes",
         )
         for row in runs:
             check_run(row, batch)
-        bench.check_matched(runs)
+            if row["route"] == "axon-resident":
+                require(row["cache_sha256"] == cache_digest, "resident cache identity mismatch")
+            else:
+                require("cache_sha256" not in row, "unexpected resident cache identity")
+        bench.check_matched(runs, routes)
         groups[batch].append({r["route"]: r for r in runs})
     for field in ("audit_sha256", "weights_sha256"):
         require(len({p["runs"][0][field] for p in pairs}) == len(pairs), "reused training digest")
-    return [row for batch in BATCHES for row in summarize(report, batch, groups[batch])]
+    return [row for batch in BATCHES for row in summarize(report, batch, groups[batch], routes)]
 
 
 def verify(report):
-    """Validate one decoded report. Return ten summary rows or raise ValueError."""
+    """Validate one complete five- or seven-route report and return its summary."""
     try:
         return _verify(report)
     except (KeyError, TypeError, OverflowError, IndexError) as exc:

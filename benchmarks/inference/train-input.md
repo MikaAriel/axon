@@ -15,12 +15,32 @@ data pipeline. It cannot establish general training acceleration.
 | `torch_gpu` | Pinned DataLoader batch, asynchronous H2D, CUDA matrix multiply |
 | `resident` | Use already projected features and labels stored on the GPU, with no loader. This reference omits recurring preparation. |
 
+Pass `--additional-routes` to include two more measurements.
+
+| Route | Input preparation |
+|---|---|
+| `axon-direct` | Read the pinned DataLoader batch through its NumPy view. AXON's synchronous CPU `matmul` writes into the pinned output used for asynchronous H2D. |
+| `axon-resident` | Once per trial, project all training rows into a pinned destination with AXON, then upload the projected features and labels. Each step slices these GPU tensors. |
+
 The CPU routes reuse two host destinations, fencing the previous H2D read before
-each overwrite. AXON has separate plans for full and short batches, including
-each destination. The input copy is charged to AXON. A shared DataLoader uses
+each overwrite when streaming. The `axon` route has separate plans for full and
+short batches, including each destination. Its input copy is charged to that
+route. The direct variant removes this explicit copy and uses the unbound
+matmul API, so its timing difference includes the change in dispatch. The
+loader and H2D still move data. A shared DataLoader uses
 unshuffled synthetic rows in all epochs and persistent workers when enabled.
 Input storage and CUDA matmul are FP32 with TF32 disabled. All synthetic
 products and sums are exactly representable in FP32.
+
+The resident variants are only applicable to immutable projections, input
+rows, labels and order. The `axon-resident` cache belongs to a single trial.
+Every seed and batch-size trial rebuilds it. The cache excludes the 512
+validation rows. Its `cache_sha256` covers the training inputs, projection
+matrix, computed features and training labels in that order. The synchronized
+`pipeline_prepare_ms` includes the CPU projection, digest and upload. Report
+that cost alongside warm throughput, especially for short runs. For a total
+including setup, add `pipeline_prepare_ms` to the sum of epoch `wall_ms`.
+This still excludes the shared loader startup, audit and validation.
 
 ## Running the experiment
 
@@ -45,6 +65,14 @@ for workers in 0 2 4; do
 done
 ```
 
+For the seven-route comparison use the same environment and a separate file.
+
+```sh
+python3 -B benchmarks/inference/train_input.py --additional-routes --workers 0 \
+  --batches 32 128 --samples 4099 --epochs 4 > train-input-extended.json
+python3 -B benchmarks/inference/train_input_verify.py train-input-extended.json > train-input-extended.csv
+```
+
 For a short integration check, use `--workers 0 --seeds 1 --batches 32 --samples 1027`.
 An independent worker-count pilot may use `--seeds 1 --batches 128 --samples 1283`.
 Keep pilots separate from the full paired results. The offline checks run
@@ -53,9 +81,10 @@ They do not train a model or use CUDA. The native projection check needs the ext
 
 ## Reading the JSON
 
-- Default seeds run from 7731 through 7735. Each seed rotates the order of
-  the five routes. Compare the same batch, seed, worker count and fixture hash.
-  Results share one process per invocation. The five-seed run balances route
+- Default seeds run from 7731 through 7735, or through 7737 with
+  `--additional-routes`. Each seed rotates the route order.
+  Compare the same batch, seed, worker count and fixture hash.
+  Results share one process per invocation. The full run balances route
   position. It does not estimate cross-process startup variance.
 - An untimed audit checks every feature and label against an integer oracle,
   and compares the initial parameters, first ten outputs, losses, gradients
@@ -91,17 +120,21 @@ python3 -B benchmarks/inference/train_input_verify.py train-input-0.json train-i
 ```
 
 Pass only completed reports. Each file must contain both batch sizes, the
-five paired seeds 7731–7735, 4,099 training samples, four epochs and all five
-routes in their scheduled rotation. A report covers one worker count. The
+paired seeds, 4,099 training samples, four epochs and all routes in their
+scheduled rotation. The base protocol requires five seeds and five routes.
+The extended protocol requires seven of each and a matching cache digest
+reconstructed from the integer oracle. A report covers one worker count. The
 verifier rejects short pilots and recomputes fixture SHA-256, elapsed times,
 throughput, update counts and time to the accuracy target. It checks matched
 training evidence for all routes. Agreement between recorded hashes cannot
 prove that a run happened or authenticate the source of a report.
 
-Each report yields ten CSV rows. `paired_axon_over_route` is the median of
-five within-seed AXON throughput ratios. A value above one favors AXON.
+Each report yields ten CSV rows, or fourteen with the extra routes.
+`paired_axon_over_route` is the median of
+within-seed throughput ratios using the original `axon` route as numerator.
+A value above one favors that original route.
 `axon_wins` counts strict wins against that row's route. Dividing two
 medians of `samples_per_s` need not give the same result. The first epoch,
 mean warm epoch, mean warm host wait per epoch and final held-out accuracy
 columns show medians over seeds. Peak allocated bytes use the maximum.
-`train_ms_to_target` is blank unless all five seeds reached the target.
+`train_ms_to_target` is blank unless all scheduled seeds reached the target.

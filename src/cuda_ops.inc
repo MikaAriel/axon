@@ -3,10 +3,40 @@
 CUfunction transpose_functions[2]{}, partial_functions[2]{}, finish_functions[2]{};
 CUfunction stats_functions[2]{}, weighted_functions[2]{};
 CUfunction packed_function{}, repeat_grid{}, add_rows{}, mul_rows{}, bias_silu_function{};
+CUfunction bias_relu_function{}, residual_norm64_function{};
 CUfunction compact_functions[AXON_OP_SOFTPLUS+1]{};
 CUfunction warp_functions[AXON_OP_LAYER_NORM+1]{};
 CUfunction subwarp_functions[AXON_OP_LAYER_NORM+1]{};
 CUfunction warp_fp32_norm{};
+void load_ops() {
+    if (!ops_module) {
+        static const char ptx[] =
+#include "axon_cuda_ops.inc"
+        ;
+        check(cuModuleLoadData(&ops_module,ptx),"load AXON operators");
+    }
+}
+void residual_norm64(const void* a,const void* residual,const void* gamma,const void* beta,
+                     void* y,int rows,double eps) override {
+    submit(false,[&](Lane& lane) {
+        require(rows>0 && unsigned(rows)<=UINT_MAX/64 && eps>0 && float(eps)>0 &&
+                eps<=std::numeric_limits<float>::max(), "invalid residual norm shape or epsilon");
+        const auto row_bytes=64*sizeof(float), bytes=row_bytes*rows;
+        auto valid=[&](const void* v,std::size_t n) {
+            return contains(v,n) && !(address(v)%alignof(float)) && !overlap(v,n,y,bytes);
+        };
+        require(contains(y,bytes) && !(address(y)%alignof(float)) &&
+                valid(a,bytes) && valid(residual,bytes) && (!gamma || valid(gamma,row_bytes)) &&
+                (!beta || valid(beta,row_bytes)), "invalid residual norm binding");
+        load_ops();
+        auto& fn=residual_norm64_function;
+        if (!fn) check(cuModuleGetFunction(&fn,ops_module,"residual_norm64"),"load residual norm");
+        float tolerance=float(eps);
+        void* params[]{&a,&residual,&gamma,&beta,&y,&rows,&tolerance};
+        check(cuLaunchKernel(fn,1+(rows-1)/4,1,1,128,1,1,0,lane.stream,params,nullptr),
+              "launch residual norm");
+    });
+}
 void apply(unsigned op, const void* a, const void* b, const void* c, void* y,
            unsigned precision, int rows, int cols, int width, int batches,
            double eps, double scale, void* scratch, unsigned flags,
@@ -39,12 +69,7 @@ void apply(unsigned op, const void* a, const void* b, const void* c, void* y,
             else multiply(1.0,cublasDgemmStridedBatched);
             return;
         }
-        if (!ops_module) {
-            static const char ptx[] =
-#include "axon_cuda_ops.inc"
-            ;
-            check(cuModuleLoadData(&ops_module,ptx),"load AXON operators");
-        }
+        load_ops();
         if (const auto* name=warp_kernel(flags,precision,op,cols)) {
             constexpr auto limit=std::numeric_limits<float>::max();
             require(rows>0 && cols>0 && batches==1 && out_rows==rows &&
@@ -88,7 +113,8 @@ void apply(unsigned op, const void* a, const void* b, const void* c, void* y,
                     (binary ? b_rows==(bias ? 1 : rows) && b_cols==cols &&
                               contains(b,rhs_bytes) && !overlap(b,rhs_bytes,y,bytes) : !b),
                     "invalid compact pointwise binding");
-            auto& fn=(flags & lowered_bias_silu) ? bias_silu_function : compact_functions[op];
+            auto& fn=(flags & lowered_bias_silu) ? bias_silu_function :
+                     (flags & lowered_bias_relu) ? bias_relu_function : compact_functions[op];
             if (!fn) check(cuModuleGetFunction(&fn,ops_module,name),"load compact pointwise operator");
             constexpr unsigned block=128;
             void* params[]{&a,&b,&y,&count,&cols};

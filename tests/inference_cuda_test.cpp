@@ -1,5 +1,6 @@
 // Compare full CPU-computed outputs on changed bindings. Hardware is opt-in.
 #include "inference_detail.hpp"
+#include "../benchmarks/inference/trt_resident.hpp"
 
 #include <algorithm>
 #include <array>
@@ -19,6 +20,7 @@
 #include <openssl/sha.h>
 #include <cstring>
 #include <fstream>
+namespace axon::detail { extern thread_local unsigned exchange_fault; }
 #endif
 
 namespace {
@@ -31,7 +33,7 @@ void check(bool ok, std::source_location where=std::source_location::current()) 
     if (!ok) throw std::runtime_error("CUDA inference check failed at line "+std::to_string(where.line()));
 }
 
-void pointwise(unsigned flags) {
+void pointwise(unsigned flags, bool single_wait=false) {
     Model m;
     m.shapes.assign(6,{3,5});
     m.nodes={{AXON_OP_TANH,1,0,none,none,1e-5,1},
@@ -39,7 +41,7 @@ void pointwise(unsigned flags) {
              {AXON_OP_MUL,1,1,2,none,1e-5,1},
              {AXON_OP_SOFTPLUS,1,0,none,none,1e-5,1},
              {AXON_OP_ADD,1,3,4,none,1e-5,1}};
-    auto plan=make_cuda(m,{.device=0,.replay=true,.profile_cuda=true,.flags=flags});
+    auto plan=make_cuda(m,{.device=0,.replay=true,.profile_cuda=true,.flags=flags,.single_wait=single_wait});
     std::vector<float> x(15),y(15);
     check(plan->arena_bytes()==3*x.size()*sizeof(float));
     for (int r=0; r<3; ++r) {
@@ -59,6 +61,11 @@ void pointwise(unsigned flags) {
     check(diag.contains("\"replay_calls\":2,"));
     check(diag.contains("\"last_stream_intervals_ns\":{\"h2d\":"));
     check(diag.contains("\"h2d_bytes\":180,") && diag.contains("\"d2h_bytes\":180,"));
+    check(diag.contains(single_wait ? "\"pinned_exchanges\":3," : "\"pinned_exchanges\":0,"));
+#ifdef AXON_INFERENCE_MOCK
+    check(diag.contains(single_wait ? "\"mock_finishes\":3," : "\"mock_finishes\":0,"));
+    check(diag.contains(single_wait ? "\"mock_waits\":0," : "\"mock_waits\":9,"));
+#endif
     try {
         (void)make_cuda(m,{.device=0,.arena_limit=0});
         check(false);
@@ -608,6 +615,292 @@ void shared_lanes(unsigned sms) {
     check(field(diag,"h2d_bytes")==24+16*32 && field(diag,"d2h_bytes")==16*48);
 }
 
+void pinned_chain() {
+    axon::RuntimeOptions o;
+    o.numeric_only=true;
+    o.calibration_budget_bytes=0;
+    axon::Runtime rt(o);
+    rt.initialize();
+    auto ctx=rt.arrays({.device=0});
+    auto x=ctx.empty_host<float>(2,4,true), y=ctx.empty_host<float>(2,4,true);
+    auto dx=ctx.empty({nullptr,0,2,4,4,32,0,0,1}), dy=ctx.empty(dx.descriptor());
+    const axon::Array inputs[]{dx};
+    const axon::OperatorNode nodes[]{{AXON_OP_RELU,1,0,none,none,1e-5,1}};
+    auto chain=ctx.prepare_operators(nodes,inputs,dy,true);
+    auto final=ctx.empty(dx.descriptor());
+    auto next=ctx.prepare_operators(nodes,std::span(&dy,1),final,true);
+    auto reject=[&](int error, auto&& run) {
+        try { run(); check(false); }
+        catch (const axon::NumericError& e) { check(e.status==error); }
+    };
+    reject(AXON_BAD_LAYOUT,[&]{ chain.run_pinned(x,y); });
+    reject(AXON_BAD_LAYOUT,[&]{ next.run_to_pinned(y); });
+    int status;
+    auto fill=[&](axon::Array& a,float base) {
+        auto write=a.try_write(status);
+        check(bool(write));
+        for (int j=0;j<8;++j) static_cast<float*>(write.data())[j]=base+j;
+        write.commit();
+    };
+    auto verify=[&](const axon::Array& a,float base) {
+        auto read=a.try_read(status);
+        check(bool(read));
+        const auto* data=reinterpret_cast<const float*>(read.bytes().data());
+        for (int j=0;j<8;++j) check(data[j]==std::max(0.f,base+j));
+    };
+    fill(x,-3);
+    auto page=ctx.empty_host<float>(2,4);
+    auto wrong=ctx.empty_host<float>(1,8,true);
+    auto foreign=rt.arrays({.device=0}).empty_host<float>(2,4,true);
+    reject(AXON_BAD_LAYOUT,[&]{ chain.run_pinned(x,page); });
+    reject(AXON_BAD_LAYOUT,[&]{ chain.run_pinned(x,wrong); });
+    reject(AXON_BAD_LAYOUT,[&]{ chain.run_pinned(x,foreign); });
+    reject(AXON_ALIAS,[&]{ chain.run_pinned(x,x); });
+    reject(AXON_NUMERIC_UNAVAILABLE,[&]{ chain.run_pinned(x,y,true); });
+    check(!dx.generation() && !dy.generation() && !y.generation());
+    chain.run_pinned(x,y);
+    verify(y,-3);
+    check(dx.generation()==1 && dy.generation()==1 && y.generation()==1);
+    {
+        auto hold=y.try_read();
+        reject(AXON_NUMERIC_BUSY,[&]{ chain.run_pinned(x,y,true); });
+        check(y.generation()==1 && dy.generation()==1);
+    }
+    {
+        auto hold=dx.try_read();
+        reject(AXON_NUMERIC_BUSY,[&]{ chain.run_pinned(x,y,true); });
+    }
+    // Change both pinned endpoints during capture and subsequent replay.
+    auto alternate=ctx.empty_host<float>(2,4,true);
+    fill(alternate,10.f);
+    chain.run_pinned(alternate,x,true);
+    verify(x,10.f);
+    verify(y,-3);
+    fill(x,-6.f);
+    chain.run_pinned(x,y,true);
+    verify(y,-6.f);
+    chain.execute_replay();
+    check(dx.generation()==3 && dy.generation()==4 && y.generation()==2);
+    check(field(chain.diagnostics(),"pinned_exchanges")==3);
+    check(field(ctx.diagnostics(),"h2d_bytes")==96 && field(ctx.diagnostics(),"d2h_bytes")==96);
+    auto keep=ctx.empty_host<float>(2,4,true);
+    ctx.to_host(dy,keep);
+    verify(keep,-6.f);
+    for (int pass=0;pass<2;++pass) {
+        fill(x,-4.f+pass);
+        chain.run_from_pinned(x,true);
+        next.run_to_pinned(y,pass!=0);
+        verify(y,-4.f+pass);
+    }
+    check(field(ctx.diagnostics(),"h2d_bytes")==160 && field(ctx.diagnostics(),"d2h_bytes")==192);
+#ifdef AXON_INFERENCE_MOCK
+    for (unsigned fault:{1,2}) {
+        axon::detail::exchange_fault=fault;
+        const auto gen=y.generation();
+        bool failed=false;
+        try { chain.run_pinned(x,y); }
+        catch (const std::runtime_error&) { failed=true; }
+        check(failed && !axon::detail::exchange_fault && y.generation()==gen && !y.try_read());
+        check(!dy.try_read() && !dx.try_read());
+        if (fault==1) {
+            chain.run_pinned(x,y);
+            verify(y,-3.f);
+        } else {
+            check(!x.try_write(status) && !y.try_write(status) && !dy.try_write(status));
+            check(x.try_host_view().empty() && !x.try_read());
+            check(ctx.diagnostics().contains("\"mock_poisoned\":true"));
+        }
+    }
+#endif
+}
+
+void whole_exchange_bindings() {
+    axon::RuntimeOptions o;
+    o.numeric_only=true;
+    o.calibration_budget_bytes=0;
+    axon::Runtime rt(o);
+    rt.initialize();
+    auto ctx=rt.arrays({.device=0});
+    auto x=ctx.empty_host<float>(2,4,true), y=ctx.empty_host<float>(2,4,true);
+    auto dx=ctx.empty({nullptr,0,2,4,4,32,0,0,1}), dy=ctx.empty(dx.descriptor());
+    auto w=ctx.device_zeros(dx.descriptor());
+    auto make_plan=[&](const axon::Array& a,const axon::Array& b) {
+        const axon::Array args[]{a,b};
+        const axon::OperatorNode nodes[]{{AXON_OP_ADD,1,0,1,none,1e-5,1}};
+        return ctx.prepare_operators(nodes,args,dy);
+    };
+    auto pair=make_plan(dx,w);
+    auto reject=[&](auto&& run) {
+        const auto written=y.generation(), computed=dy.generation();
+        try { run(); check(false); }
+        catch (const axon::NumericError& e) { check(e.status==AXON_BAD_LAYOUT); }
+        check(y.generation()==written && dy.generation()==computed);
+    };
+    std::array<float,8> data{1,2,3,4,5,6,7,8};
+    auto host=ctx.borrow_host(data,4);
+    auto partial=[&](axon::Array& array) {
+        auto row=array.rows(0,1);
+        ctx.copy(host.rows(0,1),row);
+        check(array.generation()>0);
+    };
+    partial(x);
+    reject([&]{ pair.run_pinned(x,y); });
+    ctx.copy(host,x);
+    pair.run_pinned(x,y);
+    partial(x); // even the latest generation of an initialized parent is partial
+    reject([&]{ pair.run_pinned(x,y); });
+    ctx.copy(host,x);
+    partial(dx);
+    reject([&]{ pair.run_to_pinned(y); });
+    pair.run_pinned(x,y); // whole upload repairs the first binding
+    partial(w);
+    reject([&]{ pair.run_pinned(x,y); });
+    ctx.copy(host,w);
+    pair.run_to_pinned(y);
+    // A sibling slice shares the write count, but has never been written.
+    auto shared=ctx.empty_host<float>(4,4,true);
+    auto first=shared.rows(0,2), last=shared.rows(2,2);
+    ctx.copy(host,first);
+    check(last.generation()==1);
+    reject([&]{ pair.run_pinned(last,y); });
+    reject([&]{ pair.run_pinned(x,last); });
+    auto large=ctx.device_zeros({nullptr,0,4,4,4,32,0,0,1});
+    auto fragment=make_plan(dx,large.rows(2,2));
+    reject([&]{ fragment.run_pinned(x,y); });
+    // A borrowed handle can describe exactly the same valid device range.
+    // It has no allocation owned by this chain's CUDA engine.
+    auto borrowed=ctx.borrow(w.descriptor());
+    ctx.copy(host,borrowed);
+    auto external=make_plan(dx,borrowed);
+    reject([&]{ external.run_pinned(x,y); });
+    external.execute(); // ordinary resident callers keep their previous API
+}
+
+// Exercise the actual benchmark wiring with an ordinary device sigmoid in
+// place of TensorRT. Works on the CPU driver mock and opt-in CUDA runner.
+void resident_pipeline() {
+    struct Slot {
+        axon::ArrayContext ctx;
+        axon::Array x,y;
+        axon::OperatorChain plan;
+        auto arrays() const { return ctx; }
+        auto input() const { return x; }
+        auto output() const { return y; }
+        void run() { plan.execute(); }
+        void run_pinned(const axon::Array& in,axon::Array& out) { plan.run_pinned(in,out); }
+    };
+    axon::RuntimeOptions o;
+    o.numeric_only=true;
+    o.calibration_budget_bytes=0;
+    axon::Runtime rt(o);
+    rt.initialize();
+    auto ctx=rt.arrays({.device=0});
+    auto x=ctx.empty({nullptr,0,1,8,8,32,0,0,1}),y=ctx.empty(x.descriptor());
+    const axon::OperatorNode nodes[]{{AXON_OP_SIGMOID,1,0,none,none,1e-5,1}};
+    Slot slot{ctx,x,y,ctx.prepare_operators(nodes,std::span(&x,1),y)};
+    axon::bench::ResidentPipeline pipeline(slot);
+    auto raw=ctx.empty_host<float>(1,8,true),out=ctx.empty_host<float>(1,8,true);
+    for (unsigned i=0;i<6;++i) {
+        int status;
+        auto write=raw.try_write(status);
+        check(bool(write));
+        for (int j=0;j<8;++j) static_cast<float*>(write.data())[j]=(j-5+int(i))*.5f;
+        write.commit();
+        if (i%2) pipeline.resident(raw,out);
+        else pipeline.staged(raw,out);
+        auto view=out.try_read();
+        check(bool(view) && out.generation()==i+1);
+        const auto* values=reinterpret_cast<const float*>(view.bytes().data());
+        for (int j=0;j<8;++j) {
+            const double v=std::max(0,j-5+int(i))*.5;
+            check(std::abs(values[j]-std::tanh(1/(1+std::exp(-v))))<1e-5);
+        }
+    }
+    check(field(ctx.diagnostics(),"h2d_bytes")==384 && field(ctx.diagnostics(),"d2h_bytes")==384);
+}
+
+void linear_relu() {
+    Model m;
+    m.shapes={{2,2},{2,2},{1,2},{2,2},{2,2},{2,2}};
+    m.weights={{2,1,3,4},{-1,2}};
+    m.nodes={{AXON_OP_BATCH_MATMUL_T,1,0,1,none,1e-5,1},
+             {AXON_OP_ADD_BIAS,1,3,2,none,1e-5,1},
+             {AXON_OP_RELU,1,4,none,none,1e-5,1}};
+    const Options options{.device=0,.replay=true,.flags=fuse_linear_bias|fuse_mlp,
+                          .require_linear_bias=true,.single_wait=true};
+    std::unique_ptr<Backend> fused;
+    try { fused=make_cuda(m,options); }
+    catch (const axon::NumericError& e) {
+#ifdef AXON_INFERENCE_MOCK
+        throw;
+#else
+        check(e.status==AXON_NUMERIC_UNAVAILABLE);
+        std::cout<<"ReLU+bias epilogue unavailable, checked explicit rejection\n";
+#endif
+    }
+    if (fused) {
+        check(fused->arena_bytes()==0);
+        check(fused->diagnostics().contains(R"("operator_kernels":["cublaslt_relu_bias"])"));
+        std::array<float,4> x{3,-1,-2,1},y{};
+        for (int p=0;p<4;++p) {
+            x[0]-=1;
+            fused->run(x,y);
+            for (int i:{0,2}) {
+                check(y[i]==std::max(0.f,2*x[i]+x[i+1]-1));
+                check(y[i+1]==std::max(0.f,3*x[i]+4*x[i+1]+2));
+            }
+        }
+    }
+    // A one-column product cannot use the Lt epilogue. A separately
+    // lowered bias + ReLU must not satisfy this compound request.
+    m.shapes={{2,2},{1,2},{1,1},{2,1},{2,1},{2,1}};
+    m.weights={{2,1},{-1}};
+    try { (void)make_cuda(m,options); check(false); }
+    catch (const axon::NumericError& e) { check(e.status==AXON_NUMERIC_UNAVAILABLE); }
+}
+
+void mlp_fusions() {
+    constexpr Shape s{5,64}; // last CTA has just one live warp
+    Model m;
+    m.shapes={s,{1,64},{1,64},{1,64},s,s,s,s};
+    m.weights.assign(3,std::vector<float>(64));
+    for (unsigned j=0;j<64;++j) {
+        m.weights[0][j]=float(int(j%5)-2)*.25f;
+        m.weights[1][j]=1.125f+.25f*float(j%4);
+        m.weights[2][j]=-.25f*float(j%7);
+    }
+    m.nodes={{AXON_OP_ADD_BIAS,1,0,1,none,1e-5,1},
+             {AXON_OP_RELU,1,4,none,none,1e-5,1},
+             {AXON_OP_ADD,1,0,5,none,1e-5,1},
+             {AXON_OP_LAYER_NORM,1,6,2,3,1e-5,1}};
+    auto control=make_cuda(m,{.device=0});
+    for (bool replay : {false,true}) {
+        auto fused=make_cuda(m,{.device=0,.replay=replay,.flags=fuse_mlp|compact_pointwise,.single_wait=true});
+        check(fused->arena_bytes()==s.size()*sizeof(float));
+        check(fused->diagnostics().contains(R"("bias_relu","residual_norm64")"));
+        std::vector<float> x(s.size()),y(s.size()),z(s.size());
+        for (int pass=0;pass<4;++pass) {
+            for (unsigned i=0;i<s.size();++i) x[i]=float(int((i*31+pass)%53)-26)*.12345f;
+            if (pass==1) std::fill_n(x.begin(),64,0x1p+90f);
+            if (pass==2) std::fill_n(x.begin(),64,-0.f);
+            control->run(x,y);
+            fused->run(x,z);
+            for (unsigned i=0;i<s.size();++i)
+                check(std::abs(y[i]-z[i])<=1e-5f+1e-4f*std::abs(y[i]));
+        }
+        check(field(fused->diagnostics(),"replay_calls")==unsigned(replay ? 3 : 0));
+    }
+    // A single-row residual can be used as both the value and gamma.
+    // Fusing that add would remove a still-live operand.
+    Model alias;
+    alias.shapes.assign(3,{1,64});
+    alias.nodes={{AXON_OP_ADD,1,0,0,none,1e-5,1},{AXON_OP_LAYER_NORM,1,1,1,none,1e-5,1}};
+    bool rejected=false;
+    try { (void)make_cuda(alias,{.device=0,.flags=fuse_mlp}); }
+    catch (const std::runtime_error&) { rejected=true; }
+    check(rejected);
+}
+
 void strict_replay() {
     axon::RuntimeOptions o;
     o.numeric_only=true;
@@ -647,6 +940,12 @@ int main(int argc, char** argv) try {
     if (argc==2) return 0;
     pointwise(0);
     pointwise(compact_pointwise);
+    pointwise(compact_pointwise,true);
+    pinned_chain();
+    whole_exchange_bindings();
+    resident_pipeline();
+    linear_relu();
+    mlp_fusions();
     compact_rows();
     linear();
 #ifdef AXON_INFERENCE_MOCK

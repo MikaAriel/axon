@@ -1,6 +1,7 @@
 // One process per run, identical host input bank and host consumer to metal.py.
 #include <algorithm>
 #include <axon/inference_session.hpp>
+#include <axon/array.hpp>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -127,13 +128,31 @@ int main(int argc, char **argv) try {
         auto plan = Session::prepare_family("model.axir", {data.data(), data.size() / 16}, goal);
         measure(plan, data, epoch, start, repeats, plan.selected_route(), x, y);
     } else {
-        if (mode != "axon" && !(device == "cpu" && mode == "fused") &&
-            !(device == "cuda" && mode == "replay"))
-            throw std::runtime_error("invalid path");
         Options o;
         o.device = device == "cuda" ? 0 : -1;
-        o.fuse_cpu = mode == "fused";
-        o.replay = mode == "replay";
+        if (device == "cpu" && (mode == "fused" || mode == "panel16" || mode == "panel32")) {
+            o.fuse_cpu = true;
+            o.cpu_panel = mode == "panel16" ? 16 : mode == "panel32" ? 32 : 0;
+        } else if (device == "cpu" && mode == "blocked") {
+            o.attention_algorithm = AttentionAlgorithm::blocked;
+        } else if (device == "cuda" && (mode == "single" || mode == "single-replay" ||
+                                       mode == "mlp-replay" || mode == "lt-replay" || mode == "replay")) {
+            o.single_wait = mode != "replay";
+            o.replay = mode != "single";
+            if (mode == "mlp-replay")
+                o.flags = axon::cuda_options::fuse_mlp;
+            if (mode == "lt-replay") {
+                o.flags = axon::cuda_options::fuse_mlp | axon::cuda_options::fuse_linear_bias;
+                o.require_linear_bias = true;
+            }
+        } else if (device == "cuda" && (mode == "batched" || mode == "batched-replay" ||
+                                       mode == "dense" || mode == "dense-replay")) {
+            o.attention_algorithm = mode.starts_with("batched") ? AttentionAlgorithm::batched
+                                                               : AttentionAlgorithm::fused;
+            o.replay = mode.ends_with("-replay");
+        } else if (mode != "axon") {
+            throw std::runtime_error("unsupported benchmark device/path");
+        }
         if (threads > 1 && rows >= threads) {
             o.cpu_tile_rows = rows / threads;
             o.cpu_threads = threads;

@@ -16,6 +16,7 @@
 
 #ifdef AXON_HAS_INFERENCE
 #include "inference_session.hpp"
+#include "inference_replicas.hpp"
 #endif
 #ifdef AXON_HAS_TENSORRT
 #include "inference_tensorrt.hpp"

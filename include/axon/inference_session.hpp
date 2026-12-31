@@ -48,6 +48,8 @@ struct Goal {
     // Opt in to testing narrow-row and broadcast kernels. Requires an idle
     // CUDA device and fixed-arrival qualification or its verified receipt.
     bool specialized_rows{};
+    // Survey additional exact-shape candidates alongside the original controls.
+    bool optimize{true};
     [[nodiscard]] bool fixed_arrivals() const noexcept { return deadline_ns && period_ns; }
 
     // Convenience constructors leave all other settings at their aggregate defaults.
@@ -168,6 +170,9 @@ struct PrepareOptions {
     bool cuda_idle{};
     std::filesystem::path profiles{};
     std::string contention{"solo"};
+    bool optimize{true};
+    unsigned cpu_threads{1};
+    std::uint64_t expected_calls{128};
     [[nodiscard]] inference::Goal goal() const;
 };
 [[nodiscard]] inference::Session prepare(const std::filesystem::path&, PrepareOptions = {});

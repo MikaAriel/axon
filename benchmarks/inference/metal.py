@@ -15,8 +15,10 @@ from pathlib import Path
 import numpy as np
 
 HERE = Path(__file__).resolve().parent
-NATIVE = ("axon", "fused", "replay", "session")
-PYTHON = ("eager", "bridge", "graph", "ort", "compile", "build", "aoti")
+CPU_EXTRA = ("panel16", "panel32", "blocked")
+GPU_EXTRA = ("single", "single-replay", "mlp-replay", "lt-replay", "batched", "batched-replay", "dense", "dense-replay")
+NATIVE = ("axon", "fused", "replay", "session") + CPU_EXTRA + GPU_EXTRA
+PYTHON = ("native-python", "eager", "bridge", "graph", "ort", "compile", "build", "aoti")
 
 
 def monitor(proc, deadline):
@@ -122,7 +124,7 @@ def verify(ref, result, samples, repeats, check, order=None):
 
 def thread_count(meta, mode, budget):
     # The cap is shared. AXON only tiles independent rows with a full tile per worker.
-    if mode in ("axon", "fused") and (meta["workload"] == "attention" or meta["shape"][0] < budget):
+    if mode in ("axon", "fused", "blocked") and (meta["workload"] == "attention" or meta["shape"][0] < budget):
         return 1
     return 1 if mode == "bridge" else budget
 
@@ -233,15 +235,19 @@ def main():
         "build" not in args.modes or args.modes.index("aoti") < args.modes.index("build")
     ):
         p.error("use --modes build aoti --rounds 1 to compile and load the same package")
-    if args.device == "cuda" and "fused" in args.modes:
-        p.error("fused requires the CPU device")
-    if args.device == "cpu" and set(args.modes) & {"graph", "replay"}:
+    if args.device == "cuda" and set(args.modes).intersection(("fused", "native-python") + CPU_EXTRA):
+        p.error("CPU path on CUDA")
+    if args.device == "cpu" and set(args.modes).intersection(("graph", "replay") + GPU_EXTRA):
         p.error("CUDA path on CPU")
     sys.path.insert(0, str(HERE.parents[1] / "tests"))
     meta = json.loads((args.fixture / "meta.json").read_text())
     ref = validate(args.fixture, meta)
-    if meta["workload"] == "attention" and set(args.modes) & {"fused", "replay"}:
-        p.error("attention has no fused CPU or CUDA Graph implementation. Use axon.")
+    attention = {"blocked", "batched", "batched-replay", "dense", "dense-replay"}
+    if meta["workload"] == "attention":
+        if set(args.modes).intersection(set(NATIVE) - attention - {"axon", "session"}):
+            p.error("use an explicit attention candidate for this fixture")
+    elif set(args.modes) & attention:
+        p.error("attention path requires an attention fixture")
     if "build" in args.modes and args.rounds != 1:
         p.error("build is a one-shot conversion, use one round")
     with tempfile.TemporaryDirectory() as tmp:

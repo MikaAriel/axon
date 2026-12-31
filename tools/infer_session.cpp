@@ -50,7 +50,7 @@ Profiles and advanced options
   --prepare-budget-ms N   Cooperative auto startup budget (default 2000)
   --canaries FILE        Two distinct packed FP32 calibration inputs, in order
   --require-key SHA256 --require-route NAME
-  --async  --affinity  --background  --require-rt-kernel  --no-cpu-tiles
+  --async  --affinity  --background  --require-rt-kernel  --no-cpu-tiles  --no-optimize
   --specialized-rows  test CUDA row kernels with fixed arrivals and qualify/auto
   --max-work N  --max-dma-bytes N  --device-bytes N  --pinned-bytes N
   --arena-bytes N  --prepare-arena-bytes N  --slot-bytes N
@@ -198,6 +198,7 @@ Args parse(int argc, char** argv) {
             if (device=="auto") g.auto_device=true;
             else if (device!="cpu") throw std::invalid_argument("--device expects cpu or auto, CUDA requires --cuda-idle");
         } else if (key=="--cpu-threads") g.cpu_threads=args.number(1,16);
+        else if (args.flag("--no-optimize")) g.optimize=false;
         else if (args.flag("--no-cpu-tiles")) g.cpu_tiles=false;
         else if (args.flag("--specialized-rows")) g.specialized_rows=true;
         else if (key=="--mode") g.mode=parse_mode(args.value());

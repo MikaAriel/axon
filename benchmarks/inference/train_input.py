@@ -17,8 +17,13 @@ from time import perf_counter_ns as clock
 import numpy as np
 
 ROUTES = ("torch_cpu", "numpy", "axon", "torch_gpu", "resident")
+EXTENDED_ROUTES = ROUTES + ("axon-direct", "axon-resident")
 INPUTS, FEATURES, HOLDOUT, TARGET = 64, 32, 512, 0.80
 RING = 2
+
+
+def routes_for(args):
+    return EXTENDED_ROUTES if getattr(args, "additional_routes", False) else ROUTES
 
 
 def fixture(n, seed):
@@ -72,7 +77,16 @@ class Pipeline:
         self.torch, self.route, self.loader = torch, route, loader
         self.w, self.batch, self.n = torch.from_numpy(basis), batch, len(raw)
         self.kernel = None
-        if route in ("resident", "torch_gpu"):
+        if route == "axon-resident":
+            # A per-trial cache. Only the training split participates in its
+            # identity. The classifier and its updates always stay in PyTorch.
+            projected = torch.empty((self.n, FEATURES), dtype=torch.float32, pin_memory=True)
+            axon.matmul(raw, basis, out=projected.numpy())
+            self.cache_sha256 = digest(raw, basis, projected.numpy(), labels)
+            self.x = projected.cuda()
+            self.y = torch.from_numpy(labels).cuda()
+            self.ids = torch.arange(self.n)
+        elif route in ("resident", "torch_gpu"):
             self.w = self.w.cuda()
             if route == "resident":
                 self.x = torch.from_numpy(raw).cuda() @ self.w
@@ -90,9 +104,11 @@ class Pipeline:
                 sizes = {batch, self.n % batch} - {0}
                 self.plans = {s: Projection(axon, basis, self.arrays, s) for s in sizes}
                 self.kernel = {str(s): p.plans[0].kernel for s, p in self.plans.items()}
+            elif route == "axon-direct":
+                self.matmul, self.basis = axon.matmul, basis
 
     def batches(self):
-        if self.route == "resident":
+        if self.route in ("resident", "axon-resident"):
             for i in range(0, self.n, self.batch):
                 sl = slice(i, i + self.batch)
                 yield self.x[sl], self.y[sl], self.ids[sl]
@@ -113,6 +129,10 @@ class Pipeline:
                     np.matmul(raw.numpy(), self.w.numpy(), out=self.arrays[slot][: len(raw)])
                 elif self.route == "axon":
                     self.plans[len(raw)].execute(raw.numpy(), slot)
+                elif self.route == "axon-direct":
+                    # Synchronous CPU access to the loader's pinned storage.
+                    # Only the projected destination participates in async H2D.
+                    self.matmul(raw.numpy(), self.basis, out=self.arrays[slot][: len(raw)])
                 else:
                     raise ValueError("unknown input backend")
                 x = out.cuda(non_blocking=True)
@@ -258,7 +278,7 @@ def trial(pipe, seed, epochs, exact, labels, valid):
     )
 
 
-def check_matched(rows):
+def check_matched(rows, routes=ROUTES):
     def identity(row):
         return (
             row["audit_sha256"],
@@ -269,7 +289,7 @@ def check_matched(rows):
             ],
         )
 
-    if set(r["route"] for r in rows) != set(ROUTES) or len(rows) != len(ROUTES):
+    if set(r["route"] for r in rows) != set(routes) or len(rows) != len(routes):
         raise ValueError("missing or duplicate input backend")
     if any(identity(r) != identity(rows[0]) for r in rows[1:]):
         raise ValueError("mismatched updates, gradient, loss, validation or weights")
@@ -296,7 +316,8 @@ def run(torch, axon, args, batch, seed, shift):
         pass
     startup_ms = (clock() - start) / 1e6
     results = []
-    for route in ROUTES[shift:] + ROUTES[:shift]:
+    routes = routes_for(args)
+    for route in routes[shift:] + routes[:shift]:
         guard()
         torch.cuda.synchronize()
         start = clock()
@@ -304,9 +325,11 @@ def run(torch, axon, args, batch, seed, shift):
         torch.cuda.synchronize()
         setup = (clock() - start) / 1e6
         row = trial(pipe, seed, args.epochs, exact, labels, valid)
+        if route == "axon-resident":
+            row["cache_sha256"] = pipe.cache_sha256
         results.append(dict(row, pipeline_prepare_ms=setup))
         del pipe
-    check_matched(results)
+    check_matched(results, routes)
     return dict(
         seed=seed,
         batch=batch,
@@ -319,11 +342,19 @@ def run(torch, axon, args, batch, seed, shift):
 def cli(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--workers", type=int, choices=(0, 2, 4), default=0)
-    p.add_argument("--seeds", type=int, choices=range(1, 11), default=5)
+    p.add_argument("--seeds", type=int, choices=range(1, 11))
+    p.add_argument(
+        "--additional-routes",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="also compare direct AXON loader input and an AXON-projected resident cache",
+    )
     p.add_argument("--batches", nargs="+", type=int, choices=(32, 128), default=[32, 128])
     p.add_argument("--samples", type=int, default=4099)
     p.add_argument("--epochs", type=int, choices=range(4, 11), default=4)
     args = p.parse_args(argv)
+    if args.seeds is None:
+        args.seeds = len(routes_for(args))
     if (
         len(set(args.batches)) != len(args.batches)
         or not 10 * max(args.batches) < args.samples <= 32768
@@ -358,15 +389,16 @@ def main():
     torch.use_deterministic_algorithms(True)
     torch.backends.cuda.matmul.allow_tf32 = False
     torch.backends.cudnn.allow_tf32 = False
+    routes = routes_for(args)
     rows = [
-        run(torch, axon, args, b, 7731 + i, i % len(ROUTES))
+        run(torch, axon, args, b, 7731 + i, i % len(routes))
         for b in args.batches
         for i in range(args.seeds)
     ]
     summary = {}
     for b in args.batches:
         groups = [{r["route"]: r for r in x["runs"]} for x in rows if x["batch"] == b]
-        summary[str(b)] = {name: median(g[name]["samples_per_s"] for g in groups) for name in ROUTES}
+        summary[str(b)] = {name: median(g[name]["samples_per_s"] for g in groups) for name in routes}
     print(
         json.dumps(
             dict(

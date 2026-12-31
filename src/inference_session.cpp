@@ -271,6 +271,9 @@ inference::Goal PrepareOptions::goal() const {
     g.profiling=profiling;
     g.prepare_budget=prepare_budget;
     g.auto_device=device==Device::auto_select;
+    g.optimize=optimize;
+    g.cpu_threads=cpu_threads;
+    g.expected_calls=expected_calls;
     g.cuda_idle=cuda_idle;
     g.profiles=profiles;
     g.contention=contention;

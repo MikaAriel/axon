@@ -98,7 +98,7 @@ class LtGemm {
         return true;
     }
 
-    const char* select(const NumericOptions& op, unsigned requested, const void* bias) noexcept {
+    const char* select(const NumericOptions& op, unsigned requested, const void* bias, bool relu) noexcept {
         static const Api api;
         if (!api.available) return "unavailable";
         api_ = &api;
@@ -117,7 +117,7 @@ class LtGemm {
             // Y = X W.T + b with W[N,K]. Read W as column-major W.T,
             // then transpose that first operand. Rows of Y.T index b.
             const auto trans = CUBLAS_OP_T;
-            const auto epilogue = CUBLASLT_EPILOGUE_BIAS;
+            const auto epilogue = relu ? CUBLASLT_EPILOGUE_RELU_BIAS : CUBLASLT_EPILOGUE_BIAS;
             if (!api.set_operation ||
                 api.set_operation(operation_, CUBLASLT_MATMUL_DESC_TRANSA, &trans, sizeof trans) != CUBLAS_STATUS_SUCCESS ||
                 api.set_operation(operation_, CUBLASLT_MATMUL_DESC_EPILOGUE, &epilogue, sizeof epilogue) != CUBLAS_STATUS_SUCCESS ||
@@ -174,7 +174,7 @@ public:
     std::size_t workspace() const noexcept { return workspace_; }
 
     void prepare(const NumericOptions& op, std::size_t budget, unsigned alignment, unsigned requested,
-                 const void* bias = nullptr) noexcept {
+                 const void* bias = nullptr, bool relu = false) noexcept {
         budget_ = budget;
         alignment_ = alignment;
         precision_ = op.precision;
@@ -182,10 +182,10 @@ public:
         ldb_ = op.ldb;
         ldc_ = op.n;
 #if __has_include(<cublasLt.h>)
-        reason_ = select(op, requested, bias);
+        reason_ = select(op, requested, bias, relu);
         if (!ready()) destroy();
 #else
-        (void)requested; (void)bias;
+        (void)requested; (void)bias; (void)relu;
         reason_ = "not_built";
 #endif
     }

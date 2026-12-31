@@ -28,6 +28,16 @@ def prepare(mode, device, meta, threads, lib):
         if device == "cuda" and session.get_providers()[0] != "CUDAExecutionProvider":
             raise RuntimeError("unexpected ORT placement")
         return lambda x: session.run(["y"], {"x": x})[0]
+    if mode == "native-python":
+        sys.path.insert(0, str(lib))
+        import axon
+
+        # Each fresh process gets a fresh private cache, even on repeated trials.
+        import tempfile
+        with tempfile.TemporaryDirectory(dir=".") as root:
+            session = axon.prepare("model.axir", cpu_threads=threads, expected_calls=1024,
+                                   profiles=Path(root).resolve())
+        return session.run
     if mode == "bridge":
         from metal_bridge import Bridge
 
@@ -154,9 +164,14 @@ def run(argv):
     checked.tofile("got.bin")
     if order is not None:
         order.tofile("order.bin")
+    detail = {}
+    if mode == "native-python":
+        info = json.loads(fn.__self__.explain())
+        detail["session"] = {k: info[k] for k in ("selected", "cache", "key", "evidence")}
     print(
         json.dumps(
             dict(
+                **detail,
                 route=mode,
                 prepare_ns=ready - start,
                 first_ns=done - ready,
@@ -171,7 +186,7 @@ def run(argv):
 
 
 if __name__ == "__main__":
-    if sys.argv[2] in ("ort", "bridge"):
+    if sys.argv[2] in ("ort", "bridge", "native-python"):
         run(sys.argv[1:])
     else:
         import torch

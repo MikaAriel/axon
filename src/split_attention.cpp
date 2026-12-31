@@ -10,12 +10,16 @@
 #include <limits>
 #include <mutex>
 #include <stdexcept>
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+#include <immintrin.h>
+#endif
 
 namespace axon::experimental {
 namespace {
 using std::size_t;
 using Clock = std::chrono::steady_clock;
 using Tail = AttentionPlacement::Tail;
+using Algorithm = AttentionPlacement::Algorithm;
 using Input = std::span<const float>;
 using Mask = std::span<const std::uint8_t>;
 constexpr auto negative_infinity = -std::numeric_limits<float>::infinity();
@@ -62,6 +66,14 @@ size_t rows(AttentionShape s) {
     return count;
 }
 
+bool blocked_available() noexcept {
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+    return __builtin_cpu_supports("avx2");
+#else
+    return false;
+#endif
+}
+
 bool visible(AttentionShape s, Mask mask, size_t row, size_t token) {
     return (!s.causal_start || token <= *s.causal_start + row % s.queries) &&
            (mask.empty() || mask[row * s.tokens + token]);
@@ -93,6 +105,74 @@ float dot(const float* a, const float* b, size_t width) noexcept {
     return result;
 }
 
+// A negative overflow would silently turn into zero through exp(). Carry
+// the failure into the denominator so merge reports it after any concurrent
+// GPU work is drained. Inactive mask entries never reach this function.
+float attention_weight(float score, float high) noexcept {
+    const float shifted=score-high;
+    return std::isfinite(shifted) ? std::exp(shifted) : std::numeric_limits<float>::quiet_NaN();
+}
+
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+// Work on four queries sharing K/V. Preserve dot()'s eight independent
+// partials and their left-to-right sum, and reduce()'s token order. The last
+// short block repeats its final query in registers without crossing a head.
+[[gnu::target("avx2")]]
+void dense_block(const float* q, const float* k, const float* v, float* weights,
+                 float* summary, size_t queries, size_t tokens) noexcept {
+    const float* query[4];
+    for (size_t r=0; r<4; ++r) query[r]=q+64*std::min(r,queries-1);
+    __m128 maximum=_mm_set1_ps(negative_infinity);
+    for (size_t t=0; t<tokens; ++t) {
+        __m256 acc[4]{};
+        for (size_t d=0; d<64; d+=8) {
+            const auto key=_mm256_loadu_ps(k+64*t+d);
+            for (size_t r=0; r<4; ++r)
+                acc[r]=_mm256_add_ps(acc[r],_mm256_mul_ps(key,_mm256_loadu_ps(query[r]+d)));
+        }
+        // Transpose each half so each lane represents a different query.
+        const auto a=_mm256_unpacklo_ps(acc[0],acc[1]), b=_mm256_unpackhi_ps(acc[0],acc[1]);
+        const auto c=_mm256_unpacklo_ps(acc[2],acc[3]), e=_mm256_unpackhi_ps(acc[2],acc[3]);
+        const __m256 partials[]{_mm256_shuffle_ps(a,c,0x44),_mm256_shuffle_ps(a,c,0xee),
+                                _mm256_shuffle_ps(b,e,0x44),_mm256_shuffle_ps(b,e,0xee)};
+        auto total=_mm_setzero_ps();
+        for (auto part:partials) total=_mm_add_ps(total,_mm256_castps256_ps128(part));
+        for (auto part:partials) total=_mm_add_ps(total,_mm256_extractf128_ps(part,1));
+        const auto score=_mm_mul_ps(total,_mm_set1_ps(.125f));
+        maximum=_mm_max_ps(maximum,score);
+        _mm_storeu_ps(weights+4*t,score);
+    }
+    float high[4], denominator[4]{};
+    _mm_storeu_ps(high,maximum);
+    for (size_t t=0; t<tokens; ++t) {
+        for (size_t r=0; r<4; ++r) {
+            float& weight=weights[t*4+r];
+            weight=attention_weight(weight,high[r]);
+            denominator[r]+=weight;
+        }
+    }
+    for (size_t r=0; r<queries; ++r) {
+        summary[66*r]=high[r];
+        summary[66*r+1]=denominator[r];
+    }
+    for (size_t d=0; d<64; d+=16) {
+        __m256 lo[4]{}, hi[4]{};
+        for (size_t t=0; t<tokens; ++t) {
+            const auto a=_mm256_loadu_ps(v+64*t+d), b=_mm256_loadu_ps(v+64*t+d+8);
+            for (size_t r=0; r<4; ++r) {
+                const auto w=_mm256_broadcast_ss(weights+4*t+r);
+                lo[r]=_mm256_add_ps(lo[r],_mm256_mul_ps(w,a));
+                hi[r]=_mm256_add_ps(hi[r],_mm256_mul_ps(w,b));
+            }
+        }
+        for (size_t r=0; r<queries; ++r) {
+            _mm256_storeu_ps(summary+66*r+2+d,lo[r]);
+            _mm256_storeu_ps(summary+66*r+2+d+8,hi[r]);
+        }
+    }
+}
+#endif
+
 // A missing partition has no summary storage. A present but masked row
 // has the neutral summary (-infinity, 0, 0). Never subtract infinities.
 void merge(Input left, Input right, std::span<float> out) {
@@ -104,8 +184,8 @@ void merge(Input left, Input right, std::span<float> out) {
     }
     const bool both = !right.empty() && right[1] != 0;
     const float high = both ? std::max(left[0], right[0]) : left[0];
-    const float a = both ? std::exp(left[0] - high) : 1.f;
-    const float b = both ? std::exp(right[0] - high) : 0.f;
+    const float a = both ? attention_weight(left[0],high) : 1.f;
+    const float b = both ? attention_weight(right[0],high) : 0.f;
     const float denom = a * left[1] + (both ? b * right[1] : 0.f);
     if (!std::isfinite(high) || !std::isfinite(denom) || !(denom > 0))
         throw std::overflow_error("attention score overflow");
@@ -122,6 +202,18 @@ AttentionStorage SplitAttention::storage(AttentionShape s, AttentionPlacement p)
         (p.tail != Tail::cpu && p.tail != Tail::resident && p.tail != Tail::streaming) ||
         (p.tail == Tail::streaming && p.host_tokens))
         throw std::invalid_argument("invalid attention placement");
+    const bool dense = p.algorithm != Algorithm::standard;
+    const bool blocked = p.algorithm == Algorithm::blocked;
+    const bool batched = p.algorithm == Algorithm::batched;
+    const bool fused = p.algorithm == Algorithm::fused;
+    if (p.replay && !batched && !fused)
+        throw std::invalid_argument("attention replay requires resident batched or fused attention");
+    if (dense && ((!blocked && !batched && !fused) || p.host_tokens || !s.tokens || s.causal_start ||
+                  ((blocked || fused) && (s.width != 64 || s.tokens > leaf)) ||
+                  (batched && s.batches * s.kv_heads > INT_MAX / s.tokens) ||
+                  (blocked && (p.tail != Tail::cpu || !blocked_available())) ||
+                  (!blocked && (p.tail != Tail::resident || count > INT_MAX))))
+        throw std::invalid_argument("unsupported dense attention algorithm, shape, device or placement");
     const size_t tail = s.tokens - p.host_tokens;
     const size_t cpu_tail = p.tail == Tail::cpu ? tail : 0;
     const size_t groups = s.batches * s.kv_heads;
@@ -129,10 +221,22 @@ AttentionStorage SplitAttention::storage(AttentionShape s, AttentionPlacement p)
     const size_t query = count * s.width * sizeof(float);
     const size_t host_kv = product({2, groups, p.host_tokens + cpu_tail, s.width, sizeof(float)});
     AttentionStorage r;
-    r.host_bytes = sum({host_kv, count * s.tokens, count, p.host_tokens ? summary : 0,
-                        cpu_tail ? summary : 0, product({std::max(p.host_tokens, cpu_tail), sizeof(float)}),
-                        product({reduction_space(std::max(p.host_tokens,cpu_tail),s.width), sizeof(float)})});
-    if (tail && p.tail != Tail::cpu) {
+    if (blocked) {
+        r.host_bytes = sum({host_kv, summary, product({4, s.tokens, sizeof(float)})});
+    } else if (batched || fused) {
+        const auto kv = product({2, groups, tail, s.width, sizeof(float)});
+        r.pinned_bytes = sum({query,query});
+        r.peak_pinned_bytes = sum({r.pinned_bytes,kv});
+        r.device_bytes = sum({r.peak_pinned_bytes, batched ? detail::operator_workspace_bytes : 0,
+                              batched ? product({count,tail,sizeof(float)}) : 0});
+        r.prepare_h2d_bytes = kv;
+        r.h2d_bytes = r.d2h_bytes = query;
+    } else {
+        r.host_bytes = sum({host_kv, count * s.tokens, count, p.host_tokens ? summary : 0,
+                            cpu_tail ? summary : 0, product({std::max(p.host_tokens, cpu_tail), sizeof(float)}),
+                            product({reduction_space(std::max(p.host_tokens,cpu_tail),s.width), sizeof(float)})});
+    }
+    if (!dense && tail && p.tail != Tail::cpu) {
         constexpr size_t tile = detail::pool_tile_tokens(32u);
         const size_t kv = product({2, groups, tail, s.width, sizeof(float)});
         const size_t mask = product({count, tail, sizeof(float)});
@@ -165,6 +269,21 @@ struct SplitAttention::State {
     State(AttentionShape s, AttentionPlacement p, Input k, Input v, Mask m)
         : shape(s), placement(p), count(rows(s)), cpu_tokens(p.tail == Tail::cpu ? s.tokens : p.host_tokens) {
         check_kv(s, count, k, v, m);
+        if (p.algorithm != Algorithm::standard) {
+            if (!m.empty()) throw std::invalid_argument("dense attention does not support a visibility mask");
+            check_finite(k);
+            check_finite(v);
+            if (p.algorithm == Algorithm::blocked) {
+                keys.assign(k.begin(),k.end());
+                values.assign(v.begin(),v.end());
+                scores.resize(4 * s.tokens);
+                suffix.resize(count * (s.width + 2));
+            }
+#ifdef AXON_HAS_CUDA_OPS
+            else gpu = std::make_unique<Device>(s,p,k,v,m);
+#endif
+            return;
+        }
         mask.resize(count * s.tokens);
         active.resize(count);
         const auto group_rows = s.queries * (s.query_heads / s.kv_heads);
@@ -211,7 +330,7 @@ struct SplitAttention::State {
         std::fill_n(out,d+1,0.f);
         for (size_t t=begin;t<end;++t) {
             if (!keep[t]) continue;
-            const float weight=std::exp(scores[t]-high);
+            const float weight=attention_weight(scores[t],high);
             out[0]+=weight;
             for (size_t j=0;j<d;++j) out[1+j]+=weight*v[t*d+j];
         }
@@ -220,6 +339,19 @@ struct SplitAttention::State {
     void partial(Input q, size_t first, size_t n, std::span<float> summaries) noexcept {
         const auto d = shape.width;
         const auto group_rows = shape.queries * (shape.query_heads / shape.kv_heads);
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+        if (placement.algorithm == Algorithm::blocked) {
+            for (size_t head=0; head<count; head+=group_rows) {
+                const auto offset=head/group_rows*n*d;
+                for (size_t j=0; j<group_rows; j+=4) {
+                    const auto r=head+j;
+                    dense_block(q.data()+r*d, keys.data()+offset, values.data()+offset, scores.data(),
+                                summaries.data()+r*(d+2), std::min<size_t>(4,group_rows-j), n);
+                }
+            }
+            return;
+        }
+#endif
         const float scale = 1.f / std::sqrt(float(d));
         for (size_t r = 0; r < count; ++r) {
             float* row = summaries.data() + r * (d + 2);
@@ -255,7 +387,8 @@ AttentionTiming SplitAttention::run(Input q, std::span<float> out, Schedule sche
     if (q.size() != state.count * d || out.size() != q.size() ||
         (schedule != Schedule::concurrent && schedule != Schedule::sequential))
         throw std::invalid_argument("invalid attention Q, output or schedule");
-    for (size_t r = 0; r < state.count; ++r)
+    if (state.active.empty()) check_finite(q);
+    else for (size_t r = 0; r < state.count; ++r)
         if (state.active[r]) check_finite(q.subspan(r * d, d));
 
     AttentionTiming timing;
@@ -284,6 +417,14 @@ AttentionTiming SplitAttention::run(Input q, std::span<float> out, Schedule sche
     if (state.gpu && schedule == Schedule::concurrent) wait();
 #endif
     const auto start = Clock::now();
+    if (state.placement.algorithm == Algorithm::batched || state.placement.algorithm == Algorithm::fused) {
+        // The resident path returns normalized outputs, not partition summaries.
+        for (float value:right)
+            if (!std::isfinite(value)) throw std::overflow_error("resident attention output overflow");
+        std::ranges::copy(right,out.begin());
+        timing.merge_ns = elapsed(start);
+        return timing;
+    }
     auto summary = [d](Input x, size_t row) {
         return x.empty() ? Input{} : x.subspan(row * (d + 2), d + 2);
     };

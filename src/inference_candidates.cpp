@@ -258,6 +258,7 @@ Machine detect_machine(const Model& model, const Goal& goal,bool cuda_only) {
 namespace {
 struct Patterns {
     bool cpu{}, add_norm{}, matrix{}, linear_bias{}, specialized{};
+    bool mlp{}, affine64{}, panel16{}, panel32{};
     unsigned packed_flags{};
     explicit Patterns(const Model& m,const Machine& h) {
         std::vector<unsigned> uses(m.shapes.size());
@@ -268,6 +269,11 @@ struct Patterns {
             const auto op=m.nodes[i].op;
             matrix|=op==mm || op==linear;
             const auto& node=m.nodes[i];
+            if ((op==mm || op==linear) && node.batches==1 && node.b && node.b<=m.weights.size() &&
+                m.shapes[id].rows>=2 && h.host.avx2 && h.host.fma) {
+                panel16|=m.shapes[id].cols%16==0 && cpu_panel_available(16);
+                panel32|=m.shapes[id].cols%32==0 && h.host.avx512f && cpu_panel_available(32);
+            }
             if (op==linear && node.batches>1 && (!node.b || node.b>m.weights.size()) &&
                 h.host.avx2 && h.host.fma && direct_grouped_supported(node.batches,
                     m.shapes[node.a].rows/node.batches,m.shapes[node.a].cols,m.shapes[id].cols))
@@ -287,6 +293,8 @@ struct Patterns {
             if (uses[id]!=1 || i+1==m.nodes.size()) continue;
             const auto& next=m.nodes[i+1];
             if (next.a!=id) continue;
+            if (op==AXON_OP_ADD_BIAS && next.op==AXON_OP_RELU) mlp=true;
+            if (op==AXON_OP_ADD && next.op==AXON_OP_LAYER_NORM && shape.cols==64) affine64=true;
             if (op==AXON_OP_ADD_BIAS && next.op==AXON_OP_SILU) specialized=true;
             if (op==linear && m.nodes[i].batches==1 && next.op==AXON_OP_ADD_BIAS && next.b && next.b<=m.weights.size())
                 linear_bias=true;
@@ -321,13 +329,14 @@ void check_storage(const Model& m,const Goal& g,const Options& o,bool matrix) {
         const auto storage=SplitAttention::storage({.queries=x.rows,.tokens=tokens,.width=x.cols},
             {.host_tokens=o.host_tokens,
              .tail=o.device<0 ? AttentionPlacement::Tail::cpu : AttentionPlacement::Tail::resident,
-             .budget_bytes=SIZE_MAX});
+             .budget_bytes=SIZE_MAX,.algorithm=o.attention_algorithm,.replay=o.replay});
         if (storage.host_bytes>o.arena_limit || storage.device_bytes>o.device_bytes ||
             storage.peak_pinned_bytes>o.pinned_bytes) throw std::length_error("attention memory budget exceeded");
         if (o.device>=0) {
             const auto tail=tokens-o.host_tokens;
             dma(2ULL*tail*x.cols*sizeof(float)); // K and V are uploaded together
-            dma(std::uint64_t(x.rows)*tail*sizeof(float)); // visibility mask
+            if (o.attention_algorithm==AttentionAlgorithm::standard)
+                dma(std::uint64_t(x.rows)*tail*sizeof(float)); // visibility mask
             dma(storage.h2d_bytes);
             dma(storage.d2h_bytes);
         }
@@ -380,6 +389,7 @@ Menu enumerate(const Model& m,const Goal& g,const Machine& h,bool cuda_only) {
 
     const Patterns pattern(m,h);
     const bool queue=queued(g);
+    unsigned candidate_counts[2]{};
     const auto io=(std::uint64_t(m.shapes.front().size())+m.shapes.back().size())*sizeof(float);
     auto offer=[&](std::string name,const Options& o) {
         validate_options(m,o);
@@ -398,10 +408,19 @@ Menu enumerate(const Model& m,const Goal& g,const Machine& h,bool cuda_only) {
                     c.name+="-cpu"+to_string(*c.worker_cpu);
                 }
             }
+            auto& count=candidate_counts[o.device>=0];
+            if (count==16) {
+                menu.rejected.push_back(c.name+" per-device survey limit");
+                return;
+            }
+            ++count;
             menu.candidates.push_back(std::move(c));
         };
         push(queue ? g.concurrency : 0);
-        if (g.concurrency>1) push(1);
+        // The queue-depth control is already represented for the base
+        // implementations. Do not multiply every new kernel by every depth.
+        if (g.concurrency>1 && !o.cpu_panel && !o.single_wait &&
+            o.attention_algorithm==AttentionAlgorithm::standard) push(1);
         if (name=="cpu" && queue) {
             if (h.recommended_depth>1 && h.recommended_depth<g.concurrency) push(h.recommended_depth);
             if (g.affinity && h.helper_cpu) push(g.concurrency,h.helper_cpu);
@@ -425,15 +444,37 @@ Menu enumerate(const Model& m,const Goal& g,const Machine& h,bool cuda_only) {
         }
     }
     const auto rows=m.shapes.front().rows;
+    const bool optimize=g.optimize && !g.background && !g.require_split;
+    const bool attention_model=m.nodes.front().op==attention;
+    const bool short_attention=attention_model && m.shapes.front().cols==64 &&
+                               m.shapes[m.nodes.front().b].rows<=128;
+    if (optimize && !cuda_only && rows>=4 && short_attention && h.host.avx2) {
+        auto o=base;
+        o.attention_algorithm=AttentionAlgorithm::blocked;
+        offer("cpu-attention-blocked",o);
+    }
+    auto panels=[&](Options o) {
+        if (!optimize || cuda_only || rows<32) return;
+        for (auto width:{16u,32u}) {
+            if (width==16 ? !pattern.panel16 : !pattern.panel32) continue;
+            o.fuse_cpu=true;
+            o.cpu_panel=width;
+            auto name="cpu-panel"+to_string(width);
+            if (o.cpu_tile_rows) name+="-tile"+to_string(o.cpu_tile_rows)+"-t"+to_string(o.cpu_threads);
+            offer(name,o);
+        }
+    };
+    panels(base);
+    const bool medium=optimize && rows>=32 && pattern.panel16 && g.cpu_threads>1;
     if (!cuda_only && !g.require_split && g.cpu_tiles && !g.background &&
-        rows>=128 && cpu_rows_supported(m)) {
+        (rows>=128 || medium) && cpu_rows_supported(m)) {
         // Size three live panels against half the detected L2. This is a
         // search hint only. Warm measurements still decide every promotion.
         auto width=m.shapes.front().cols;
         for (std::size_t i=m.weights.size()+1;i<m.shapes.size();++i)
             width=std::max(width,m.shapes[i].cols);
         const auto cache=std::clamp<std::size_t>(h.host.l2_bytes ? h.host.l2_bytes/2 : 128u<<10,32u<<10,512u<<10);
-        const auto cap=g.affinity ? 1u : unsigned(std::min<std::size_t>({g.cpu_threads,h.host.worker_limit(),rows/16,16}));
+        const auto cap=g.affinity ? 1u : unsigned(std::min<std::size_t>({g.cpu_threads,h.host.worker_limit(),rows/(medium ? 8u : 16u),16}));
         auto tile=std::clamp<std::size_t>(cache/sizeof(float)/width/3,16,512);
         tile=std::min(tile,rows/std::max(2u,cap))/8*8;
         for (unsigned threads=1;threads<=cap;threads*=2) {
@@ -442,6 +483,7 @@ Menu enumerate(const Model& m,const Goal& g,const Machine& h,bool cuda_only) {
             o.cpu_tile_rows=tile;
             o.cpu_threads=threads;
             offer("cpu-tile"+to_string(tile)+"-t"+to_string(threads),o);
+            if (threads>1 && (threads==2 || threads*2>cap)) panels(o);
         }
     }
     if (!gpu) return menu;
@@ -449,6 +491,20 @@ Menu enumerate(const Model& m,const Goal& g,const Machine& h,bool cuda_only) {
     base.device=0; // the sole verified visible ordinal
     if (m.nodes.front().op==attention) {
         offer("cuda-attention",base);
+        if (optimize) {
+            auto add=[&](std::string name,AttentionAlgorithm algo) {
+                auto o=base;
+                o.attention_algorithm=algo;
+                offer(name,o);
+                if (!queue) {
+                    o.replay=true;
+                    offer(name+"-replay",o);
+                }
+            };
+            add("cuda-attention-batched",AttentionAlgorithm::batched);
+            if (short_attention) add("cuda-attention-fused",AttentionAlgorithm::fused);
+            if (queue) menu.rejected.emplace_back("attention replay incompatible with queue worker");
+        }
         base.host_tokens=m.shapes[m.nodes.front().b].rows/2;
         if (base.host_tokens) offer("cuda-attention-split",base);
         return menu;
@@ -460,6 +516,24 @@ Menu enumerate(const Model& m,const Goal& g,const Machine& h,bool cuda_only) {
             replay.replay=true;
             offer("cuda-replay",replay);
         } else menu.rejected.emplace_back("CUDA Graph replay incompatible with normal queue worker");
+        if (optimize) {
+            auto together=[&](std::string name, unsigned flags) {
+                auto o=base;
+                o.single_wait=true;
+                o.flags=flags;
+                o.require_linear_bias=flags & cuda_options::fuse_linear_bias;
+                offer(name,o);
+                if (!queue) {
+                    o.replay=true;
+                    offer(name+"-replay",o);
+                }
+            };
+            together("cuda-single",0);
+            if (pattern.mlp || pattern.affine64) together("cuda-mlp",cuda_options::fuse_mlp);
+            if (pattern.linear_bias)
+                together("cuda-linear-single",cuda_options::fuse_linear_bias |
+                         ((pattern.mlp || pattern.affine64) ? cuda_options::fuse_mlp : 0u));
+        }
         if (pattern.linear_bias) {
             auto fused=base;
             fused.flags=cuda_options::fuse_linear_bias;

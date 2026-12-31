@@ -14,6 +14,7 @@
 namespace {
 using namespace axon::experimental;
 using Tail = AttentionPlacement::Tail;
+using Algorithm = AttentionPlacement::Algorithm;
 using Schedule = SplitAttention::Schedule;
 using Floats = std::vector<float>;
 using Mask = std::vector<std::uint8_t>;
@@ -119,6 +120,144 @@ void long_tail(Tail tail) {
     }
 }
 
+void dense_contracts() {
+    const AttentionShape shape{.queries=32,.tokens=64,.width=64};
+    const AttentionPlacement batch{.tail=Tail::resident,.algorithm=Algorithm::batched};
+    const AttentionPlacement fused{.tail=Tail::resident,.algorithm=Algorithm::fused,.replay=true};
+    const auto b=SplitAttention::storage(shape,batch), f=SplitAttention::storage(shape,fused);
+    const size_t payload=32*64*sizeof(float), kv=2*64*64*sizeof(float);
+    for (auto plan : {b,f}) {
+        check(!plan.host_bytes && plan.pinned_bytes==2*payload && plan.peak_pinned_bytes==2*payload+kv);
+        check(plan.prepare_h2d_bytes==kv && plan.h2d_bytes==payload && plan.d2h_bytes==payload);
+    }
+    check(f.device_bytes==kv+2*payload && b.device_bytes>=f.device_bytes+payload);
+    auto tight=fused;
+    tight.budget_bytes=f.peak_pinned_bytes+f.device_bytes-1;
+    rejects<std::length_error>([&] { SplitAttention::storage(shape,tight); });
+    rejects([&] { SplitAttention::storage(shape,{.replay=true}); });
+    rejects([&] { SplitAttention::storage(shape,{.algorithm=Algorithm::blocked,.replay=true}); });
+    rejects([&] { SplitAttention::storage(shape,{.algorithm=Algorithm::batched}); });
+    rejects([&] { SplitAttention::storage(shape,{.tail=Tail::streaming,.algorithm=Algorithm::batched}); });
+    rejects([&] { SplitAttention::storage(shape,{.tail=Tail::resident,.algorithm=Algorithm::blocked}); });
+    rejects([&] { SplitAttention::storage(shape,{.host_tokens=1,.tail=Tail::resident,.algorithm=Algorithm::fused}); });
+    rejects([&] { SplitAttention::storage(shape,{.algorithm=static_cast<Algorithm>(999)}); });
+    rejects([&] { SplitAttention::storage({.tokens=0,.width=64},batch); });
+    rejects([&] { SplitAttention::storage({.tokens=64,.width=64,.causal_start=0},batch); });
+    rejects([&] { SplitAttention::storage({.tokens=129,.width=64},fused); });
+    rejects([&] { SplitAttention::storage({.tokens=64,.width=63},fused); });
+    rejects([&] { SplitAttention::storage({.tokens=129,.width=64},{.algorithm=Algorithm::blocked}); });
+    if constexpr (sizeof(size_t)>=8) {
+        const size_t limit=std::numeric_limits<int>::max();
+        rejects([&] { SplitAttention::storage({.queries=limit+1,.tokens=1,.width=64},fused); });
+        rejects([&] { SplitAttention::storage({.batches=limit,.tokens=2,.width=1},batch); });
+        rejects<std::length_error>([&] {
+            SplitAttention::storage({.queries=limit,.tokens=limit-256,.width=1},batch);
+        });
+    }
+}
+
+void dense_faults(AttentionPlacement p) {
+    const AttentionShape shape{.queries=1,.tokens=7,.width=64};
+    auto k=Floats(7*64,2), v=Floats(7*64,1);
+    const auto bounds=SplitAttention::storage(shape,p);
+    p.budget_bytes=bounds.host_bytes+bounds.peak_pinned_bytes+bounds.device_bytes;
+    auto low=p;
+    --low.budget_bytes;
+    rejects<std::length_error>([&] { SplitAttention too_large(shape,low,k,v); });
+    rejects([&] { SplitAttention bad(shape,p,Floats(7*64,nan),v); });
+    rejects([&] { SplitAttention bad(shape,p,k,Floats(7*64,nan)); });
+    SplitAttention plan(shape,p,k,v);
+    // Preparation must snapshot the operands, including for replay.
+    std::ranges::fill(k,nan);
+    std::ranges::fill(v,nan);
+    Floats q(64,1), out(64,nan);
+    rejects([&] { plan.run(Floats(64,nan),out); });
+    rejects([&] { plan.run(q,std::span(out).first(63)); });
+    rejects<std::overflow_error>([&] { plan.run(Floats(64,std::numeric_limits<float>::max()),out); });
+    plan.run(q,q);
+    for (auto x:q) check(std::abs(x-1)<1e-5);
+
+    // Only the first visible logit overflows, toward negative infinity.
+    // Its exponential would be zero and leave an apparently finite answer.
+    std::ranges::fill(k,0);
+    std::ranges::fill(v,1);
+    std::ranges::fill(q,0);
+    k[0]=-2;
+    q[0]=std::numeric_limits<float>::max();
+    SplitAttention negative(shape,p,k,v);
+    rejects<std::overflow_error>([&] { negative.run(q,out,Schedule::concurrent); });
+    if (p.algorithm==Algorithm::standard) {
+        Mask keep(shape.tokens,1);
+        keep[0]=0;
+        SplitAttention hidden(shape,p,k,v,keep);
+        hidden.run(q,out);
+        for (auto x:out) check(std::abs(x-1)<1e-5);
+    }
+    q[0]=1;
+    negative.run(q,out);
+    for (auto x:out) check(std::abs(x-1)<1e-5);
+}
+
+void dense(bool gpu) {
+    dense_contracts();
+    dense_faults({});
+    dense_faults({.host_tokens=2});
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+    if (__builtin_cpu_supports("avx2"))
+        dense_faults({.algorithm=Algorithm::blocked});
+#endif
+    if (gpu) {
+        dense_faults({.tail=Tail::resident});
+        dense_faults({.host_tokens=2,.tail=Tail::resident});
+        for (bool replay:{false,true}) {
+            dense_faults({.tail=Tail::resident,.algorithm=Algorithm::batched,.replay=replay});
+            dense_faults({.tail=Tail::resident,.algorithm=Algorithm::fused,.replay=replay});
+        }
+    }
+    std::mt19937 gen(931);
+    auto samples=[&](size_t count) {
+        Floats values(count);
+        for (auto& x:values) x=float(int(gen()%511)-255)/128;
+        return values;
+    };
+    for (const AttentionShape shape : {
+        AttentionShape{.queries=32,.tokens=64,.width=64},
+        AttentionShape{.batches=2,.query_heads=4,.kv_heads=2,.queries=3,.tokens=127,.width=64},
+        AttentionShape{.queries=5,.tokens=128,.width=64},
+        AttentionShape{.queries=3,.tokens=1,.width=64},
+        AttentionShape{.queries=7,.tokens=63,.width=64}}) {
+        const size_t count=shape.batches*shape.query_heads*shape.queries;
+        const auto q=samples(count*64), k=samples(shape.batches*shape.kv_heads*shape.tokens*64), v=samples(k.size());
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+        if (__builtin_cpu_supports("avx2")) {
+            const AttentionPlacement p{.algorithm=Algorithm::blocked};
+            compare(shape,p,q,k,v);
+            SplitAttention plan(shape,p,k,v), reference(shape,{},k,v);
+            auto got=q, expected=q;
+            reference.run(q,expected);
+            plan.run(got,got);
+            check(expected==got); // includes short blocks and exact head boundaries
+            rejects([&] { SplitAttention bad(shape,p,k,v,Mask(count*shape.tokens,1)); });
+            auto invalid=q;
+            invalid.back()=nan;
+            rejects([&] { plan.run(invalid,got); });
+        }
+#endif
+        if (gpu) {
+            for (auto algorithm:{Algorithm::batched,Algorithm::fused}) {
+                const AttentionPlacement p{.tail=Tail::resident,.algorithm=algorithm};
+                compare(shape,p,q,k,v);
+                rejects([&] { SplitAttention bad(shape,p,k,v,Mask(count*shape.tokens,1)); });
+                if (shape.queries==32)
+                    compare(shape,{.tail=Tail::resident,.algorithm=algorithm,.replay=true},q,k,v);
+            }
+        }
+    }
+    if (gpu)
+        compare({.queries=5,.tokens=271,.width=37},{.tail=Tail::resident,.algorithm=Algorithm::batched},
+                samples(5*37),samples(271*37),samples(271*37));
+}
+
 void validation() {
     const AttentionShape s{.tokens = 3, .width = 2};
     const Floats kv(6, 1), q(2, 0);
@@ -165,6 +304,7 @@ int main(int argc, char** argv) try {
     const bool gpu = argc == 2 && std::string_view(argv[1]) == "--gpu";
     if (argc != 1 && !gpu) throw std::invalid_argument("split_attention_test [--gpu]");
     validation();
+    dense(gpu);
     masks(Tail::cpu);
     layouts(Tail::cpu);
     long_tail(Tail::cpu);

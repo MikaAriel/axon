@@ -1,5 +1,6 @@
 #include "inference_detail.hpp"
 #include "inference_linear.hpp"
+#include "numeric_panels.hpp"
 #include "packed_shape.hpp"
 #include <axon/task/graph.hpp>
 
@@ -14,6 +15,24 @@ using Input = std::span<const float>;
 using Output = std::span<float>;
 using Index = std::size_t;
 constexpr auto mm = AXON_OP_BATCH_MATMUL, linear = AXON_OP_BATCH_MATMUL_T;
+
+// Use the compact numeric snapshot layout. Transposed constants are packed
+// directly from [N,K], without an additional temporary K-by-N matrix.
+void pack_panel(Input weights, Output packed, Shape left, Index n, Index width, bool transposed) {
+    const Index k=left.cols;
+    if (transposed) {
+        for (Index j=0; j<n; j+=width)
+            for (Index p=0; p<k; ++p)
+                for (Index lane=0; lane<width; ++lane)
+                    packed[j*k+p*width+lane]=weights[(j+lane)*k+p];
+    } else {
+        auto spec=numeric_options(AXON_NUMERIC_MATMUL,32,n);
+        spec.k=k;
+        spec.ldb=n;
+        axon::detail::PanelLayout layout{width,k,axon::detail::PanelMode::snapshot,packed.data()};
+        layout.snapshot(spec,weights.data());
+    }
+}
 
 NumericPlan product(Runtime& rt, Shape a, Shape result) {
     auto spec=numeric_options(AXON_NUMERIC_MATMUL,32,result.cols);
@@ -152,6 +171,7 @@ struct Cpu final : Backend {
         std::optional<OperatorNode> tail;
         bool relu{}, vector{}, grouped{};
         Input packed_rhs{};
+        Index panel_depth{};
     };
     const Model& model;
     std::vector<Shape> shapes;
@@ -162,9 +182,13 @@ struct Cpu final : Backend {
     std::vector<float> arena, scratch;
     std::optional<task::GraphPlan> graph;
     Index fused{}, packed_bytes{}, tiled{}, vectors{}, grouped{}, reshape_views{};
+    Index panel_width{}, panel_bytes{}, panel_count{};
 
     Cpu(const Model& m, const Options& options, Index rows, std::shared_ptr<CpuPacked> cache)
-        : model(m), shapes(m.shapes), values(m.shapes.size()), packed(std::move(cache)) {
+        : model(m), shapes(m.shapes), values(m.shapes.size()), packed(std::move(cache)),
+          panel_width(options.cpu_panel) {
+        if (panel_width && (!options.fuse_cpu || !cpu_panel_available(options.cpu_panel)))
+            throw std::invalid_argument("unavailable CPU panel width or ISA");
         if (rows) {
             shapes[0].rows=rows;
             for (Index i=m.weights.size()+1; i<shapes.size(); ++i) shapes[i].rows=rows;
@@ -181,7 +205,8 @@ struct Cpu final : Backend {
             rt.emplace(config);
             rt->initialize();
         }
-        if (m.nodes.size()>1 && std::ranges::all_of(m.nodes, [](auto& n){return n.op==mm && n.batches==1;})) {
+        if (!panel_width && m.nodes.size()>1 &&
+            std::ranges::all_of(m.nodes, [](auto& n){return n.op==mm && n.batches==1;})) {
             std::vector<task::GraphNode> nodes;
             auto ref=[&](Index id) { return id<first ? task::GraphValue::input(id) :
                                                       task::GraphValue::node(id-first); };
@@ -211,7 +236,7 @@ struct Cpu final : Backend {
             last[src]=std::max(last[src],last[first+i-1]);
         }
         Index size=0, work=0;
-        const Index limit=options.arena_limit/sizeof(float);
+        Index limit=options.arena_limit/sizeof(float);
         for (Index i=0; i<m.nodes.size(); ++i) {
             const auto birth=first+i;
             const auto& n=m.nodes[i];
@@ -236,11 +261,31 @@ struct Cpu final : Backend {
                 panel.rows/=n.batches;
                 step.grouped=options.fuse_cpu && n.op==linear && (!n.b || n.b>=first) &&
                     direct_grouped_supported(n.batches,panel.rows,panel.cols,shapes[birth].cols);
-                if (step.grouped) ++grouped;
+                const auto dst=shapes[birth];
+                // Test the original row count so the tiled plan's short final
+                // block always shares its siblings' exact weight layout.
+                if (panel_width && n.batches==1 && n.b && n.b<first &&
+                    m.shapes[birth].rows>=2 && dst.cols%panel_width==0) {
+                    const auto l1=rt->plan().hardware.l1d_bytes;
+                    const auto depth=std::clamp<Index>((l1 ? l1/2 : 16384)/(sizeof(float)*panel_width),16,256);
+                    step.panel_depth=dst.rows<=8 ? panel.cols : std::min(depth,panel.cols);
+                    // One cache per engine and panel width. A weight may be
+                    // interpreted as both [K,N] and [N,K] by different nodes.
+                    auto& b=(*packed)[n.b+(n.op==mm ? first : 2*first)];
+                    if (b.empty()) {
+                        const auto count=values[n.b].size();
+                        if (count>limit-size) throw std::length_error("CPU panel arena limit");
+                        limit-=count;
+                        b.resize(count);
+                        pack_panel(values[n.b],b,panel,dst.cols,panel_width,n.op==linear);
+                        panel_bytes+=count*sizeof(float);
+                    }
+                    step.packed_rhs=b;
+                    ++panel_count;
+                } else if (step.grouped) ++grouped;
                 else step.gemm=product(*rt,panel,shapes[birth]);
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
-                const auto dst=shapes[birth];
-                const bool gemv=n.op==linear && dst.rows==1 && panel.cols%8==0;
+                const bool gemv=!step.panel_depth && n.op==linear && dst.rows==1 && panel.cols%8==0;
                 if (n.batches==1 && options.fuse_cpu && uses[birth]==1 && i+1<m.nodes.size() &&
                     m.nodes[i+1].op==AXON_OP_ADD_BIAS && m.nodes[i+1].a==birth &&
                     (gemv || dst.cols%8==0) &&
@@ -259,7 +304,7 @@ struct Cpu final : Backend {
                     }
                 }
 #endif
-                if (n.op==linear && !step.vector && !step.grouped) {
+                if (n.op==linear && !step.vector && !step.grouped && !step.panel_depth) {
                     const auto shape=shapes[n.b];
                     // The same constant may be interpreted with different
                     // batch counts. Cache one layout and use a single panel
@@ -293,6 +338,7 @@ struct Cpu final : Backend {
             }
             steps.push_back(std::move(step));
         }
+        if (panel_width && !panel_count) throw std::invalid_argument("no eligible constant CPU panel");
         if (work>limit-size) throw std::length_error("CPU transpose scratch limit");
         arena.resize(size);
         scratch.resize(work);
@@ -323,6 +369,18 @@ struct Cpu final : Backend {
             const auto a=get(n.a), b=get(n.b);
             auto out=s.result+1==values.size() ? output : Output(arena).subspan(s.offset,result.size());
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+            if (s.panel_depth) {
+                const auto* bias=s.tail ? get(s.tail->b).data() : nullptr;
+#ifdef AXON_WITH_AVX512
+                if (panel_width==32)
+                    linear_panels32(a.data(),s.packed_rhs.data(),bias,out.data(),
+                                    shape.rows,shape.cols,result.cols,s.relu,s.panel_depth);
+                else
+#endif
+                    linear_panels16(a.data(),s.packed_rhs.data(),bias,out.data(),
+                                    shape.rows,shape.cols,result.cols,s.relu,s.panel_depth);
+                continue;
+            }
             if (s.grouped) {
                 direct_grouped(a,b,out,n.batches,shape.rows/n.batches,shape.cols,result.cols);
                 continue;
@@ -379,7 +437,7 @@ struct Cpu final : Backend {
     }
 
     std::size_t arena_bytes() const override {
-        return graph ? graph->workspace_bytes_per_slot() : (arena.size()+scratch.size())*sizeof(float);
+        return graph ? graph->workspace_bytes_per_slot() : (arena.size()+scratch.size())*sizeof(float)+panel_bytes;
     }
     std::string diagnostics() const override {
         std::ostringstream out;
@@ -388,7 +446,10 @@ struct Cpu final : Backend {
             << R"(,"vector_linear":)" << vectors
             << R"(,"direct_grouped":)" << grouped
             << R"(,"reshape_views":)" << reshape_views
-            << R"(,"packed_weight_bytes":)" << packed_bytes << "}";
+            << R"(,"panel_columns":)" << panel_width
+            << R"(,"panel_linear":)" << panel_count
+            << R"(,"packed_panel_bytes":)" << panel_bytes
+            << R"(,"packed_weight_bytes":)" << packed_bytes+panel_bytes << "}";
         return out.str();
     }
 };

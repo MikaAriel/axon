@@ -125,9 +125,17 @@ std::string identity(const Machine& h) {
     Dl_info info{};
     if (!dladdr(reinterpret_cast<const void*>(&axon_math_build_id),&info) || !info.dli_fname)
         throw std::runtime_error("cannot locate AXON math image");
+    // An embedded Session may live in a Python extension or another DSO.
+    // The process executable alone does not identify the optimized kernels.
+    Dl_info sdk{};
+    if (!dladdr(reinterpret_cast<const void*>(&identity),&sdk) || !sdk.dli_fname)
+        throw std::runtime_error("cannot locate inference image");
+    std::error_code error;
+    const auto module=std::filesystem::equivalent(sdk.dli_fname,"/proc/self/exe",error) ?
+                      std::string{} : image(sdk.dli_fname);
     std::string boot;
     std::ifstream("/proc/sys/kernel/random/boot_id") >> boot;
-    return hash(boot+"|"+h.runtime_build+"|"+h.math_build+"|"+image("/proc/self/exe")+"|"+image(info.dli_fname));
+    return hash(boot+"|"+h.runtime_build+"|"+h.math_build+"|"+image("/proc/self/exe")+"|"+image(info.dli_fname)+"|"+module);
 }
 
 Binding bind_model(const Model& m,const Goal& g,const Machine& h,const Menu& menu,Input x,
@@ -146,6 +154,7 @@ Binding bind_model(const Model& m,const Goal& g,const Machine& h,const Menu& men
     const auto& guard=g.guard;
     cfg << " guard-v1 " << guard.target_ns << ' ' << guard.window << ' ' << guard.cooldown_windows
         << ' ' << guard.background_credits << ' ' << guard.min_background_credits;
+    if (g.optimize) cfg << " host-fp32-panels-v1 dense-attention-v1 chain-io-v1";
     if (g.specialized_rows) cfg << " specialized-rows-v1";
     if (g.auto_device || !g.cpu_tiles || g.cpu_threads!=1)
         cfg << " cpu-v1 " << g.auto_device << g.cpu_tiles << ' ' << g.cpu_threads;
@@ -166,6 +175,7 @@ Binding bind_model(const Model& m,const Goal& g,const Machine& h,const Menu& men
             << ' ' << o.latency_sms << ' ' << o.chunk_bytes << ' ' << o.chunks_per_wait
             << ' ' << o.latency_polls << ' ' << o.bulk_polls << ' ' << o.lt_slot << ' ' << o.lt_workspace_mib
             << ' ' << o.host_tokens << ' ' << o.device_bytes << ' ' << o.pinned_bytes << ' ' << o.arena_limit;
+        if (g.optimize) cfg << ' ' << o.cpu_panel << ' ' << o.single_wait << ' ' << int(o.attention_algorithm);
         if (o.cpu_tile_rows) cfg << ' ' << o.cpu_tile_rows << ' ' << o.cpu_threads;
     }
     return {m.digest,m.shapes.front(),g.expected_calls,hash(cfg.view()),hash(h.device+"|"+h.hardware_key),
@@ -603,6 +613,7 @@ Decision plan(const std::filesystem::path& path,std::optional<Input> supplied,co
       << R"(,"workload":)" << quote(binding.workload) << R"(,"device":)" << quote(binding.device)
       << R"(,"driver":)" << quote(binding.driver) << R"(,"abi":)" << quote(binding.abi)
       << R"(,"topology":)" << quote(binding.topology) << "}"
+      << R"(,"optimize":)" << g.optimize
       << R"(,"auto_device":)" << g.auto_device << R"(,"cpu_thread_cap":)" << g.cpu_threads
       << R"(,"machine":{"allowed_cpus":)" << machine.host.cpus.size()
       << R"(,"worker_limit":)" << machine.host.worker_limit()
@@ -643,6 +654,8 @@ Decision plan(const std::filesystem::path& path,std::optional<Input> supplied,co
         if (!first) s<<',';
         first=false;
         s << R"({"name":)" << quote(t.route.name) << R"(,"slots":)" << t.route.slots
+          << R"(,"cpu_panel":)" << t.route.options.cpu_panel
+          << R"(,"single_wait":)" << t.route.options.single_wait
           << R"(,"cpu_tile_rows":)" << t.route.options.cpu_tile_rows
           << R"(,"cpu_threads":)" << (t.route.options.device<0 ? t.route.options.cpu_threads : 0)
           << R"(,"worker_cpu":)" << t.route.worker_cpu.value_or(-1)

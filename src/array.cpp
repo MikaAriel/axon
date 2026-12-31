@@ -1,5 +1,6 @@
 #include <axon/array.hpp>
 #include "array_batch.hpp"
+#include "array_exchange.hpp"
 #include "array_region.hpp"
 #include "packed_shape.hpp"
 #include <axon/abi/operators.h>
@@ -163,9 +164,16 @@ struct ArrayStorage {
     bool pinned = false, immutable = false;
     std::atomic<int> access{};
     std::atomic<std::uint64_t> generation{};
+    // Protected by the existing storage lease. A row write advances the
+    // shared generation but does not publish a complete model input.
+    bool full_generation{};
     std::atomic<bool> valid{true};
+    // An in-flight DMA that could not be drained forbids even a whole
+    // allocation overwrite. This state is permanent for the allocation.
+    std::atomic<bool> quarantined{};
     explicit ArrayStorage(std::shared_ptr<ArrayState> s) : state(std::move(s)) {}
-    void publish() noexcept {
+    void publish(bool whole=true) noexcept {
+        full_generation=whole;
         generation.fetch_add(1);
         valid=true;
     }
@@ -177,14 +185,15 @@ namespace {
 // across slices. Independently borrowed foreign aliases remain caller-owned.
 struct Access {
     detail::ArrayStorage* p;
-    bool writer;
-    Access(detail::ArrayStorage* block, bool write, std::size_t bytes=0) : p(block), writer(write) {
+    bool writer, whole;
+    Access(detail::ArrayStorage* block, bool write, std::size_t bytes=0)
+        : p(block), writer(write), whole(block && write && bytes==block->full_bytes) {
         if (!p) return;
         int n = p->access.load(std::memory_order_relaxed);
         do {
             require(n >= 0 && n < INT_MAX && (!write || n == 0), "array in use", AXON_NUMERIC_BUSY);
         } while (!p->access.compare_exchange_weak(n, write ? -1 : n + 1, std::memory_order_acquire));
-        if (!p->valid && (!write || bytes != p->full_bytes)) {
+        if (p->quarantined || (!p->valid && (!write || bytes != p->full_bytes))) {
             p->access.fetch_add(writer ? 1 : -1, std::memory_order_release);
             throw NumericError(AXON_BAD_LAYOUT, "discard invalid output");
         }
@@ -192,7 +201,7 @@ struct Access {
     ~Access() {
         if (p) p->access.fetch_add(writer ? 1 : -1, std::memory_order_release);
     }
-    void publish() { p->publish(); }
+    void publish() { p->publish(whole); }
 };
 int device_for(const detail::ArrayState& s, const Desc& a, const Desc& b = {}, const Desc& y = {}) {
     int id = s.config.device;
@@ -272,7 +281,7 @@ ArrayRead::ArrayRead(const std::shared_ptr<detail::ArrayStorage>& p,const ArrayD
             return;
         }
     } while (!p->access.compare_exchange_weak(n,n+1,std::memory_order_acquire));
-    if (!p->valid) {
+    if (!p->valid || p->quarantined) {
         p->access.fetch_sub(1,std::memory_order_release);
         return;
     }
@@ -299,6 +308,10 @@ ArrayWrite::ArrayWrite(const std::shared_ptr<detail::ArrayStorage>& p,const Desc
     int idle=0;
     if (!p->access.compare_exchange_strong(idle,-1,std::memory_order_acquire)) {
         status=AXON_NUMERIC_BUSY;
+        return;
+    }
+    if (p->quarantined) {
+        p->access.store(0,std::memory_order_release);
         return;
     }
     storage_=p;
@@ -330,7 +343,8 @@ bool Array::pinned() const noexcept { return storage_ && storage_->pinned; }
 bool Array::immutable() const noexcept { return storage_ && storage_->immutable; }
 std::uint64_t Array::generation() const noexcept { return storage_ ? storage_->generation.load() : 0; }
 std::span<const std::byte> Array::try_host_view() const & noexcept {
-    if (!storage_ || desc_.device >= 0 || storage_->access < 0 || !storage_->valid) return {};
+    if (!storage_ || desc_.device >= 0 || storage_->access < 0 || !storage_->valid ||
+        storage_->quarantined) return {};
     return {static_cast<const std::byte*>(desc_.data), static_cast<std::size_t>(desc_.bytes)};
 }
 Array Array::rows(std::size_t first, std::size_t count) const {
@@ -381,7 +395,7 @@ Array ArrayContext::device_zeros(Desc d) const {
     auto result = empty(d);
     // CudaEngine::allocate synchronizes the zero-fill before returning.
     // Publish only this fresh allocation. empty() keeps its unwritten state.
-    result.storage_->generation.store(1);
+    result.storage_->publish();
     return result;
 }
 

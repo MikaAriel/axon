@@ -259,6 +259,17 @@ int main() {
     check(any(split,[](auto& c){return c.options.device==0 && c.options.host_tokens==4;}));
     check(!any(split,[](auto& c){return c.options.device==0 && !c.options.host_tokens;}));
     g.max_dma_bytes=0;
+    att.shapes={{32,64},{64,64},{64,64},{32,64}};
+    auto expanded=menu(att,g,h);
+    check(any(expanded,[](auto& c){return c.options.attention_algorithm==AttentionAlgorithm::fused && c.options.replay;}));
+    check(any(expanded,[](auto& c){return c.options.attention_algorithm==AttentionAlgorithm::batched && !c.options.replay;}));
+    check(any(menu(m,g,h),[](auto& c){return c.options.single_wait && c.options.replay;}));
+    g.concurrency=2;
+    check(!any(menu(att,g,h),[](auto& c){return c.options.replay;}));
+    check(any(menu(m,g,h),[](auto& c){return c.options.single_wait && !c.options.replay;}));
+    g.optimize=false;
+    check(!any(menu(m,g,h),[](auto& c){return c.options.single_wait;}));
+    check(!any(menu(att,g,h),[](auto& c){return c.options.attention_algorithm!=AttentionAlgorithm::standard;}));
     g.require_split=true; // a CPU KV prefix cannot satisfy an SM split
     check(menu(att,g,h).candidates.empty());
 }

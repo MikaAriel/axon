@@ -41,14 +41,18 @@ constexpr std::string_view usage=R"(usage: axon_infer MODEL.axir INPUT.f32 OUTPU
   --prepare-arena-bytes N  Limit combined reference and serving arenas
 
 CPU
-  --fuse-cpu  --cpu-tile-rows N  --cpu-threads N (1..16, >1 needs tiles)
+  --fuse-cpu  [--cpu-panel 16|32]  --cpu-tile-rows N  --cpu-threads N (1..16, >1 needs tiles)
   --tune      Compare the requested CPU candidate against the baseline
 CUDA
+  --single-wait  --fuse-mlp
   --replay  --fuse-linear-bias  --fuse-add-norm  --compact-pointwise
   --warp-rows [--fp32-moments]  --packed-views  --specialized-rows  --host-tokens N
   --blas-lt [--lt-slot N --lt-workspace-mib N]  --duplex  --lanes
   --latency-sms N  --latency-polls N  --device-bytes N  --pinned-bytes N
   --profile-cuda  --activity  --cuda-probes FILE (requires --payload-sha256)
+
+Attention
+  --attention blocked (CPU) | batched | fused (CUDA, optional --replay)
 
 Example
   axon_infer model.axir input.f32 result.f32 --device cpu --warmup 5 --repeats 100
@@ -72,6 +76,8 @@ struct Config {
 void cuda_option(cli::Arguments& args, axon::inference::Options& o) {
     const auto key=args.key();
     if (args.flag("--replay")) o.replay=true;
+    else if (args.flag("--single-wait")) o.single_wait=true;
+    else if (args.flag("--fuse-mlp")) o.flags|=axon::cuda_options::fuse_mlp;
     else if (args.flag("--profile-cuda")) o.profile_cuda=true;
     else if (args.flag("--duplex")) o.duplex=true;
     else if (args.flag("--blas-lt")) o.flags|=axon::cuda_options::blas_lt;
@@ -132,6 +138,15 @@ Config parse(int argc, char** argv) {
         else if (key=="--repeats") config.repeats=args.number(1,1000000);
         else if (args.flag("--activity")) config.activity=true;
         else if (args.flag("--fuse-cpu")) o.fuse_cpu=true;
+        else if (key=="--cpu-panel") o.cpu_panel=args.number(16,32);
+        else if (key=="--attention") {
+            const auto name=args.value();
+            using Algo=axon::inference::AttentionAlgorithm;
+            if (name=="blocked") o.attention_algorithm=Algo::blocked;
+            else if (name=="batched") o.attention_algorithm=Algo::batched;
+            else if (name=="fused") o.attention_algorithm=Algo::fused;
+            else throw std::invalid_argument("expected --attention blocked, batched or fused");
+        }
         else if (key=="--cpu-tile-rows") o.cpu_tile_rows=args.number(1,INT_MAX);
         else if (key=="--cpu-threads") o.cpu_threads=args.number(1,16);
         else if (args.flag("--tune")) o.tune=true;

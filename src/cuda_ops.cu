@@ -274,6 +274,37 @@ extern "C" __global__ void bias_silu(const float* a, const float* bias, float* y
     y[i]=z/(1.f+exp(-z));
 }
 
+extern "C" __global__ void bias_relu(const float* a, const float* bias, float* y,
+                                     unsigned count, unsigned cols) {
+    const unsigned i=blockIdx.x*blockDim.x+threadIdx.x;
+    if (i>=count) return;
+    const float z=__fadd_rn(a[i],bias[i%cols]);
+    y[i]=z<0.f ? 0.f : z;
+}
+
+// One warp owns two contiguous 32-column halves. Preserve each half's
+// reduction order before adding the partials, just as in rows32. Round
+// ADD to FP32 before computing the anchored FP64 moments and affine map.
+extern "C" __global__ void residual_norm64(const float* a, const float* residual,
+        const float* gamma, const float* beta, float* y, unsigned rows, float eps) {
+    const unsigned r=blockIdx.x*4+threadIdx.x/32;
+    if (r>=rows) return;
+    const unsigned lane=threadIdx.x%32, i=64*r+lane;
+    const double lo=double(__fadd_rn(a[i],residual[i]))+0.;
+    const double hi=double(__fadd_rn(a[i+32],residual[i+32]))+0.;
+    const double anchor=__shfl_sync(0xffffffffu,lo,0);
+    const double dl=lo-anchor, dh=hi-anchor;
+    const double mean=(warp_reduce<AXON_OP_SUM>(dl)+warp_reduce<AXON_OP_SUM>(dh))/64.;
+    const double cl=dl-mean, ch=dh-mean;
+    const double square=warp_reduce<AXON_OP_SUM>(cl*cl)+warp_reduce<AXON_OP_SUM>(ch*ch);
+    const double inv=1./sqrt(square/64.+eps);
+    double x=cl*inv, z=ch*inv;
+    if (gamma) { x*=gamma[lane]; z*=gamma[lane+32]; }
+    if (beta) { x+=beta[lane]; z+=beta[lane+32]; }
+    y[i]=float(x);
+    y[i+32]=float(z);
+}
+
 // Independent grid planes eliminate per-element division by the full
 // input size. The planner validates every product and the grid.y bound.
 extern "C" __global__ void repeat_rows_grid(const float* a, float* y, unsigned count) {
@@ -446,3 +477,72 @@ extern "C" __global__ void WEIGHTED(const T *stats, const T *values, T *out, \
 }
 FUSED(float,stats32,weighted32)
 FUSED(double,stats64,weighted64)
+
+// Attention requires finite visible dot products and shifted scores. The
+// general softmax operator accepts -infinity, which would hide an overflow
+// here. A poisoned denominator reaches the checked host merge/output even
+// when all the other scores are finite. Fully masked rows still have l=0.
+extern "C" __global__ void attention_softmax32(float* scores, const float* mask,
+                                              float* stats, int n, float scale) {
+    __shared__ float tmp[threads/32];
+    const int tid=threadIdx.x;
+    scores+=(long long)blockIdx.x*n;
+    float local=-__int_as_float(0x7f800000);
+    for (int j=tid; j<n; j+=threads)
+        if (!mask || mask[j]!=0) local=combine(local,scores[j]*scale,AXON_OP_MAX);
+    const float high=reduce(local,tmp,AXON_OP_MAX);
+    local=0;
+    for (int j=tid; j<n; j+=threads) {
+        if (mask && mask[j]==0) continue;
+        const float shifted=scores[j]*scale-high;
+        const float weight=isfinite(shifted) ? expf(shifted) : __int_as_float(0x7fc00000);
+        local+=weight;
+        if (!stats && n>threads) scores[j]=weight;
+    }
+    const float total=reduce(local,tmp);
+    if (stats) {
+        // SplitAttention passes one row at a time and keeps its logits.
+        if (!tid) { stats[0]=high; stats[1]=total; }
+    } else if (n<=threads) {
+        if (tid<n) scores[tid]=local/total;
+    } else {
+        for (int j=tid; j<n; j+=threads) scores[j]/=total;
+    }
+}
+
+// Dense resident attention. One block owns a query and each warp computes
+// one score at a time. The score vector never leaves the block. Host-side
+// placement checks guarantee 1..128 keys, width 64 and no mask or split.
+extern "C" __global__ void attention_dense64(const float *queries, const float *keys,
+                                           const float *values, float *out,
+                                           int tokens, int group_rows) {
+    __shared__ float weights[128], sums[threads];
+    const int tid=threadIdx.x, lane=tid%32, warp=tid/32;
+    const long long row=blockIdx.x, base=(row/group_rows)*tokens*64;
+    const auto q=queries+row*64;
+    const float x=q[lane], y=q[lane+32];
+    for (int token=warp; token<tokens; token+=threads/32) {
+        const auto k=keys+base+token*64;
+        float dot=x*k[lane]+y*k[lane+32];
+        for (int offset=16; offset; offset/=2)
+            dot+=__shfl_down_sync(0xffffffffu,dot,offset);
+        if (!lane) weights[token]=isfinite(dot) ? dot*.125f : __int_as_float(0x7fc00000);
+    }
+    __syncthreads();
+    const float score=tid<tokens ? weights[tid] : -__int_as_float(0x7f800000);
+    const float high=reduce(score,sums,AXON_OP_MAX);
+    const float weight=tid<tokens ? expf(score-high) : 0.f;
+    const float total=reduce(weight,sums);
+    if (tid<tokens) weights[tid]=weight/total;
+    __syncthreads();
+    // Four disjoint token subsequences per channel. Adjacent lanes load
+    // adjacent V elements. Finish their reduction in the first two warps.
+    const int channel=tid%64;
+    float result=0;
+    for (int token=tid/64; token<tokens; token+=threads/64)
+        result+=weights[token]*values[base+token*64+channel];
+    sums[tid]=result;
+    __syncthreads();
+    if (tid<64)
+        out[row*64+tid]=(sums[tid]+sums[tid+64])+(sums[tid+128]+sums[tid+192]);
+}

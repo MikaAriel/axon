@@ -20,10 +20,16 @@ struct AttentionShape {
 
 struct AttentionPlacement {
     enum class Tail { cpu, resident, streaming };
+    // Dense candidates require unmasked, unsplit attention with nonempty K/V.
+    // blocked (AVX2 CPU) and fused (CUDA) target width 64, up to 128 tokens.
+    // batched (CUDA) uses two strided GEMMs with an in-place softmax.
+    enum class Algorithm { standard, blocked, batched, fused };
     std::size_t host_tokens{};  // prefix on CPU, remaining tokens on tail
     Tail tail{Tail::cpu};
     int device{};
     std::size_t budget_bytes{256u << 20};  // host + peak pinned + device payload
+    Algorithm algorithm{Algorithm::standard};
+    bool replay{}; // Required compute-only CUDA Graph on batched/fused.
 };
 
 struct AttentionStorage {

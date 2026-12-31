@@ -138,7 +138,9 @@ public:
 } // namespace
 
 std::unique_ptr<Backend> make_cpu(const Model& m,const Options& o) {
-    auto cache=std::make_shared<CpuPacked>(m.weights.size()+1);
+    // Ordinary transposes and the two panel orientations have independent
+    // entries. Only the first lane allocating a panel spends arena bytes.
+    auto cache=std::make_shared<CpuPacked>((m.weights.size()+1)*(o.cpu_panel ? 3 : 1));
     if (o.cpu_tile_rows) return std::make_unique<Tiled>(m,o,cache);
     return make_cpu_block(m,o,0,std::move(cache));
 }

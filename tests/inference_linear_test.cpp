@@ -19,6 +19,11 @@
 namespace {
 using axon::inference::detail::direct_grouped;
 using axon::inference::detail::direct_grouped_supported;
+using axon::inference::detail::cpu_panel_available;
+using axon::inference::detail::linear_panels16;
+#ifdef AXON_WITH_AVX512
+using axon::inference::detail::linear_panels32;
+#endif
 using axon::inference::detail::linear_tiles;
 using axon::inference::detail::linear_vector;
 using std::size_t;
@@ -62,6 +67,63 @@ void unaligned() {
             std::vector<float> a(m*k+1),b(k*n+1),bias(n+1),y(m*n+2,sentinel);
             exercise(a.data()+1,b.data()+1,bias.data()+1,y.data()+1,m,k,n);
             check(y.front()==sentinel && y.back()==sentinel);
+        }
+    }
+}
+
+void panel_case(float* a, float* packed, float* bias, float* out,
+                size_t m, size_t k, unsigned width, size_t n, size_t depth) {
+    std::mt19937 rng(3301);
+    std::uniform_real_distribution<float> dist(-1.f,1.f);
+    for (size_t i=0; i<m*k; ++i) a[i]=dist(rng);
+    for (size_t i=0; i<n*k; ++i) packed[i]=dist(rng);
+    for (size_t i=0; i<n; ++i) bias[i]=dist(rng);
+    if (m==1) {
+        bias[1]=std::numeric_limits<float>::quiet_NaN();
+        bias[3]=-std::numeric_limits<float>::infinity();
+    }
+    auto kernel=linear_panels16;
+#ifdef AXON_WITH_AVX512
+    if (width==32) kernel=linear_panels32;
+#endif
+    for (int mode : {0,1,2}) {
+        std::fill_n(out,m*n,std::numeric_limits<float>::quiet_NaN());
+        kernel(a,packed,mode ? bias : nullptr,out,m,k,n,mode==2,depth);
+        for (size_t i=0; i<m; ++i) for (size_t j=0; j<n; ++j) {
+            float value=0;
+            const auto col=(j/width)*width*k+j%width;
+            for (size_t p=0; p<k; ++p)
+                value=std::fma(a[i*k+p],packed[col+p*width],value);
+            if (mode) value+=bias[j];
+            if (mode==2 && value<0) value=0;
+            const float actual=out[i*n+j];
+            check(std::isnan(value) ? std::isnan(actual) :
+                std::bit_cast<std::uint32_t>(value)==std::bit_cast<std::uint32_t>(actual));
+        }
+    }
+}
+
+void panels() {
+    check(!cpu_panel_available(0) && !cpu_panel_available(24));
+    for (unsigned width : {16u,32u}) {
+        if (!cpu_panel_available(width)) continue;
+        const auto n=width*3;
+        for (size_t m : {1,2,3,4,5,6,7,8,9,11,12,15,16,17,32}) {
+            for (size_t k : {1,17,127,128,129,256,257,784}) {
+                std::vector<float> a(m*k+1),b(k*n+1),bias(n+1),y(m*n+2,12345.f);
+                panel_case(a.data()+1,b.data()+1,bias.data()+1,y.data()+1,m,k,width,n,128);
+                check(y.front()==12345.f && y.back()==12345.f);
+            }
+        }
+        auto kernel=linear_panels16;
+#ifdef AXON_WITH_AVX512
+        if (width==32) kernel=linear_panels32;
+#endif
+        for (size_t invalid : {0,1}) {
+            try {
+                kernel(nullptr,nullptr,nullptr,nullptr,4,16,n-invalid,false,invalid);
+                check(false);
+            } catch (const std::invalid_argument&) {}
         }
     }
 }
@@ -176,6 +238,12 @@ void protected_ends() {
         constexpr size_t g=2,k=32;
         grouped_case(operand(0,g*m*k),operand(1,g*n*k),operand(3,g*m*n),g,m,k,n);
     }
+    for (unsigned width : {16u,32u}) if (cpu_panel_available(width)) {
+        for (size_t m : {1,5,6,7,8,9}) {
+            const size_t n=2*width,k=13;
+            panel_case(operand(0,m*k),operand(1,k*n),operand(2,n),operand(3,m*n),m,k,width,n,7);
+        }
+    }
     check(munmap(block,8*page)==0);
 }
 #endif
@@ -201,6 +269,7 @@ int main() {
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
     if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma")) {
         unaligned();
+        panels();
         vectors();
         grouped();
 #if defined(__linux__)

@@ -37,6 +37,9 @@
 #include "python_budget.hpp"
 #include "python_graph.hpp"
 int axon_python_register_pool(PyObject* module);
+#ifdef AXON_HAS_INFERENCE
+int axon_python_register_inference(PyObject* module);
+#endif
 
 namespace axon::detail {
 struct PythonCpuArena {
@@ -796,6 +799,9 @@ PyMODINIT_FUNC PyInit_axon() {
         PyModule_AddObjectRef(module, "Graph", state->graph) < 0 ||
         PyModule_AddStringConstant(module, "math_build_id", axon_math_build_id()) < 0 ||
         axon_python_register_pool(module) < 0 || axon_python_register_fft(module, &state->fft) < 0 ||
+#ifdef AXON_HAS_INFERENCE
+        axon_python_register_inference(module) < 0 ||
+#endif
         register_device(module) < 0 || register_policy(module) < 0) {
         Py_DECREF(module);
         return nullptr;
