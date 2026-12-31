@@ -2,6 +2,12 @@
 
 AXON is a C++23 runtime framework for performance-sensitive, deadline-aware systems. It brings together bounded memory management, numerical computing, task execution and data transport under a common runtime. The implementation targets standard Linux and real-time Linux (PREEMPT_RT); it supports the architectural requirements of RT systems without implying a universal hard real-time guarantee.
 
+## AI and Physical AI applications
+
+AXON provides reusable compute, memory and data-transport primitives for **Physical AI, robotics, edge AI, industrial AI and low-latency AI inference**. Its prepared numerical kernels, fixed buffers, periodic execution, profiling and CPU/GPU execution plans can be used within sensor-processing and model-inference pipelines on Linux boards and servers. These are application areas, not claims of a complete robotics stack, universal model compatibility or safety certification.
+
+We welcome researchers and developers to try AXON in their own workloads and contribute reproducible examples and measurements. See the [AI application areas](../README.en.md#ai-application-areas), [inference SDK](inference.md) and [automatic inference profiling](automatic-profiling.ko.md).
+
 ## Core capabilities
 
 | Domain | AXON |
