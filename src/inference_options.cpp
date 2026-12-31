@@ -64,9 +64,9 @@ void detail::validate_options(const Model& model, const Options& o) {
     const bool polling=o.latency_polls!=-1 || o.bulk_polls!=-1;
     validate_device(o,polling);
     validate_transfers(o);
-    if (o.cpu_panel && ((o.cpu_panel!=16 && o.cpu_panel!=32) || !o.fuse_cpu ||
+    if (o.cpu_panel && ((o.cpu_panel!=16 && o.cpu_panel!=32 && o.cpu_panel!=64) || !o.fuse_cpu ||
                         o.device>=0 || o.background || model.shapes.front().rows<2 || o.cpu_tile_rows==1))
-        throw std::invalid_argument("cpu_panel requires 16 or 32 and fused CPU rows >= 2");
+        throw std::invalid_argument("cpu_panel requires 16, 32 or 64 and fused CPU rows >= 2");
     if (o.single_wait && (o.device<0 || o.latency_sms || o.lanes || o.background || o.duplex ||
                           n.op==attention || (o.flags & blas_lt)))
         throw std::invalid_argument("single_wait requires a foreground CUDA OperatorChain");
@@ -79,8 +79,10 @@ void detail::validate_options(const Model& model, const Options& o) {
         return;
     }
     if (n.op==attention) {
-        const bool resident=algo==AttentionAlgorithm::batched || algo==AttentionAlgorithm::fused;
-        if (algo!=AttentionAlgorithm::standard && ((!resident && algo!=AttentionAlgorithm::blocked) ||
+        const bool resident=algo==AttentionAlgorithm::batched || algo==AttentionAlgorithm::fused ||
+                            algo==AttentionAlgorithm::warp;
+        const bool host=algo==AttentionAlgorithm::blocked || algo==AttentionAlgorithm::vectorized;
+        if (algo!=AttentionAlgorithm::standard && ((!resident && !host) ||
                 resident!=(o.device>=0) || o.host_tokens ||
                 (algo!=AttentionAlgorithm::batched &&
                  (model.shapes.front().cols!=64 || model.shapes[n.b].rows>128))))

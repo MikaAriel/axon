@@ -130,11 +130,12 @@ int main(int argc, char **argv) try {
     } else {
         Options o;
         o.device = device == "cuda" ? 0 : -1;
-        if (device == "cpu" && (mode == "fused" || mode == "panel16" || mode == "panel32")) {
+        if (device == "cpu" && (mode == "fused" || mode == "panel16" || mode == "panel32" || mode == "panel64")) {
             o.fuse_cpu = true;
-            o.cpu_panel = mode == "panel16" ? 16 : mode == "panel32" ? 32 : 0;
-        } else if (device == "cpu" && mode == "blocked") {
-            o.attention_algorithm = AttentionAlgorithm::blocked;
+            o.cpu_panel = mode == "panel16" ? 16 : mode == "panel32" ? 32 : mode == "panel64" ? 64 : 0;
+        } else if (device == "cpu" && (mode == "blocked" || mode == "vectorized")) {
+            o.attention_algorithm = mode == "blocked" ? AttentionAlgorithm::blocked
+                                                      : AttentionAlgorithm::vectorized;
         } else if (device == "cuda" && (mode == "single" || mode == "single-replay" ||
                                        mode == "mlp-replay" || mode == "lt-replay" || mode == "replay")) {
             o.single_wait = mode != "replay";
@@ -146,8 +147,10 @@ int main(int argc, char **argv) try {
                 o.require_linear_bias = true;
             }
         } else if (device == "cuda" && (mode == "batched" || mode == "batched-replay" ||
+                                       mode == "warp" || mode == "warp-replay" ||
                                        mode == "dense" || mode == "dense-replay")) {
             o.attention_algorithm = mode.starts_with("batched") ? AttentionAlgorithm::batched
+                                    : mode.starts_with("warp") ? AttentionAlgorithm::warp
                                                                : AttentionAlgorithm::fused;
             o.replay = mode.ends_with("-replay");
         } else if (mode != "axon") {

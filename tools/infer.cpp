@@ -41,7 +41,7 @@ constexpr std::string_view usage=R"(usage: axon_infer MODEL.axir INPUT.f32 OUTPU
   --prepare-arena-bytes N  Limit combined reference and serving arenas
 
 CPU
-  --fuse-cpu  [--cpu-panel 16|32]  --cpu-tile-rows N  --cpu-threads N (1..16, >1 needs tiles)
+  --fuse-cpu  [--cpu-panel 16|32|64]  --cpu-tile-rows N  --cpu-threads N (1..16, >1 needs tiles)
   --tune      Compare the requested CPU candidate against the baseline
 CUDA
   --single-wait  --fuse-mlp
@@ -52,7 +52,7 @@ CUDA
   --profile-cuda  --activity  --cuda-probes FILE (requires --payload-sha256)
 
 Attention
-  --attention blocked (CPU) | batched | fused (CUDA, optional --replay)
+  --attention blocked|vectorized (CPU) | batched|fused|warp (CUDA, optional --replay)
 
 Example
   axon_infer model.axir input.f32 result.f32 --device cpu --warmup 5 --repeats 100
@@ -138,14 +138,16 @@ Config parse(int argc, char** argv) {
         else if (key=="--repeats") config.repeats=args.number(1,1000000);
         else if (args.flag("--activity")) config.activity=true;
         else if (args.flag("--fuse-cpu")) o.fuse_cpu=true;
-        else if (key=="--cpu-panel") o.cpu_panel=args.number(16,32);
+        else if (key=="--cpu-panel") o.cpu_panel=args.number(16,64);
         else if (key=="--attention") {
             const auto name=args.value();
             using Algo=axon::inference::AttentionAlgorithm;
             if (name=="blocked") o.attention_algorithm=Algo::blocked;
+            else if (name=="vectorized") o.attention_algorithm=Algo::vectorized;
+            else if (name=="warp") o.attention_algorithm=Algo::warp;
             else if (name=="batched") o.attention_algorithm=Algo::batched;
             else if (name=="fused") o.attention_algorithm=Algo::fused;
-            else throw std::invalid_argument("expected --attention blocked, batched or fused");
+            else throw std::invalid_argument("expected --attention blocked, vectorized, batched, fused or warp");
         }
         else if (key=="--cpu-tile-rows") o.cpu_tile_rows=args.number(1,INT_MAX);
         else if (key=="--cpu-threads") o.cpu_threads=args.number(1,16);

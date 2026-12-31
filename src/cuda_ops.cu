@@ -546,3 +546,76 @@ extern "C" __global__ void attention_dense64(const float *queries, const float *
     if (tid<64)
         out[row*64+tid]=(sums[tid]+sums[tid+64])+(sums[tid+128]+sums[tid+192]);
 }
+
+// One warp owns a full query. A lane keeps one score per 32-token tile
+// until the value pass, where it owns a pair of adjacent output channels.
+// The packed K snapshot is [16,tokens,4]. Q, V and output are row-major.
+// Each head and row boundary stays aligned to the vector type it uses.
+template<int tiles>
+__device__ __forceinline__ void attention_warp_row(const float4* q, const float4* k,
+                                                    const float2* v, float2* y, int tokens) {
+    const int lane=threadIdx.x;
+    float scores[tiles];
+    float high=-__int_as_float(0x7f800000);
+    #pragma unroll
+    for (int i=0; i<tiles; ++i) {
+        const int t=32*i+lane;
+        if (t<tokens) {
+            // Keep the reference eight-lane summation order, including
+            // rounding the products before adding cancelling terms.
+            float partial[8]={};
+            #pragma unroll
+            for (int j=0; j<16; ++j) {
+                const auto x=q[j], w=k[j*tokens+t];
+                const int d=(j&1)*4;
+                partial[d]=__fadd_rn(partial[d],__fmul_rn(x.x,w.x));
+                partial[d+1]=__fadd_rn(partial[d+1],__fmul_rn(x.y,w.y));
+                partial[d+2]=__fadd_rn(partial[d+2],__fmul_rn(x.z,w.z));
+                partial[d+3]=__fadd_rn(partial[d+3],__fmul_rn(x.w,w.w));
+            }
+            float dot=0.f;
+            #pragma unroll
+            for (int j=0; j<8; ++j) dot=__fadd_rn(dot,partial[j]);
+            scores[i]=isfinite(dot) ? dot*.125f : __int_as_float(0x7fc00000);
+            high=combine(high,scores[i],AXON_OP_MAX);
+        }
+    }
+    high=warp_reduce<AXON_OP_MAX>(high);
+    float total=0.f;
+    #pragma unroll
+    for (int i=0; i<tiles; ++i) {
+        if (32*i+lane<tokens) {
+            const float shifted=scores[i]-high;
+            scores[i]=isfinite(shifted) ? expf(shifted) : __int_as_float(0x7fc00000);
+            total+=scores[i];
+        } else scores[i]=0.f;
+    }
+    total=warp_reduce<AXON_OP_SUM>(total);
+    float2 result{0.f,0.f};
+    #pragma unroll
+    for (int i=0; i<tiles; ++i) {
+        const float weight=scores[i]/total;
+        // All lanes participate even when the last tile has fewer than
+        // 32 live tokens. A lane with no key still writes two outputs.
+        const int count=min(32,tokens-32*i);
+        #pragma unroll 8
+        for (int j=0; j<count; ++j) {
+            const auto value=v[(32*i+j)*32+lane];
+            const float p=__shfl_sync(0xffffffffu,weight,j);
+            result.x+=p*value.x;
+            result.y+=p*value.y;
+        }
+    }
+    y[lane]=result;
+}
+
+extern "C" __global__ void attention_warp64(const float4* queries, const float4* keys,
+                                           const float2* values, float2* out,
+                                           int tokens, int group_rows) {
+    const long long row=blockIdx.x, first=(row/group_rows)*tokens;
+    const auto *q=queries+row*16, *k=keys+first*16;
+    const auto* v=values+first*32;
+    auto* y=out+row*32;
+    if (tokens<=64) attention_warp_row<2>(q,k,v,y,tokens);
+    else attention_warp_row<4>(q,k,v,y,tokens);
+}

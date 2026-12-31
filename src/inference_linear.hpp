@@ -9,7 +9,7 @@ inline bool cpu_panel_available(unsigned columns) noexcept {
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
     if (!__builtin_cpu_supports("avx2") || !__builtin_cpu_supports("fma")) return false;
 #ifdef AXON_WITH_AVX512
-    if (columns==32) return __builtin_cpu_supports("avx512f");
+    if (columns==32 || columns==64) return __builtin_cpu_supports("avx512f");
 #endif
     return columns==16;
 #else
@@ -83,7 +83,7 @@ inline void linear_tile(const float* a, const float* b, const float* bias, float
     }
 }
 
-// A panel occupies [K,16] or [K,32] contiguous elements. Reuse each L1
+// A panel occupies [K,width] contiguous elements. Reuse each L1
 // slice across all rows before moving to the next K slice. FP32 partial
 // stores preserve the same ordered FMA chain. Bias and activation are
 // applied exactly once, after the final slice.
@@ -164,6 +164,70 @@ inline void linear_panels32(const float* a, const float* b, const float* bias, f
             }
             for (; i<m; ++i)
                 panel_tile32<1>(a+i*k,b+j*k,offset,out+i*n+j,k,n,relu,first,last);
+        }
+    }
+}
+
+// A 6x64 tile keeps 24 accumulators, four RHS vectors and one broadcast
+// live across each K iteration. Keep every row in the original FMA order.
+// All K slices except the last store partial sums without bias or ReLU.
+template<unsigned Rows>
+[[gnu::target("avx512f,fma"), gnu::always_inline]]
+inline void panel_tile64(const float* a, const float* b, const float* bias, float* out,
+                         std::size_t k, std::size_t n, bool relu,
+                         std::size_t first, std::size_t last) {
+    static_assert(Rows>=1 && Rows<=6);
+    __m512 sums[Rows][4]{};
+    if (first) for (unsigned r=0; r<Rows; ++r)
+        for (unsigned v=0; v<4; ++v)
+            sums[r][v]=_mm512_loadu_ps(out+r*n+v*16);
+    for (std::size_t p=first; p<last; ++p) {
+        const auto* row=b+p*64;
+        const auto w0=_mm512_loadu_ps(row), w1=_mm512_loadu_ps(row+16);
+        const auto w2=_mm512_loadu_ps(row+32), w3=_mm512_loadu_ps(row+48);
+        for (unsigned r=0; r<Rows; ++r) {
+            const auto x=_mm512_set1_ps(a[r*k+p]);
+            sums[r][0]=_mm512_fmadd_ps(x,w0,sums[r][0]);
+            sums[r][1]=_mm512_fmadd_ps(x,w1,sums[r][1]);
+            sums[r][2]=_mm512_fmadd_ps(x,w2,sums[r][2]);
+            sums[r][3]=_mm512_fmadd_ps(x,w3,sums[r][3]);
+        }
+    }
+    if (bias && last==k) {
+        for (unsigned v=0; v<4; ++v) {
+            const auto offset=_mm512_loadu_ps(bias+v*16);
+            for (unsigned r=0; r<Rows; ++r) {
+                const auto value=_mm512_add_ps(sums[r][v],offset);
+                sums[r][v]=relu ? _mm512_maskz_max_ps(0xffff,_mm512_setzero_ps(),value) : value;
+            }
+        }
+    }
+    for (unsigned r=0; r<Rows; ++r)
+        for (unsigned v=0; v<4; ++v)
+            _mm512_storeu_ps(out+r*n+v*16,sums[r][v]);
+}
+
+[[gnu::target("avx512f,fma")]]
+inline void linear_panels64(const float* a, const float* b, const float* bias, float* out,
+                            std::size_t m, std::size_t k, std::size_t n, bool relu,
+                            std::size_t depth) {
+    if (!depth || n%64) throw std::invalid_argument("invalid AVX-512 wide panel");
+    for (std::size_t j=0; j<n; j+=64) {
+        const auto* offset=bias ? bias+j : nullptr;
+        for (std::size_t first=0; first<k; first+=depth) {
+            const auto last=std::min(first+depth,k);
+            std::size_t i=0;
+            // Split the final eight rows evenly to retain 16 independent
+            // accumulators on both iterations.
+            for (; m-i>=6 && m-i!=8; i+=6)
+                panel_tile64<6>(a+i*k,b+j*k,offset,out+i*n+j,k,n,relu,first,last);
+            for (; m-i>=4; i+=4)
+                panel_tile64<4>(a+i*k,b+j*k,offset,out+i*n+j,k,n,relu,first,last);
+            if (m-i>=2) {
+                panel_tile64<2>(a+i*k,b+j*k,offset,out+i*n+j,k,n,relu,first,last);
+                i+=2;
+            }
+            if (i<m) panel_tile64<1>(a+i*k,b+j*k,offset,out+i*n+j,k,n,relu,first,last);
         }
     }
 }

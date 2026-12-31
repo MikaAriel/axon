@@ -23,6 +23,7 @@ using axon::inference::detail::cpu_panel_available;
 using axon::inference::detail::linear_panels16;
 #ifdef AXON_WITH_AVX512
 using axon::inference::detail::linear_panels32;
+using axon::inference::detail::linear_panels64;
 #endif
 using axon::inference::detail::linear_tiles;
 using axon::inference::detail::linear_vector;
@@ -85,6 +86,7 @@ void panel_case(float* a, float* packed, float* bias, float* out,
     auto kernel=linear_panels16;
 #ifdef AXON_WITH_AVX512
     if (width==32) kernel=linear_panels32;
+    if (width==64) kernel=linear_panels64;
 #endif
     for (int mode : {0,1,2}) {
         std::fill_n(out,m*n,std::numeric_limits<float>::quiet_NaN());
@@ -105,7 +107,7 @@ void panel_case(float* a, float* packed, float* bias, float* out,
 
 void panels() {
     check(!cpu_panel_available(0) && !cpu_panel_available(24));
-    for (unsigned width : {16u,32u}) {
+    for (unsigned width : {16u,32u,64u}) {
         if (!cpu_panel_available(width)) continue;
         const auto n=width*3;
         for (size_t m : {1,2,3,4,5,6,7,8,9,11,12,15,16,17,32}) {
@@ -118,6 +120,7 @@ void panels() {
         auto kernel=linear_panels16;
 #ifdef AXON_WITH_AVX512
         if (width==32) kernel=linear_panels32;
+        if (width==64) kernel=linear_panels64;
 #endif
         for (size_t invalid : {0,1}) {
             try {
@@ -238,9 +241,9 @@ void protected_ends() {
         constexpr size_t g=2,k=32;
         grouped_case(operand(0,g*m*k),operand(1,g*n*k),operand(3,g*m*n),g,m,k,n);
     }
-    for (unsigned width : {16u,32u}) if (cpu_panel_available(width)) {
+    for (unsigned width : {16u,32u,64u}) if (cpu_panel_available(width)) {
         for (size_t m : {1,5,6,7,8,9}) {
-            const size_t n=2*width,k=13;
+            const size_t n=width==64 ? width : 2*width,k=13;
             panel_case(operand(0,m*k),operand(1,k*n),operand(2,n),operand(3,m*n),m,k,width,n,7);
         }
     }

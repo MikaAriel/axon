@@ -84,10 +84,11 @@ struct SplitAttention::Device::Data {
     void dense() {
         auto *queries=at(q), *keys=at(kv), *values=at(kv,kv_elements), *out=at(summary);
         const auto rows=int(count);
-        if (algorithm==Algorithm::fused) {
+        if (algorithm==Algorithm::fused || algorithm==Algorithm::warp) {
             auto height=int(group_rows);
             void* args[]{&queries,&keys,&values,&out,&n,&height};
-            check(cuLaunchKernel(fused,rows,1,1,256,1,1,0,stream,args,nullptr),
+            const unsigned threads=algorithm==Algorithm::warp ? 32u : 256u;
+            check(cuLaunchKernel(fused,rows,1,1,threads,1,1,0,stream,args,nullptr),
                   "attention dense kernel");
             return;
         }
@@ -133,19 +134,29 @@ struct SplitAttention::Device::Data {
         summary = allocate(result_size);
         for (size_t h = 0; h < s.batches * s.kv_heads; ++h) {
             const auto offset = (h * s.tokens + p.host_tokens) * width;
-            std::copy_n(k.data() + offset, stride, at(host_kv, h * stride));
+            auto* dst = at(host_kv, h * stride);
+            if (algorithm == Algorithm::warp) {
+                // Adjacent lanes read a group of four channels from adjacent
+                // tokens. Pack in the upload buffer once, without padding.
+                for (size_t d=0; d<64; d+=4)
+                    for (size_t t=0; t<s.tokens; ++t)
+                        std::copy_n(k.data()+offset+t*64+d,4,dst+d*s.tokens+t*4);
+            } else {
+                std::copy_n(k.data() + offset, stride, dst);
+            }
             std::copy_n(v.data() + offset, stride, at(host_kv, kv_elements + h * stride));
         }
         static const char ptx[] =
 #include "axon_cuda_ops.inc"
         ;
         check(cuModuleLoadData(&module, ptx), "attention row module");
-        if (algorithm != Algorithm::fused)
+        if (algorithm == Algorithm::standard || algorithm == Algorithm::batched)
             check(cuModuleGetFunction(&stats,module,"attention_softmax32"), "attention statistics kernel");
         if (algorithm != Algorithm::standard) {
-            if (algorithm == Algorithm::fused)
-                check(cuModuleGetFunction(&fused,module,"attention_dense64"), "attention dense kernel");
-            else {
+            if (algorithm == Algorithm::warp || algorithm == Algorithm::fused) {
+                const auto* symbol=algorithm == Algorithm::warp ? "attention_warp64" : "attention_dense64";
+                check(cuModuleGetFunction(&fused,module,symbol), "attention dense kernel");
+            } else {
                 workspace = engine->allocate(detail::operator_workspace_bytes,false);
                 scores = allocate(count * n);
             }

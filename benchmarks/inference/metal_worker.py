@@ -28,9 +28,12 @@ def prepare(mode, device, meta, threads, lib):
         if device == "cuda" and session.get_providers()[0] != "CUDAExecutionProvider":
             raise RuntimeError("unexpected ORT placement")
         return lambda x: session.run(["y"], {"x": x})[0]
-    if mode == "native-python":
+    if mode in ("native-python", "fixed-python"):
         sys.path.insert(0, str(lib))
         import axon
+
+        if mode == "fixed-python":
+            return axon.load_cpu("model.axir", fuse=True).run
 
         # Each fresh process gets a fresh private cache, even on repeated trials.
         import tempfile
@@ -165,6 +168,11 @@ def run(argv):
     if order is not None:
         order.tofile("order.bin")
     detail = {}
+    if mode == "fixed-python":
+        engine = json.loads(fn.__self__.explain())
+        if engine["device"] != -1 or not engine["candidate_selected"] or engine["parity_probes"] != 2:
+            raise ValueError("expected a checked fused CPU engine")
+        detail["engine"] = {k: engine[k] for k in ("candidate_selected", "device", "parity_probes")}
     if mode == "native-python":
         info = json.loads(fn.__self__.explain())
         detail["session"] = {k: info[k] for k in ("selected", "cache", "key", "evidence")}
@@ -186,7 +194,7 @@ def run(argv):
 
 
 if __name__ == "__main__":
-    if sys.argv[2] in ("ort", "bridge", "native-python"):
+    if sys.argv[2] in ("ort", "bridge", "native-python", "fixed-python"):
         run(sys.argv[1:])
     else:
         import torch

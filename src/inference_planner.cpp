@@ -154,7 +154,7 @@ Binding bind_model(const Model& m,const Goal& g,const Machine& h,const Menu& men
     const auto& guard=g.guard;
     cfg << " guard-v1 " << guard.target_ns << ' ' << guard.window << ' ' << guard.cooldown_windows
         << ' ' << guard.background_credits << ' ' << guard.min_background_credits;
-    if (g.optimize) cfg << " host-fp32-panels-v1 dense-attention-v1 chain-io-v1";
+    if (g.optimize) cfg << " host-fp32-panels-v2 dense-attention-v2 chain-io-v1";
     if (g.specialized_rows) cfg << " specialized-rows-v1";
     if (g.auto_device || !g.cpu_tiles || g.cpu_threads!=1)
         cfg << " cpu-v1 " << g.auto_device << g.cpu_tiles << ' ' << g.cpu_threads;

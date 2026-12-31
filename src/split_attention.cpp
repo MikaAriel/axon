@@ -171,6 +171,118 @@ void dense_block(const float* q, const float* k, const float* v, float* weights,
         }
     }
 }
+#if defined(AXON_WITH_AVX512)
+// Range reduction is restricted to finite, non-positive score differences.
+// Round to the nearest power of two and evaluate exp on [-ln(2)/2,ln(2)/2].
+// Degree 7 Taylor remainder < 7.4e-9 before FP32 rounding. Preserve gradual
+// underflow with scalef. Any input below -105 rounds to zero in FP32.
+[[gnu::target("avx512f,fma"), gnu::always_inline]]
+inline __m512 exp_weights(__m512 x) noexcept {
+    x=_mm512_maskz_max_ps(0xffff,x,_mm512_set1_ps(-105.f));
+    const auto n=_mm512_maskz_roundscale_ps(0xffff,_mm512_mul_ps(x,_mm512_set1_ps(1.44269504089f)),
+                                             _MM_FROUND_TO_NEAREST_INT|_MM_FROUND_NO_EXC);
+    auto r=_mm512_fnmadd_ps(n,_mm512_set1_ps(.693145751953125f),x);
+    r=_mm512_fnmadd_ps(n,_mm512_set1_ps(1.42860682031e-6f),r);
+    auto p=_mm512_set1_ps(1.f/5040);
+    p=_mm512_fmadd_ps(p,r,_mm512_set1_ps(1.f/720));
+    p=_mm512_fmadd_ps(p,r,_mm512_set1_ps(1.f/120));
+    p=_mm512_fmadd_ps(p,r,_mm512_set1_ps(1.f/24));
+    p=_mm512_fmadd_ps(p,r,_mm512_set1_ps(1.f/6));
+    p=_mm512_fmadd_ps(p,r,_mm512_set1_ps(.5f));
+    p=_mm512_fmadd_ps(p,r,_mm512_set1_ps(1.f));
+    p=_mm512_fmadd_ps(p,r,_mm512_set1_ps(1.f));
+    return _mm512_maskz_scalef_ps(0xffff,p,n);
+}
+
+[[gnu::target("avx512f,fma"), gnu::always_inline]]
+inline bool finite16(__m512 x) noexcept {
+    const auto exp=_mm512_set1_epi32(0x7f800000);
+    return !_mm512_cmpeq_epi32_mask(_mm512_and_si512(_mm512_castps_si512(x),exp),exp);
+}
+
+// Shape validation guarantees whole 64-column rows.
+[[gnu::target("avx512f,fma")]]
+void check_vector_queries(Input q) {
+    for (size_t i=0;i<q.size();i+=16)
+        if (!finite16(_mm512_loadu_ps(q.data()+i)))
+            throw std::invalid_argument("non-finite visible attention input");
+}
+
+// Each lane sees one key. Reuse K and V across four queries and keep the
+// score panel in caller-owned scratch. Invalid padding lanes are masked
+// both before reducing the maximum and after exponentiation.
+[[gnu::target("avx512f,fma")]]
+void vector_block(const float* q, const float* k, const float* v, float* scores,
+                  float* output, size_t valid, size_t tokens, size_t stride) {
+    const float* query[4];
+    __m512 maxima[4];
+    for (size_t r=0;r<4;++r) {
+        query[r]=q+64*std::min(r,valid-1);
+        maxima[r]=_mm512_set1_ps(negative_infinity);
+    }
+    for (size_t t=0;t<stride;t+=16) {
+        const auto keep=__mmask16(0xffffu >> (t+16>tokens ? t+16-tokens : 0));
+        // Match dot() even for cancelling logits. Two queries at a time
+        // leave enough registers for all eight independent sums per row.
+        for (size_t base=0;base<4;base+=2) {
+            __m512 acc[2][8]{};
+            for (size_t d=0;d<64;d+=8) {
+                for (size_t j=0;j<8;++j) {
+                    const auto key=_mm512_loadu_ps(k+t*64+(d+j)*16);
+                    for (size_t i=0;i<2;++i) {
+                        const auto x=_mm512_set1_ps(query[base+i][d+j]);
+                        acc[i][j]=_mm512_add_ps(acc[i][j],_mm512_mul_ps(key,x));
+                    }
+                }
+            }
+            for (size_t i=0;i<2;++i) {
+                const auto r=base+i;
+                auto total=_mm512_setzero_ps();
+                for (auto lane:acc[i]) total=_mm512_add_ps(total,lane);
+                if (!finite16(total)) throw std::overflow_error("attention score overflow");
+                const auto score=_mm512_mul_ps(total,_mm512_set1_ps(.125f));
+                maxima[r]=_mm512_mask_max_ps(maxima[r],keep,maxima[r],score);
+                _mm512_storeu_ps(scores+r*stride+t,score);
+            }
+        }
+    }
+    float denominator[4];
+    for (size_t r=0;r<4;++r) {
+        const auto high=_mm512_set1_ps(_mm512_reduce_max_ps(maxima[r]));
+        auto sum=_mm512_setzero_ps();
+        for (size_t t=0;t<stride;t+=16) {
+            const auto keep=__mmask16(0xffffu >> (t+16>tokens ? t+16-tokens : 0));
+            float* ptr=scores+r*stride+t;
+            const auto delta=_mm512_maskz_sub_ps(keep,_mm512_loadu_ps(ptr),high);
+            if (!finite16(delta)) throw std::overflow_error("attention score overflow");
+            const auto w=_mm512_maskz_mov_ps(keep,exp_weights(delta));
+            sum=_mm512_add_ps(sum,w);
+            _mm512_storeu_ps(ptr,w);
+        }
+        denominator[r]=_mm512_reduce_add_ps(sum);
+    }
+    __m512 accum[4][4]{};
+    for (size_t t=0;t<tokens;++t) {
+        __m512 value[4];
+        for (size_t d=0;d<4;++d) value[d]=_mm512_loadu_ps(v+t*64+d*16);
+        for (size_t r=0;r<4;++r) {
+            const auto weight=_mm512_set1_ps(scores[r*stride+t]);
+            for (size_t d=0;d<4;++d)
+                accum[r][d]=_mm512_fmadd_ps(weight,value[d],accum[r][d]);
+        }
+    }
+    for (size_t r=0;r<valid;++r) {
+        if (!(denominator[r]>0.f) || !std::isfinite(denominator[r]))
+            throw std::overflow_error("attention denominator overflow");
+        const auto inv=_mm512_set1_ps(1.f/denominator[r]);
+        for (size_t d=0;d<4;++d) {
+            const auto result=_mm512_mul_ps(accum[r][d],inv);
+            if (!finite16(result)) throw std::overflow_error("attention numerator overflow");
+            _mm512_storeu_ps(output+r*64+d*16,result);
+        }
+    }
+}
+#endif
 #endif
 
 // A missing partition has no summary storage. A present but masked row
@@ -196,6 +308,14 @@ void merge(Input left, Input right, std::span<float> out) {
 }
 } // namespace
 
+bool SplitAttention::vectorized_available() noexcept {
+#if defined(AXON_WITH_AVX512) && defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+    return __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("fma");
+#else
+    return false;
+#endif
+}
+
 AttentionStorage SplitAttention::storage(AttentionShape s, AttentionPlacement p) {
     const size_t count = rows(s);
     if (p.host_tokens > s.tokens || p.device < 0 ||
@@ -204,15 +324,17 @@ AttentionStorage SplitAttention::storage(AttentionShape s, AttentionPlacement p)
         throw std::invalid_argument("invalid attention placement");
     const bool dense = p.algorithm != Algorithm::standard;
     const bool blocked = p.algorithm == Algorithm::blocked;
+    const bool vectorized = p.algorithm == Algorithm::vectorized;
     const bool batched = p.algorithm == Algorithm::batched;
-    const bool fused = p.algorithm == Algorithm::fused;
+    const bool fused = p.algorithm == Algorithm::fused || p.algorithm == Algorithm::warp;
     if (p.replay && !batched && !fused)
-        throw std::invalid_argument("attention replay requires resident batched or fused attention");
-    if (dense && ((!blocked && !batched && !fused) || p.host_tokens || !s.tokens || s.causal_start ||
-                  ((blocked || fused) && (s.width != 64 || s.tokens > leaf)) ||
+        throw std::invalid_argument("attention replay requires resident batched, fused or warp attention");
+    if (dense && ((!blocked && !vectorized && !batched && !fused) || p.host_tokens || !s.tokens || s.causal_start ||
+                  ((blocked || vectorized || fused) && (s.width != 64 || s.tokens > leaf)) ||
                   (batched && s.batches * s.kv_heads > INT_MAX / s.tokens) ||
                   (blocked && (p.tail != Tail::cpu || !blocked_available())) ||
-                  (!blocked && (p.tail != Tail::resident || count > INT_MAX))))
+                  (vectorized && (p.tail != Tail::cpu || !vectorized_available())) ||
+                  (!blocked && !vectorized && (p.tail != Tail::resident || count > INT_MAX))))
         throw std::invalid_argument("unsupported dense attention algorithm, shape, device or placement");
     const size_t tail = s.tokens - p.host_tokens;
     const size_t cpu_tail = p.tail == Tail::cpu ? tail : 0;
@@ -223,6 +345,10 @@ AttentionStorage SplitAttention::storage(AttentionShape s, AttentionPlacement p)
     AttentionStorage r;
     if (blocked) {
         r.host_bytes = sum({host_kv, summary, product({4, s.tokens, sizeof(float)})});
+    } else if (vectorized) {
+        const auto stride=(s.tokens+15)/16*16;
+        r.host_bytes=sum({product({groups,stride+s.tokens,s.width,sizeof(float)}),
+                          query,product({4,stride,sizeof(float)})});
     } else if (batched || fused) {
         const auto kv = product({2, groups, tail, s.width, sizeof(float)});
         r.pinned_bytes = sum({query,query});
@@ -278,6 +404,19 @@ struct SplitAttention::State {
                 values.assign(v.begin(),v.end());
                 scores.resize(4 * s.tokens);
                 suffix.resize(count * (s.width + 2));
+            } else if (p.algorithm==Algorithm::vectorized) {
+                const auto stride=(s.tokens+15)/16*16;
+                const auto heads=s.batches*s.kv_heads;
+                keys.resize(heads*stride*64);
+                values.assign(v.begin(),v.end());
+                scores.resize(4*stride);
+                suffix.resize(count*64);
+                // K is transposed once in panels of 16 tokens. Its final panel
+                // has zero padding; V remains dense in the original order.
+                for (size_t h=0;h<heads;++h)
+                    for (size_t t=0;t<s.tokens;++t)
+                        for (size_t d=0;d<64;++d)
+                            keys[h*stride*64+(t/16*64+d)*16+t%16]=k[(h*s.tokens+t)*64+d];
             }
 #ifdef AXON_HAS_CUDA_OPS
             else gpu = std::make_unique<Device>(s,p,k,v,m);
@@ -387,11 +526,33 @@ AttentionTiming SplitAttention::run(Input q, std::span<float> out, Schedule sche
     if (q.size() != state.count * d || out.size() != q.size() ||
         (schedule != Schedule::concurrent && schedule != Schedule::sequential))
         throw std::invalid_argument("invalid attention Q, output or schedule");
+    AttentionTiming timing;
+#if defined(AXON_WITH_AVX512) && defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+    if (state.placement.algorithm==Algorithm::vectorized) {
+        check_vector_queries(q);
+        const auto start=Clock::now();
+        const auto group_rows=state.shape.queries*(state.shape.query_heads/state.shape.kv_heads);
+        const auto tokens=state.shape.tokens, stride=(tokens+15)/16*16;
+        for (size_t head=0;head<state.count;head+=group_rows) {
+            const auto h=head/group_rows;
+            for (size_t j=0;j<group_rows;j+=4) {
+                const auto offset=(head+j)*64;
+                vector_block(q.data()+offset,state.keys.data()+h*stride*64,state.values.data()+h*tokens*64,
+                             state.scores.data(),state.suffix.data()+offset,std::min<size_t>(4,group_rows-j),
+                             tokens,stride);
+            }
+        }
+        timing.cpu_ns=elapsed(start);
+        const auto copy=Clock::now();
+        std::ranges::copy(state.suffix,out.begin());
+        timing.merge_ns=elapsed(copy);
+        return timing;
+    }
+#endif
     if (state.active.empty()) check_finite(q);
     else for (size_t r = 0; r < state.count; ++r)
         if (state.active[r]) check_finite(q.subspan(r * d, d));
 
-    AttentionTiming timing;
     Input right = state.suffix;
 #ifdef AXON_HAS_CUDA_OPS
     auto wait = [&] {
@@ -417,7 +578,8 @@ AttentionTiming SplitAttention::run(Input q, std::span<float> out, Schedule sche
     if (state.gpu && schedule == Schedule::concurrent) wait();
 #endif
     const auto start = Clock::now();
-    if (state.placement.algorithm == Algorithm::batched || state.placement.algorithm == Algorithm::fused) {
+    if (state.placement.algorithm == Algorithm::batched || state.placement.algorithm == Algorithm::fused ||
+        state.placement.algorithm == Algorithm::warp) {
         // The resident path returns normalized outputs, not partition summaries.
         for (float value:right)
             if (!std::isfinite(value)) throw std::overflow_error("resident attention output overflow");

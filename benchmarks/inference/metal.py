@@ -15,10 +15,11 @@ from pathlib import Path
 import numpy as np
 
 HERE = Path(__file__).resolve().parent
-CPU_EXTRA = ("panel16", "panel32", "blocked")
-GPU_EXTRA = ("single", "single-replay", "mlp-replay", "lt-replay", "batched", "batched-replay", "dense", "dense-replay")
+CPU_EXTRA = ("panel16", "panel32", "panel64", "blocked", "vectorized")
+GPU_ATTENTION = ("batched", "batched-replay", "dense", "dense-replay", "warp", "warp-replay")
+GPU_EXTRA = ("single", "single-replay", "mlp-replay", "lt-replay") + GPU_ATTENTION
 NATIVE = ("axon", "fused", "replay", "session") + CPU_EXTRA + GPU_EXTRA
-PYTHON = ("native-python", "eager", "bridge", "graph", "ort", "compile", "build", "aoti")
+PYTHON = ("fixed-python", "native-python", "eager", "bridge", "graph", "ort", "compile", "build", "aoti")
 
 
 def monitor(proc, deadline):
@@ -124,9 +125,9 @@ def verify(ref, result, samples, repeats, check, order=None):
 
 def thread_count(meta, mode, budget):
     # The cap is shared. AXON only tiles independent rows with a full tile per worker.
-    if mode in ("axon", "fused", "blocked") and (meta["workload"] == "attention" or meta["shape"][0] < budget):
+    if mode in ("axon", "fused", *CPU_EXTRA) and (meta["workload"] == "attention" or meta["shape"][0] < budget):
         return 1
-    return 1 if mode == "bridge" else budget
+    return 1 if mode in ("bridge", "fixed-python") else budget
 
 
 def worker(args, path, mode, meta, ref):
@@ -235,16 +236,16 @@ def main():
         "build" not in args.modes or args.modes.index("aoti") < args.modes.index("build")
     ):
         p.error("use --modes build aoti --rounds 1 to compile and load the same package")
-    if args.device == "cuda" and set(args.modes).intersection(("fused", "native-python") + CPU_EXTRA):
+    if args.device == "cuda" and set(args.modes).intersection(("fused", "native-python", "fixed-python") + CPU_EXTRA):
         p.error("CPU path on CUDA")
     if args.device == "cpu" and set(args.modes).intersection(("graph", "replay") + GPU_EXTRA):
         p.error("CUDA path on CPU")
     sys.path.insert(0, str(HERE.parents[1] / "tests"))
     meta = json.loads((args.fixture / "meta.json").read_text())
     ref = validate(args.fixture, meta)
-    attention = {"blocked", "batched", "batched-replay", "dense", "dense-replay"}
+    attention = {"blocked", "vectorized", *GPU_ATTENTION}
     if meta["workload"] == "attention":
-        if set(args.modes).intersection(set(NATIVE) - attention - {"axon", "session"}):
+        if "fixed-python" in args.modes or set(args.modes).intersection(set(NATIVE) - attention - {"axon", "session"}):
             p.error("use an explicit attention candidate for this fixture")
     elif set(args.modes) & attention:
         p.error("attention path requires an attention fixture")

@@ -124,6 +124,16 @@ int main() {
     rejected(p,{.attention_algorithm=AttentionAlgorithm::batched});
     rejected(p,{.device=0,.attention_algorithm=AttentionAlgorithm::blocked});
     rejected(p,{.device=0,.attention_algorithm=AttentionAlgorithm::fused});
+    rejected(p,{.device=0,.attention_algorithm=AttentionAlgorithm::warp});
+    rejected(p,{.attention_algorithm=AttentionAlgorithm::vectorized});
+    auto short_model=p;
+    short_model.shapes={{8,64},{16,64},{16,64},{8,64}};
+    validate_options(short_model,{.attention_algorithm=AttentionAlgorithm::vectorized});
+    validate_options(short_model,{.device=0,.replay=true,.attention_algorithm=AttentionAlgorithm::warp});
+    rejected(short_model,{.attention_algorithm=AttentionAlgorithm::warp});
+    rejected(short_model,{.device=0,.attention_algorithm=AttentionAlgorithm::vectorized});
+    rejected(short_model,{.device=0,.host_tokens=1,.attention_algorithm=AttentionAlgorithm::warp});
+    rejected(short_model,{.attention_algorithm=static_cast<AttentionAlgorithm>(99)});
     rejected(p,{.device=0,.host_tokens=1,.attention_algorithm=AttentionAlgorithm::batched});
     validate_options(p,{.device=0,.replay=true,.attention_algorithm=AttentionAlgorithm::batched});
     rejected(p,{.cpu_tile_rows=2});

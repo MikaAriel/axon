@@ -63,7 +63,7 @@ struct Options {
     // Zero preserves the per-backend arena_limit during verification.
     std::size_t prepare_arena_limit{};
     // Explicit candidates. Engine rejects an unsupported request at prepare time.
-    unsigned cpu_panel{};   // 16 = AVX2, 32 = AVX-512, immutable FP32 RHS
+    unsigned cpu_panel{};   // 16 = AVX2, 32/64 = AVX-512, immutable FP32 RHS
     bool single_wait{};     // one completion for H2D, OperatorChain, D2H
     AttentionAlgorithm attention_algorithm{AttentionAlgorithm::standard};
 };

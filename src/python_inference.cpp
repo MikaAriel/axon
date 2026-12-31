@@ -8,6 +8,7 @@
 #include <axon/inference_session.hpp>
 #include <axon/task/slot_worker.hpp>
 #include <unistd.h>
+#include <variant>
 
 namespace {
 using namespace axon::inference;
@@ -18,7 +19,16 @@ std::uint64_t owner_token() {
     return id;
 }
 struct State {
-    Session session;
+    std::variant<Session,Engine> plan;
+    Shape input() const { return std::visit([](const auto& p){return p.input();},plan); }
+    Shape output() const { return std::visit([](const auto& p){return p.output();},plan); }
+    void run(std::span<const float> x,std::span<float> y) {
+        std::visit([&](auto& p){p.run(x,y);},plan);
+    }
+    std::string explain() const {
+        if (auto s=std::get_if<Session>(&plan)) return s->explain();
+        return std::get<Engine>(plan).diagnostics();
+    }
     const pid_t pid=getpid();
     const std::uint64_t owner=owner_token();
 };
@@ -65,7 +75,7 @@ float* ptr(PyObject* obj) {
 }
 
 bool buffers(Model* m,PyObject* x,PyObject* y) {
-    const auto in=m->state->session.input(), out=m->state->session.output();
+    const auto in=m->state->input(), out=m->state->output();
     if (!layout(x,in,false) || !layout(y,out,true)) return false;
     auto a=reinterpret_cast<std::uintptr_t>(ptr(x)), b=reinterpret_cast<std::uintptr_t>(ptr(y));
     if (a>UINTPTR_MAX-in.size()*4 || b>UINTPTR_MAX-out.size()*4 ||
@@ -95,7 +105,7 @@ PyObject* run(Model* m,PyObject* const* args,Py_ssize_t n) try {
     if (n>1) return PyErr_Format(PyExc_TypeError,"run takes zero or one input");
     auto x=n ? args[0] : m->input;
     if (!buffers(m,x,m->output)) return nullptr;
-    auto& s=m->state->session;
+    auto& s=*m->state;
     auto a=ptr(x), b=ptr(m->output);
     {
         Unlock released;
@@ -106,7 +116,7 @@ PyObject* run(Model* m,PyObject* const* args,Py_ssize_t n) try {
 
 PyObject* explain(Model* m,PyObject*) try {
     if (!owner(m)) return nullptr;
-    auto report=m->state->session.explain();
+    auto report=m->state->explain();
     return PyUnicode_FromStringAndSize(report.data(),report.size());
 } catch (const std::exception& e) { return PyErr_Format(PyExc_RuntimeError,"%s",e.what()); }
 PyObject* input(Model* m,PyObject*) { return owner(m) ? Py_NewRef(m->input) : nullptr; }
@@ -131,6 +141,39 @@ std::filesystem::path path(PyObject* obj) {
     Object owned(b);
     return PyBytes_AS_STRING(b);
 }
+
+PyObject* wrap(PyObject* type,std::unique_ptr<State> state) {
+    auto t=reinterpret_cast<PyTypeObject*>(type);
+    auto m=reinterpret_cast<Model*>(t->tp_alloc(t,0));
+    if (!m) return nullptr;
+    Object result(reinterpret_cast<PyObject*>(m));
+    m->state=state.release();
+    m->input=allocate(m->state->input());
+    if (!m->input) return nullptr;
+    m->output=allocate(m->state->output());
+    return m->output ? result.release() : nullptr;
+}
+
+// Explicit single-CPU engine for one-shot jobs. It never opens CUDA, runs
+// the Session tuner, reads profiles, or claims a latency qualification.
+PyObject* load_cpu(PyObject* type,PyObject* args,PyObject* kw) try {
+    static const char* names[]{"model","fuse",nullptr};
+    PyObject *model,*fuse=Py_False;
+    if (!PyArg_ParseTupleAndKeywords(args,kw,"O|$O:load_cpu",const_cast<char**>(names),&model,&fuse))
+        return nullptr;
+    if (!PyBool_Check(fuse)) return PyErr_Format(PyExc_TypeError,"fuse requires bool");
+    Options options;
+    options.fuse_cpu=fuse==Py_True;
+    const auto filename=path(model);
+    auto state=[&] {
+        Unlock released;
+        return std::make_unique<State>(State{Engine::load(filename,options)});
+    }();
+    return wrap(type,std::move(state));
+} catch (const std::invalid_argument& e) {
+    if (!PyErr_Occurred()) PyErr_SetString(PyExc_ValueError,e.what());
+    return nullptr;
+} catch (const std::exception& e) { return PyErr_Format(PyExc_RuntimeError,"%s",e.what()); }
 
 PyObject* prepare(PyObject* type,PyObject* args,PyObject* kw) try {
     static const char* names[]{"model","example","cpu_threads","expected_calls","cuda_idle",
@@ -171,15 +214,7 @@ PyObject* prepare(PyObject* type,PyObject* args,PyObject* kw) try {
         return std::make_unique<State>(State{example_view.empty() ? Session::prepare(filename,goal)
                                 : Session::prepare(filename,example_view,goal)});
     }();
-    auto t=reinterpret_cast<PyTypeObject*>(type);
-    auto m=reinterpret_cast<Model*>(t->tp_alloc(t,0));
-    if (!m) return nullptr;
-    Object result(reinterpret_cast<PyObject*>(m));
-    m->state=state.release();
-    m->input=allocate(m->state->session.input());
-    if (!m->input) return nullptr;
-    m->output=allocate(m->state->session.output());
-    return m->output ? result.release() : nullptr;
+    return wrap(type,std::move(state));
 } catch (const std::invalid_argument& e) {
     if (!PyErr_Occurred()) PyErr_SetString(PyExc_ValueError,e.what());
     return nullptr;
@@ -191,7 +226,7 @@ PyMethodDef methods[]{
     {"bind",method(bind),METH_VARARGS|METH_KEYWORDS,"bind(input, output) -> self. Retain disjoint packed FP32 arrays."},
     {"input_buffer",method(input),METH_NOARGS,"Return the bound input array."},
     {"output_buffer",method(output),METH_NOARGS,"Return the reusable output. Copy to retain a result."},
-    {"explain",method(explain),METH_NOARGS,"Return the native Session diagnostics as JSON."},
+    {"explain",method(explain),METH_NOARGS,"Return native session or fixed engine diagnostics as JSON."},
     {}
 };
 } // namespace
@@ -203,9 +238,13 @@ int axon_python_register_inference(PyObject* module) {
     static PyMethodDef factory{"prepare",method(prepare),METH_VARARGS|METH_KEYWORDS,
         "prepare(model, example=None, *, cpu_threads=1, expected_calls=128, cuda_idle=False, "
         "profiles=None, optimize=True, latency_ns=0, mode='latency') -> synchronous AXIR session."};
+    static PyMethodDef loader{"load_cpu",method(load_cpu),METH_VARARGS|METH_KEYWORDS,
+        "load_cpu(model, *, fuse=False) -> fixed CPU engine with reusable buffers, no profile survey."};
     Object type(PyType_FromSpec(&spec));
     if (!type) return -1;
     Object fn(PyCFunction_New(&factory,type.get()));
     if (!fn || PyModule_AddObjectRef(module,"InferenceSession",type.get())<0) return -1;
-    return PyModule_AddObjectRef(module,"prepare",fn.get());
+    if (PyModule_AddObjectRef(module,"prepare",fn.get())<0) return -1;
+    Object load(PyCFunction_New(&loader,type.get()));
+    return load ? PyModule_AddObjectRef(module,"load_cpu",load.get()) : -1;
 }

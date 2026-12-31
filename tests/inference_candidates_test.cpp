@@ -262,6 +262,11 @@ int main() {
     att.shapes={{32,64},{64,64},{64,64},{32,64}};
     auto expanded=menu(att,g,h);
     check(any(expanded,[](auto& c){return c.options.attention_algorithm==AttentionAlgorithm::fused && c.options.replay;}));
+    check(any(expanded,[](auto& c){return c.options.attention_algorithm==AttentionAlgorithm::warp && c.options.replay;}));
+    auto wider=att;
+    wider.shapes[1].rows=wider.shapes[2].rows=129;
+    check(!any(menu(wider,g,h),[](auto& c){return c.options.attention_algorithm==AttentionAlgorithm::warp ||
+        c.options.attention_algorithm==AttentionAlgorithm::vectorized;}));
     check(any(expanded,[](auto& c){return c.options.attention_algorithm==AttentionAlgorithm::batched && !c.options.replay;}));
     check(any(menu(m,g,h),[](auto& c){return c.options.single_wait && c.options.replay;}));
     g.concurrency=2;

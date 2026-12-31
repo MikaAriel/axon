@@ -258,7 +258,7 @@ Machine detect_machine(const Model& model, const Goal& goal,bool cuda_only) {
 namespace {
 struct Patterns {
     bool cpu{}, add_norm{}, matrix{}, linear_bias{}, specialized{};
-    bool mlp{}, affine64{}, panel16{}, panel32{};
+    bool mlp{}, affine64{}, panel16{}, panel32{}, panel64{};
     unsigned packed_flags{};
     explicit Patterns(const Model& m,const Machine& h) {
         std::vector<unsigned> uses(m.shapes.size());
@@ -273,6 +273,7 @@ struct Patterns {
                 m.shapes[id].rows>=2 && h.host.avx2 && h.host.fma) {
                 panel16|=m.shapes[id].cols%16==0 && cpu_panel_available(16);
                 panel32|=m.shapes[id].cols%32==0 && h.host.avx512f && cpu_panel_available(32);
+                panel64|=m.shapes[id].cols%64==0 && h.host.avx512f && cpu_panel_available(64);
             }
             if (op==linear && node.batches>1 && (!node.b || node.b>m.weights.size()) &&
                 h.host.avx2 && h.host.fma && direct_grouped_supported(node.batches,
@@ -389,6 +390,7 @@ Menu enumerate(const Model& m,const Goal& g,const Machine& h,bool cuda_only) {
 
     const Patterns pattern(m,h);
     const bool queue=queued(g);
+    const bool survey_panels=g.optimize && pattern.panel16 && g.cpu_threads>1;
     unsigned candidate_counts[2]{};
     const auto io=(std::uint64_t(m.shapes.front().size())+m.shapes.back().size())*sizeof(float);
     auto offer=[&](std::string name,const Options& o) {
@@ -420,6 +422,7 @@ Menu enumerate(const Model& m,const Goal& g,const Machine& h,bool cuda_only) {
         // The queue-depth control is already represented for the base
         // implementations. Do not multiply every new kernel by every depth.
         if (g.concurrency>1 && !o.cpu_panel && !o.single_wait &&
+            !(survey_panels && o.cpu_tile_rows) &&
             o.attention_algorithm==AttentionAlgorithm::standard) push(1);
         if (name=="cpu" && queue) {
             if (h.recommended_depth>1 && h.recommended_depth<g.concurrency) push(h.recommended_depth);
@@ -452,11 +455,16 @@ Menu enumerate(const Model& m,const Goal& g,const Machine& h,bool cuda_only) {
         auto o=base;
         o.attention_algorithm=AttentionAlgorithm::blocked;
         offer("cpu-attention-blocked",o);
+        if (h.host.avx512f && h.host.fma && experimental::SplitAttention::vectorized_available()) {
+            o.attention_algorithm=AttentionAlgorithm::vectorized;
+            offer("cpu-attention-vectorized",o);
+        }
     }
     auto panels=[&](Options o) {
         if (!optimize || cuda_only || rows<32) return;
-        for (auto width:{16u,32u}) {
-            if (width==16 ? !pattern.panel16 : !pattern.panel32) continue;
+        for (auto width:{16u,32u,64u}) {
+            if ((width==16 && !pattern.panel16) || (width==32 && !pattern.panel32) ||
+                (width==64 && !pattern.panel64)) continue;
             o.fuse_cpu=true;
             o.cpu_panel=width;
             auto name="cpu-panel"+to_string(width);
@@ -477,13 +485,19 @@ Menu enumerate(const Model& m,const Goal& g,const Machine& h,bool cuda_only) {
         const auto cap=g.affinity ? 1u : unsigned(std::min<std::size_t>({g.cpu_threads,h.host.worker_limit(),rows/(medium ? 8u : 16u),16}));
         auto tile=std::clamp<std::size_t>(cache/sizeof(float)/width/3,16,512);
         tile=std::min(tile,rows/std::max(2u,cap))/8*8;
+        auto o=base;
         for (unsigned threads=1;threads<=cap;threads*=2) {
-            auto o=base;
             o.fuse_cpu=pattern.cpu;
             o.cpu_tile_rows=tile;
             o.cpu_threads=threads;
             offer("cpu-tile"+to_string(tile)+"-t"+to_string(threads),o);
-            if (threads>1 && (threads==2 || threads*2>cap)) panels(o);
+        }
+        // Keep all tile controls and give the largest supported worker
+        // count first choice of the remaining per-device survey budget.
+        if (o.cpu_threads>1) panels(o);
+        if (o.cpu_threads>2) {
+            o.cpu_threads=2;
+            panels(o);
         }
     }
     if (!gpu) return menu;
@@ -502,7 +516,10 @@ Menu enumerate(const Model& m,const Goal& g,const Machine& h,bool cuda_only) {
                 }
             };
             add("cuda-attention-batched",AttentionAlgorithm::batched);
-            if (short_attention) add("cuda-attention-fused",AttentionAlgorithm::fused);
+            if (short_attention) {
+                add("cuda-attention-fused",AttentionAlgorithm::fused);
+                add("cuda-attention-warp",AttentionAlgorithm::warp);
+            }
             if (queue) menu.rejected.emplace_back("attention replay incompatible with queue worker");
         }
         base.host_tokens=m.shapes[m.nodes.front().b].rows/2;

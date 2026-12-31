@@ -273,6 +273,8 @@ std::string Engine::diagnostics() const {
         << R"(,"contract":{"background":)" << o.background << R"(,"replay":)" << o.replay
         << R"(,"single_wait":)" << o.single_wait
         << R"(,"attention_algorithm":")" << (o.attention_algorithm==AttentionAlgorithm::blocked ? "blocked" :
+              o.attention_algorithm==AttentionAlgorithm::vectorized ? "vectorized" :
+              o.attention_algorithm==AttentionAlgorithm::warp ? "warp" :
               o.attention_algorithm==AttentionAlgorithm::batched ? "batched" :
               o.attention_algorithm==AttentionAlgorithm::fused ? "fused" : "standard") << '"'
         << R"(,"lanes":)" << (o.device>=0 && (o.lanes || o.latency_sms || o.background))

@@ -372,7 +372,10 @@ struct Cpu final : Backend {
             if (s.panel_depth) {
                 const auto* bias=s.tail ? get(s.tail->b).data() : nullptr;
 #ifdef AXON_WITH_AVX512
-                if (panel_width==32)
+                if (panel_width==64)
+                    linear_panels64(a.data(),s.packed_rhs.data(),bias,out.data(),
+                                    shape.rows,shape.cols,result.cols,s.relu,s.panel_depth);
+                else if (panel_width==32)
                     linear_panels32(a.data(),s.packed_rhs.data(),bias,out.data(),
                                     shape.rows,shape.cols,result.cols,s.relu,s.panel_depth);
                 else

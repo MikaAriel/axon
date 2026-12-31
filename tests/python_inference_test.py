@@ -28,6 +28,24 @@ with tempfile.TemporaryDirectory() as tmp:
     g = Graph(x.shape)
     g.save(path, g.emit(Op.BATCH_MATMUL_T, g.input, g.weight(w)))
     rejects(axon.InferenceSession)
+    rejects(axon.load_cpu, path, True)
+    rejects(lambda: axon.load_cpu(path, fuse=1))
+    rejects(lambda: axon.load_cpu(path, cuda_idle=True))
+    rejects(lambda: axon.load_cpu(path, profiles=tmp))
+    before = set(Path(tmp).iterdir())
+    for fuse in (False, True):
+        direct = axon.load_cpu(path, fuse=fuse)
+        fixed = json.loads(direct.explain())
+        assert fixed["device"] == -1 and "key" not in fixed
+        assert fixed["parity_probes"] == (2 if fuse else 0)
+        target = np.empty_like(x)
+        assert direct.bind(x, target).run() is target
+        np.testing.assert_allclose(target, x @ w.T, atol=1e-5, rtol=1e-4)
+        rejects(direct.bind, x, x)
+        rejects(direct.run, x.T)
+        with ThreadPoolExecutor(max_workers=1) as thread:
+            thread.submit(rejects, direct.run).result()
+    assert set(Path(tmp).iterdir()) == before
     for invalid in ("false", 0, 1, None, [False]):
         rejects(lambda: axon.prepare(path, cuda_idle=invalid))
         rejects(lambda: axon.prepare(path, optimize=invalid))
