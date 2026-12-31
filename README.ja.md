@@ -331,7 +331,22 @@ out[8]    ←  storeu(s2)
 
 ### モデル推論とメモリの再利用
 
-[最適化後の再測定](benchmarks/inference/optimized.ko.md) · [測定表](benchmarks/inference/optimized-results/inference.csv)。RTX PRO 4000 の 8×64 MLP で、出力の消費までの p50 は従来の AXON で 51.13 µs、待機を 1 回にした場合は 19.43 µs、PyTorch CUDA Graph は 35.19 µs でした。
+**[第 2 回カーネル比較](benchmarks/inference/kernel-followup.ko.md)**では、同じ FP32 入力を使い、ホストが出力をすべて読み取るまでを測定しました。各欄は 10 プロセスで得た p50 / p99 の中央値（µs）です。Attention は単一ヘッドで、クエリ 32 行、幅 64、固定 K/V 64 トークンです。
+
+| モデルと実行環境 | PyTorch | AXON 従来 | AXON 新候補 |
+|---|---:|---:|---:|
+| Attention · Xeon w3-2423、1 スレッド | eager 33.34 / 39.09 | AVX2 23.05 / 25.35 | AVX-512 6.82 / 6.91 |
+| Attention · RTX PRO 4000 | Graph 35.87 / 39.48 | 融合グラフ 17.42 / 23.17 | warp グラフ 19.66 / 28.23 |
+| Attention · RTX A4000 | Graph 40.04 / 49.06 | 融合グラフ 29.75 / 38.43 | warp グラフ 29.93 / 38.61 |
+| MNIST バッチ 128 · Xeon、4 スレッド | eager 187.30 / 229.06 | 32 列 102.42 / 114.04 | 64 列 102.60 / 114.95 |
+
+- CPU の Attention では、eager と AVX-512 の p50 の比はペアごとの中央値で 4.89 倍でした。GPU の warp と CPU の 64 列パネルには一貫した改善が見られませんでした。MNIST バッチ 128 の 1 スレッドでは ONNX Runtime が両パネルより高速でした。
+- [周期 1 ms、期限 500 µs の別試験](benchmarks/inference/kernel-results/arrivals.csv)では、AVX-512 で 1 件が 723.76 µs かかり、検証に失敗しました。Session が選んだ AVX2 の `blocked` は最終確認の 128 件すべてで期限を守りました。ハードリアルタイムの保証はありません。
+- 推論機能を有効にした [Python 版](docs/inference.md#python-api)では、`axon.prepare` で候補を測定できます。`axon.load_cpu("demo.axir")` は測定を省き、固定 CPU エンジンを読み込みます。
+
+[準備時間・処理量・メモリ](benchmarks/inference/kernel-results/inference.csv) · [ペア比較と信頼区間](benchmarks/inference/kernel-results/pairs.csv) · [測定記録](benchmarks/inference/kernel-results/measurements.json.gz)
+
+[第 1 回最適化後の再測定](benchmarks/inference/optimized.ko.md) · [測定表](benchmarks/inference/optimized-results/inference.csv)。RTX PRO 4000 の 8×64 MLP で、出力の消費までの p50 は従来の AXON で 51.13 µs、待機を 1 回にした場合は 19.43 µs、PyTorch CUDA Graph は 35.19 µs でした。
 
 **最適化前の測定**
 

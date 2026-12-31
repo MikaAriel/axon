@@ -330,15 +330,55 @@ Each vector from `c0` to `c2` holds one column from all eight rows. Without FMA,
 
 ### Model inference and memory reuse
 
-[Follow-up on optimized inference](benchmarks/inference/optimized.ko.md) · [timings and memory](benchmarks/inference/optimized-results/inference.csv) · [paired comparisons](benchmarks/inference/optimized-results/pairs.csv). On RTX PRO 4000, warm host-consumed p50 for the 8×64 MLP was 19.43 µs with a single wait, 51.13 µs for the original AXON replay and 35.19 µs for PyTorch CUDA Graph. Results vary by device, batch and thread count. See [runtime options](docs/inference.md).
+[AXON Inference](docs/inference.md) is an opt-in C++23 SDK for static FP32 graphs. Convert a supported `torch.export` program or [build AXIR directly](docs/inference.md#build-the-same-graph-directly). The native engine runs without Python or PyTorch. It keeps weights resident and lets intermediate tensors reuse the same memory when their lifetimes do not overlap.
 
-**Earlier baseline**
+**Bare-metal inference results · 2026-12-31**
 
-[Bare-metal comparison with PyTorch](benchmarks/inference/metal.ko.md) · [Inference measurements](benchmarks/inference/metal-results/inference.csv) · [Training input](benchmarks/inference/metal-results/training.csv). AXON had lower startup-to-1,024-call times for a pre-exported 8×64 MLP. PyTorch CUDA Graph had lower warm latency on both GPUs. PyTorch performed all training updates.
+On a Xeon w3-2423, short attention ran fastest on a single CPU thread when the host supplied the input and consumed the full output. Its AVX-512 path reduced median latency by a factor of 4.89 against PyTorch eager across ten paired runs (95% bootstrap interval 4.31–4.98). For a service with scheduled requests, [check deadline misses separately](benchmarks/inference/kernel-results/arrivals.csv).
+
+The table shows **warm p50 / p99 in µs**. Each entry is the median of ten process-level percentiles. Attention uses one head, 32 queries, width 64 and 64 fixed K/V tokens. The classifier uses MNIST. The second reference is ONNX Runtime on CPU and PyTorch CUDA Graph on GPU.
+
+| FP32 workload | PyTorch eager | Second reference | AXON established path | AXON new candidate |
+|---|---:|---:|---:|---:|
+| Attention · CPU, 1 thread | 33.34 / 39.09 | 12.79 / 15.93 | AVX2 23.05 / 25.35 | AVX-512 6.82 / 6.91 |
+| Attention · RTX PRO 4000 Blackwell | 109.25 / 143.91 | 35.87 / 39.48 | Fused replay 17.42 / 23.17 | Warp replay 19.66 / 28.23 |
+| Attention · RTX A4000 | 112.86 / 137.01 | 40.04 / 49.06 | Fused replay 29.75 / 38.43 | Warp replay 29.93 / 38.61 |
+| MNIST · batch 32, 1 thread | 138.19 / 165.14 | 92.33 / 109.78 | 32 columns 83.47 / 96.49 | 64 columns 83.76 / 98.06 |
+| MNIST · batch 128, 1 thread | 409.33 / 483.04 | 334.93 / 389.51 | 32 columns 340.17 / 403.64 | 64 columns 348.04 / 402.82 |
+| MNIST · batch 32, 4 threads | 77.00 / 100.28 | 49.83 / 62.28 | 32 columns 27.06 / 47.37 | 64 columns 35.62 / 43.48 |
+| MNIST · batch 128, 4 threads | 187.30 / 229.06 | 150.61 / 181.84 | 32 columns 102.42 / 114.04 | 64 columns 102.60 / 114.95 |
+| 8×64 MLP · Python, 1 thread | 27.81 / 32.45 | 11.49 / 13.62 | `prepare` 7.89 / 8.49 | `load_cpu` 7.38 / 7.92 |
+
+The 32-column panel led AXON on median latency for all four MNIST cases. ONNX Runtime led at batch 128 with one thread. Both GPUs favored the existing fused graph over the new single-warp graph. Choose from measurements on your device.
+
+**Deadlines changed the CPU choice.** At a 1 ms period and 500 µs deadline, the vectorized attention path took 723.76 µs for one request in an independent check. The session rejected it and selected AVX2 with two slots. All 128 scheduled requests in the final window met the deadline, with a maximum of 171.88 µs. A 1 µs deadline rejected every route. These results apply to this load only.
+
+[Kernel experiments and reproduction](benchmarks/inference/kernel-followup.ko.md) · [Startup, throughput, RSS and VRAM](benchmarks/inference/kernel-results/inference.csv) · [Paired intervals](benchmarks/inference/kernel-results/pairs.csv) · [Process records](benchmarks/inference/kernel-results/measurements.json.gz)
+
+<details>
+<summary>Accuracy, earlier benchmarks, TensorRT, training inputs and reproduction</summary>
+
+The latest comparison rotated 32 inputs, reversed run order on alternating rounds and measured 2,000 warm calls per process across 370 processes. Some CPU and GPU tests overlapped on separate host cores. All output elements passed the combined absolute and relative tolerances of `2e-5` and `1e-4`. MNIST top-1 labels matched across paths. The reference classifier got 9,709 of 10,000 test images right. Separate order checks recorded a reduction for each call. A cancellation regression on CPU and CUDA now checks that eight partial sums preserve the unit term in a specific high-magnitude dot product. The new warp kernel assembled for SM70 and SM75. Physical testing covered SM86 and SM120.
+
+Each comparison below uses its own controls. Conversion to AXIR preceded the launch timer.
+
+* **[Original 24 conditions](benchmarks/inference/metal.ko.md).** AXON completed 1,024 calls from launch sooner than eager in all 24 conditions. Its warm p50 beat eager in 7 of 12 CPU cases and 10 of 12 GPU cases. PyTorch CUDA Graph won all 12 GPU cases on warm p50. See [timings](benchmarks/inference/metal-results/inference.csv), [counts](benchmarks/inference/metal-results/contrasts.csv), [Python calls](benchmarks/inference/metal-results/python.csv), [fixed arrivals](benchmarks/inference/metal-results/arrivals.csv) and [CUPTI activity](benchmarks/inference/metal-results/activity.csv).
+* **[Compiled CPU controls](benchmarks/inference/metal-results/compiled.csv).** On the one-thread 8×64 MLP, warm p50 was 47.91 µs for `torch.compile`, 25.51 µs for AOTInductor, 11.35 µs for AXON via the Python bridge and 5.03 µs for AXON C++. Cache behavior remains a source of uncertainty.
+* **[First optimization pass](benchmarks/inference/optimized.ko.md).** For the same MLP, submitting transfers and graph execution on one stream with one wait reduced p50 from 51.13 to 19.43 µs on RTX PRO 4000 and from 85.56 to 24.56 µs on RTX A4000. PyTorch CUDA Graph measured 35.19 and 29.72 µs respectively. See [all paths](benchmarks/inference/optimized-results/inference.csv) and [paired comparisons](benchmarks/inference/optimized-results/pairs.csv).
+* **[TensorRT](benchmarks/inference/metal-results/tensorrt.csv).** Wrapping the same engine produced no consistent speedup. [Keeping intermediate buffers on the GPU](benchmarks/inference/optimized-results/tensorrt.csv) reduced ResNet-18 batch-32 pipeline p50 from 8.56 to 7.09 ms on RTX PRO 4000 and from 13.82 to 10.74 ms on RTX A4000.
+* **[Training inputs](benchmarks/inference/metal-results/training.csv).** PyTorch performed backpropagation and updates. [Seven-seed confirmation runs](benchmarks/inference/optimized-results/training.csv) measured AXON direct-input throughput at 0.993–1.029× the PyTorch CPU-input baseline, with no consistent gain.
+
+To check the archived result tables locally, run these commands from the repository root with Python and NumPy. The linked experiment reports include the separate hardware runs.
+
+```sh
+python3 -B benchmarks/inference/metal_report.py --html comparison.html
+python3 -B benchmarks/inference/optimized_report.py
+python3 -B benchmarks/inference/optimized_report.py --kernels
+```
+
+</details>
 
 [`axon::prepare`](docs/automatic-profiling.ko.md) enables automatic calibration and a private cache. With a period and deadline, use `--profiling qualify` offline and `--profiling auto` at startup with the same executable and workload. Automatic startup refuses missing or expired evidence. The CLI and `Session::prepare` keep their original `standard` default. [Monitor latency](docs/performance-guard.ko.md) and [select measured database paths](docs/database-inference.ko.md) separately. CUDA requires explicit permission to use an idle device.
-
-[AXON Inference](docs/inference.md) is an opt-in C++23 SDK for static FP32 graphs. Convert a supported `torch.export` program or [build AXIR directly](docs/inference.md#build-the-same-graph-directly). The native engine runs without Python or PyTorch. It keeps weights resident and lets intermediate tensors reuse the same memory when their lifetimes do not overlap.
 
 **Try the CPU build.** From the repository root, use CMake 3.20+, a C++23 compiler and OpenSSL development headers. The synthetic fixture and output check use Python with NumPy.
 
@@ -371,6 +411,21 @@ PY
   "$root/build/inference/axon_infer" demo.axir input.f32 output.f32 --device cpu --warmup 5 --repeats 100
 )
 ```
+
+**Reuse an AXIR model in Python.** Install the [optional inference extension](docs/inference.md#python-api) with `python -m pip install . -Ccmake.define.AXON_WITH_INFERENCE=ON`. With the exported model in your working directory, choose `axon.load_cpu` for a fixed single-thread CPU engine or `axon.prepare` for measured selection. The fixed engine skips profile lookup and timing. Use `fuse=True` for eligible CPU rewrites with two correctness probes.
+
+```python
+import axon
+import numpy as np
+
+engine = axon.load_cpu("demo.axir", fuse=True)
+x = engine.input_buffer()
+x.fill(1.0)
+result = engine.run().copy()  # The next call reuses the output buffer.
+print(result.sum(dtype=np.float64))
+```
+
+In the 8×64 MLP test above, process launch to first consumed result took 323.22 ms with `load_cpu`, 367.53 ms with `prepare` and 277.63 ms with ONNX Runtime. The paired warm p50 interval for `prepare` versus `load_cpu` included 1, so the repeat-call advantage remains uncertain.
 
 **Choose a plan.** [`Session::prepare`](docs/inference.md#prepare-a-session) compares candidates over two measurement windows and validates the selected engine. The CLI prints the settings, measurements and reasons for exclusions as JSON. `--profiles` takes a private directory with mode `0700`. It saves decisions under the adaptive workload key and rejects expired or mismatched profiles. The CPU session example uses short runs for a smoke test.
 

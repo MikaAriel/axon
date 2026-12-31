@@ -331,7 +331,22 @@ out[8]    ←  storeu(s2)
 
 ### 模型推理与内存复用
 
-[优化后的复测](benchmarks/inference/optimized.ko.md) · [测量表](benchmarks/inference/optimized-results/inference.csv)。RTX PRO 4000 上的 8×64 MLP 包括主机消费输出的 p50 从原 AXON 的 51.13 µs 降至单次等待的 19.43 µs，PyTorch CUDA Graph 为 35.19 µs。
+**[第二轮内核测试](benchmarks/inference/kernel-followup.ko.md)**使用相同的 FP32 输入，计时到主机读完整个输出。各列为 10 个进程分别测得的 p50 / p99 的中位数，单位为 µs。单头 Attention 有 32 个查询，宽度为 64，K/V 固定，共 64 个词元。
+
+| 模型与设备 | PyTorch | AXON 原路径 | AXON 新候选路径 |
+|---|---:|---:|---:|
+| Attention · Xeon w3-2423 单线程 | eager 33.34 / 39.09 | AVX2 23.05 / 25.35 | AVX-512 6.82 / 6.91 |
+| Attention · RTX PRO 4000 | Graph 35.87 / 39.48 | 融合计算图 17.42 / 23.17 | warp 计算图 19.66 / 28.23 |
+| Attention · RTX A4000 | Graph 40.04 / 49.06 | 融合计算图 29.75 / 38.43 | warp 计算图 29.93 / 38.61 |
+| MNIST 批量 128 · Xeon 4 线程 | eager 187.30 / 229.06 | 32 列 102.42 / 114.04 | 64 列 102.60 / 114.95 |
+
+- CPU Attention 中，eager 与 AVX-512 的 p50 配对比值中位数为 4.89。GPU 的 warp 内核和 CPU 的 64 列分块均未带来稳定提升。单线程处理批量为 128 的 MNIST 时，ONNX Runtime 快于两种分块方案。
+- 在单独的[周期 1 ms、时限 500 µs 测试](benchmarks/inference/kernel-results/arrivals.csv)中，AVX-512 有一次耗时 723.76 µs，未通过验证。Session 选用 AVX2 的 `blocked` 路径，最终验证的 128 次请求全部按时完成。这些测量无法保证硬实时性。
+- 启用推理功能的 [Python 扩展](docs/inference.md#python-api)支持用 `axon.prepare` 实测候选路径。也可用 `axon.load_cpu("demo.axir")` 跳过测量，直接加载固定的 CPU 引擎。
+
+[准备时间、吞吐量与内存](benchmarks/inference/kernel-results/inference.csv) · [配对比较与置信区间](benchmarks/inference/kernel-results/pairs.csv) · [原始测量记录](benchmarks/inference/kernel-results/measurements.json.gz)
+
+[第一轮优化后的复测](benchmarks/inference/optimized.ko.md) · [测量表](benchmarks/inference/optimized-results/inference.csv)。RTX PRO 4000 上的 8×64 MLP 包括主机消费输出的 p50 从原 AXON 的 51.13 µs 降至单次等待的 19.43 µs，PyTorch CUDA Graph 为 35.19 µs。
 
 **优化前的测量**
 
