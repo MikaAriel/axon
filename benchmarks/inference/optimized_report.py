@@ -39,12 +39,25 @@ def require(ok):
         raise ValueError("inconsistent follow-up evidence")
 
 
-def tables(data):
-    require(set(data) == {"inference", "training", "trt"} and set(data["inference"]) == CASES.keys())
-    routes, pairs, training, transfers = [], [], [], []
+# Retain the first experiment's fixture names so a different input or model
+# cannot masquerade as a follow-up. Comparisons only use *new* paired rounds.
+KERNELS = {
+    "blocked": ("eager", "ort", "blocked", "vectorized"),
+    "binding": ("eager", "ort", "bridge", "native-python", "fixed-python"),
+}
+for name in CASES:
+    if name.startswith(("panels", "parallel")):
+        KERNELS[name] = ("eager", "ort", "panel32", "panel64")
+    elif name.endswith("-attention"):
+        KERNELS[name] = ("eager", "graph", "dense", "dense-replay", "warp", "warp-replay")
+
+
+def inference_tables(records, cases, previous=None):
+    require(set(records) == cases.keys())
+    routes, pairs = [], []
     hashes = {}
-    for name, (fixture, threads, modes, target) in CASES.items():
-        rows = data["inference"][name]
+    for name, (fixture, threads, modes, target) in cases.items():
+        rows = records[name]
         summary = metal_verify.summarize(rows, 10)
         gpu = GPU.get(name.split("-")[0])
         require(summary["fixture"] == fixture and summary["thread_budget"] == threads)
@@ -52,6 +65,10 @@ def tables(data):
         require(rows[0]["samples"] == 2000 and rows[0]["audit_order"] is False)
         identity = rows[0]["input_sha256"], rows[0]["model_sha256"]
         require(hashes.setdefault(fixture, identity) == identity)
+        if previous is not None:
+            prior = previous[name][0]
+            require(identity == (prior["input_sha256"], prior["model_sha256"]))
+            require(prior.get("gpu_model") == gpu and prior["threads"] == threads)
         for mode, s in summary["medians"].items():
             trials = [r for r in rows if r["mode"] == mode]
             routes.append(dict(
@@ -63,16 +80,24 @@ def tables(data):
                 sampled_vram_mib=max(t["vram_sampled_bytes"] for t in trials) / 2**20 if gpu else "",
                 max_abs=max(t["max_abs"] for t in trials),
             ))
-        for mode in modes:
-            if mode == target:
-                continue
-            contrast = metal_compare.compare(rows, mode, target)
+        comparisons = [(mode, target) for mode in modes if mode != target]
+        if previous is not None and gpu:
+            comparisons.extend([("dense", "warp"), ("graph", "dense-replay")])
+        for mode, candidate in comparisons:
+            contrast = metal_compare.compare(rows, mode, candidate)
             for q in ("p50", "p99"):
                 v = contrast[q]
-                pairs.append(dict(test=name, base=mode, target=target, metric=q,
+                pairs.append(dict(test=name, base=mode, target=candidate, metric=q,
                                   base_us=v["base_us"], target_us=v["target_us"], ratio=v["speedup"],
                                   low95=v["ci95"][0], high95=v["ci95"][1], wins=v["wins"],
                                   losses=v["losses"], ties=v["ties"]))
+    return dict(inference=routes, pairs=pairs)
+
+
+def tables(data):
+    require(set(data) == {"inference", "training", "trt"})
+    inference = inference_tables(data["inference"], CASES)
+    training, transfers = [], []
     require(set(data["training"]) == set(data["trt"]) == GPU.keys())
     for key, device in GPU.items():
         reports = data["training"][key]
@@ -104,17 +129,69 @@ def tables(data):
                 transfers.append(dict(device=device, case=case, mode=mode, pairs=r["pairs"],
                                       payload_bytes=payload * count, p50_us=times[0]/1000,
                                       p95_us=times[1]/1000, p99_us=times[2]/1000, max_us=times[3]/1000))
-    return dict(inference=routes, pairs=pairs, training=training, tensorrt=transfers)
+    return dict(**inference, training=training, tensorrt=transfers)
+
+
+def arrival_rows(records):
+    """Account for every scheduled arrival, including windows without a single result."""
+    require([r["deadline_ns"] for r in records] == [500000, 1000])
+    candidates = {"cpu-q1", "cpu-q2", "cpu-attention-blocked-q2", "cpu-attention-vectorized-q2"}
+    rows = []
+    for record in records:
+        require(record["mode"] == "strict" and record["concurrency"] == 2)
+        require(record["input_binding"] == "canary_pair" and record["consumer"] == "host_fp64_sum")
+        require(record["period_ns"] == 1000000 and record["samples"] == 128)
+        selected = record["selected"]
+        require(record["qualified"] is (selected is not None))
+        require(selected is None or selected in candidates)
+        require(len(record["candidates"]) == 4 and {c["name"] for c in record["candidates"]} == candidates)
+        for c in record["candidates"]:
+            require(len(c["rounds"]) == len(c["checks"]) == 2)
+            require((c["confirmation"] is not None) == (c["name"] == selected))
+            windows = [("survey", c["rounds"]), ("check", c["checks"])]
+            if c["name"] == selected:
+                windows.append(("confirmation", [c["confirmation"]]))
+            for phase, measurements in windows:
+                for i, window in enumerate(measurements):
+                    f = window["foreground"]
+                    require(window["n"] == f["offered"] == 128 and window["background"]["offered"] == 0)
+                    require(sum(window["canary_submitted"]) == f["submitted"])
+                    require(f["submitted"] + f["busy"] + f["denied"] + f["skipped"] == f["offered"])
+                    require(f["delivered"] == f["on_time"] + f["late"])
+                    require(f["delivered"] + f["uncertain"] + f["errors"] + f["expired"] == f["submitted"])
+                    require(f["on_time"] + window["misses"] == f["offered"])
+                    require(window["passed"] is (window["misses"] == 0))
+                    if c["name"] == selected and phase != "survey":
+                        require(window["passed"])
+                    rows.append(dict(deadline_ns=record["deadline_ns"], route=c["name"],
+                                     selected=c["name"] == selected, phase=phase, window=i+1,
+                                     **f, misses=window["misses"], passed=window["passed"],
+                                     **{q: window[q] if f["delivered"] else ""
+                                        for q in ("p50_ns", "p95_ns", "p99_ns", "p999_ns", "max_ns")}))
+    return rows
+
+
+def read_archive(root):
+    blob = (root / "measurements.json.gz").read_bytes()
+    require(hashlib.sha256(blob).hexdigest() == (root / "measurements.sha256").read_text().strip())
+    return json.loads(gzip.decompress(blob), object_pairs_hook=metal_compare.unique_fields)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, help="write to a new directory instead of comparing checked-in CSVs")
+    parser.add_argument("--kernels", action="store_true", help="verify the second set of paired kernels")
     args = parser.parse_args()
-    blob = (ROOT / "measurements.json.gz").read_bytes()
-    require(hashlib.sha256(blob).hexdigest() == (ROOT / "measurements.sha256").read_text().strip())
-    data = json.loads(gzip.decompress(blob), object_pairs_hook=metal_compare.unique_fields)
-    reports = tables(data)
+    data = read_archive(ROOT)
+    root = ROOT
+    if args.kernels:
+        root = ROOT.with_name("kernel-results")
+        cases = {name: (*CASES[name][:2], modes, modes[-1]) for name, modes in KERNELS.items()}
+        followup = read_archive(root)
+        reports = inference_tables(followup["inference"], cases, previous=data["inference"])
+        reports["arrivals"] = arrival_rows(followup["arrivals"])
+    else:
+        reports = tables(data)
     if args.out:
         args.out.mkdir()
     for key, rows in reports.items():
@@ -128,7 +205,7 @@ def main():
         if args.out:
             (args.out / filename).write_bytes(content)
         else:
-            require(content == (ROOT / filename).read_bytes())
+            require(content == (root / filename).read_bytes())
         print(filename, len(rows))
 
 

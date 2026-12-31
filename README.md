@@ -231,7 +231,7 @@ for weights in ((1, 2, 3), (3, 2, 1)):
 | 가지고 있는 모델 | 시작점 | 준비하는 자원 |
 |---|---|---|
 | 정적 PyTorch 모델 | [`torch.export` → AXIR v1](docs/inference.md#what-converts) · [고차원 중간 텐서](docs/inference.md#packed-tensor-graphs) | 변환기가 가중치와 연산을 저장합니다. 로더는 버전·형상·자료형·stride를 검사하고 가중치가 포함된 페이로드의 SHA-256을 확인합니다. |
-| Python에서 AXIR 반복 실행 | [설치와 NumPy 바인딩](docs/inference-optimized.ko.md) · `axon.prepare`, `bind`, `run` | 추론 옵션으로 빌드한 확장에서 C++ Session을 재사용합니다. |
+| Python에서 AXIR 반복 실행 | [설치와 NumPy 바인딩](docs/inference-optimized.ko.md) · `axon.prepare`, `axon.load_cpu`, `bind`, `run` | `prepare`는 후보를 측정합니다. `load_cpu`는 측정을 생략하고 단일 CPU 엔진과 입출력 배열을 재사용합니다. |
 | AXIR 파일과 예시 입력 또는 형상 | [`axon::prepare`](#자동-설정과-실행-중-감시) · [`Session::prepare`](include/axon/inference_session.hpp) · [`axon_infer_session`](docs/inference-session.ko.md) | 장치와 부하에 맞춰 실행 계획을 비교하고 가중치, 중간 버퍼와 요청 슬롯을 확보합니다. |
 | 실행 설정을 직접 정한 AXIR | [`Engine::load`](include/axon/inference.hpp) · [`axon_infer`](docs/inference.md#c-api) | CPU 또는 지정 CUDA 장치에서 같은 실행 계획과 메모리를 반복 사용합니다. |
 | 신뢰하는 TensorRT 10 엔진과 SHA-256 | [`TensorRTSlot::load`](include/axon/inference_tensorrt.hpp) · [`axon_infer_trt`](docs/inference-tensorrt.ko.md) | 별도 모듈에서 입력·출력 주소, 실행 컨텍스트, 스트림과 작업 공간을 고정합니다. |
@@ -399,7 +399,20 @@ run_axon_periodic_demo qualify && run_axon_periodic_demo auto
 
 ### 베어메탈에서 PyTorch와 비교
 
-**최적화 후속 시험**에서 RTX PRO 4000의 8×64 MLP는 전송과 계산을 한 스트림에 제출하고 한 번 기다리자 p50이 51.13→19.43µs로 줄었습니다. 같은 시험의 PyTorch CUDA Graph는 35.19µs였습니다. 32×64 Attention은 기존 AXON 293.21µs, 융합 후 그래프 재생 17.47µs, PyTorch CUDA Graph 35.88µs였습니다. 매 요청에서 호스트가 출력 전체를 소비했습니다.
+**[2차 커널 시험](benchmarks/inference/kernel-followup.ko.md)**에서 같은 FP32 입력으로 370개 프로세스를 실행했습니다. 모든 경로에서 호스트가 출력 전체를 읽었습니다. 아래는 요청당 p50 / p99이며 단위는 µs입니다.
+
+| 모델과 장치 | PyTorch | AXON 기존 | AXON 신규 |
+|---|---:|---:|---:|
+| Attention 32×64 · Xeon w3-2423 한 스레드 | eager 33.34 / 39.09 | AVX2 23.05 / 25.35 | **AVX-512 6.82 / 6.91** |
+| Attention 32×64 · RTX PRO 4000 | Graph 35.87 / 39.48 | **융합 그래프 17.42 / 23.17** | warp 그래프 19.66 / 28.23 |
+| Attention 32×64 · RTX A4000 | Graph 40.04 / 49.05 | **융합 그래프 29.75 / 38.43** | warp 그래프 29.93 / 38.60 |
+| MNIST 배치 128 · Xeon 4스레드 | eager 187.30 / 229.06 | **32열 102.42 / 114.04** | 64열 102.60 / 114.94 |
+
+- 이 Attention은 고정 K/V, 폭 64, 64토큰입니다. 새 CPU 경로는 eager 대비 대응 p50 시간비가 4.89배였습니다. GPU의 새 warp와 CPU의 64열 경로는 기존 경로보다 일관되게 빠르지 않았습니다. MNIST 배치 128의 한 스레드에서는 ONNX Runtime이 AXON보다 빨랐습니다.
+- [1ms 주기·500µs 마감 시험](benchmarks/inference/kernel-results/arrivals.csv)에서 AVX-512는 723.76µs 걸린 요청 한 건 때문에 탈락했습니다. Session은 AVX2를 선택했고 최종 128건을 마감 안에 처리했습니다. 연속 호출 속도와 주기적 요청의 마감 준수는 따로 확인하세요.
+- [준비와 첫 결과·처리량·메모리](benchmarks/inference/kernel-results/inference.csv) · [10쌍 비교와 신뢰구간](benchmarks/inference/kernel-results/pairs.csv) · [재현 절차와 제약](benchmarks/inference/kernel-followup.ko.md)
+
+**1차 최적화 시험**에서 RTX PRO 4000의 8×64 MLP는 전송과 계산을 한 스트림에 제출하고 한 번 기다리자 p50이 51.13→19.43µs로 줄었습니다. 같은 시험의 PyTorch CUDA Graph는 35.19µs였습니다. 32×64 Attention은 기존 AXON 293.21µs, 융합 후 그래프 재생 17.47µs, PyTorch CUDA Graph 35.88µs였습니다. 매 요청에서 호스트가 출력 전체를 소비했습니다.
 
 Xeon w3-2423의 MNIST 배치 128에서 AVX-512 패널은 4스레드로 103.85µs, ONNX Runtime은 152.18µs였습니다. 1스레드에서는 각각 349.56µs와 342.74µs로 순위가 바뀌었습니다. 같은 TensorRT 엔진에 전후 처리를 연결한 시험에서는 중간 호스트 왕복을 줄였습니다. 학습 시험의 역전파와 가중치 갱신은 PyTorch가 수행했습니다.
 

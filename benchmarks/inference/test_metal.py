@@ -56,6 +56,37 @@ class Results(unittest.TestCase):
         rows[3]["warm_ns"]["p99"] = 3
         self.assertEqual(summarize(rows)["comparisons"]["eager"]["p99_regressions"], 1)
 
+    def test_followup_requires_the_original_benchmark_inputs(self):
+        from optimized_report import inference_tables
+
+        records = {"mlp": [dict(t, samples=2000, audit_order=False) for t in trials()]}
+        cases = {"mlp": ("mlp", 1, ("eager", "fused"), "fused")}
+        tables = inference_tables(records, cases, previous=records)
+        self.assertEqual(len(tables["pairs"]), 2)
+        for key, value in (("input_sha256", "c" * 64), ("model_sha256", "d" * 64),
+                           ("threads", 4), ("gpu_model", "GPU")):
+            prior = {"mlp": [{**records["mlp"][0], key: value}]}
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                inference_tables(records, cases, previous=prior)
+
+    def test_arrival_denominator_and_qualification(self):
+        from optimized_report import ROOT, arrival_rows, read_archive
+
+        records = read_archive(ROOT.with_name("kernel-results"))["arrivals"]
+        rows = arrival_rows(records)
+        self.assertEqual(len(rows), 33)
+        self.assertTrue(all(r["p99_ns"] == "" for r in rows if r["delivered"] == 0))
+        failed = next(c for c in records[0]["candidates"] if any(not v["passed"] for v in c["checks"]))
+        window = next(v for v in failed["checks"] if not v["passed"])
+        for row, key, value in ((window, "misses", 0), (window, "passed", True),
+                                (records[1], "qualified", True),
+                                (records[1]["candidates"][0]["checks"][0]["foreground"], "skipped", 0)):
+            old = row[key]
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                row[key] = value
+                arrival_rows(records)
+            row[key] = old
+
     def test_no_mixed_or_short_reports(self):
         with self.assertRaises(ValueError):
             summarize(trials()[:-1])
@@ -130,6 +161,18 @@ class Results(unittest.TestCase):
             meta["hashes"] = dig()
             with self.assertRaises(ValueError):
                 metal.validate(d, meta)
+
+    def test_invalid_kernel_requests_fail_before_loading_the_fixture(self):
+        for device, mode, threads in (("cpu", "warp", 1), ("cuda", "vectorized", 1),
+                                      ("cuda", "panel64", 1), ("cpu", "fixed-python", 4)):
+            with self.subTest(mode=mode):
+                proc = subprocess.run(
+                    [sys.executable, "-B", metal.__file__, "absent", "--bin", ".", "--device", device,
+                     "--modes", mode, "--threads", str(threads)],
+                    capture_output=True, text=True, timeout=20,
+                )
+                self.assertEqual(proc.returncode, 2)
+                self.assertNotIn("Traceback", proc.stderr)
 
     def test_no_implicit_parallelism(self):
         self.assertEqual(metal.thread_count(dict(workload="attention", shape=[32, 64]), "axon", 4), 1)

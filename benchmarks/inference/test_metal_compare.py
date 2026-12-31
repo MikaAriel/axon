@@ -98,6 +98,19 @@ class Warm(unittest.TestCase):
         with self.assertRaises(ValueError):
             compare(rows, "ort", "native-python", 2)
 
+    def test_fixed_cpu_requires_probe_evidence(self):
+        rows = trials(2, "fixed-python")
+        for i in (1, 2):
+            rows[i]["engine"] = dict(device=-1, candidate_selected=True, parity_probes=2)
+        compare(rows, "ort", "fixed-python", 2)
+        for k, v in (("device", 0), ("candidate_selected", 1), ("parity_probes", 0)):
+            damaged = dict(rows[2], engine={**rows[2]["engine"], k: v})
+            with self.subTest(key=k), self.assertRaises(ValueError):
+                compare([*rows[:2], damaged, rows[3]], "ort", "fixed-python", 2)
+        del rows[2]["engine"]
+        with self.assertRaises(ValueError):
+            compare(rows, "ort", "fixed-python", 2)
+
     def test_duplicate_json_field(self):
         with self.assertRaises(ValueError):
             json.loads('{"warm_ns":{"p50":9, "p50":1}}', object_pairs_hook=unique_fields)

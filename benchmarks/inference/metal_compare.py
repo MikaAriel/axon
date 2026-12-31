@@ -52,6 +52,12 @@ def compare(rows, base, target, rounds=10):
                     and core.positive(row["aoti_build_ns"])
                     and row["aoti_build_ns"] == first["aoti_build_ns"]
                 )
+            if row["mode"] == "fixed-python":
+                engine = row["engine"]
+                core.check(row["device"] == "cpu" and row["threads"] == 1)
+                core.check(type(engine["device"]) is int and engine["device"] == -1)
+                core.check(engine["candidate_selected"] is True)
+                core.check(type(engine["parity_probes"]) is int and engine["parity_probes"] == 2)
             if row["mode"] == "native-python":
                 session = row["session"]
                 identity = tuple(session[k] for k in ("key", "cache", "evidence"))

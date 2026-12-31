@@ -229,6 +229,8 @@ def main():
         p.error("invalid sample count")
     if args.device == "cuda" and args.threads != 1:
         p.error("GPU runner requires one host thread")
+    if "fixed-python" in args.modes and args.threads != 1:
+        p.error("fixed-python requires one CPU thread")
     if args.prebuild_aoti:
         if "build" in args.modes or "aoti" not in args.modes:
             p.error("--prebuild-aoti requires aoti without a separate build mode")
