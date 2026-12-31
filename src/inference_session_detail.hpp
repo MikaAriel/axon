@@ -88,6 +88,8 @@ struct Window {
     std::uint64_t p50{}, p95{}, p99{}, p999{}, maximum{}, misses{}, elapsed{}, setup{}, bulk{}, seen{};
     std::uint64_t horizon{};
     ArrivalStats foreground{}, background{};
+    // Accepted foreground submissions in the caller's original probe order.
+    std::optional<std::array<unsigned,2>> canary_submitted{};
     bool passed{};
     // Foreground stage maxima over valid scheduled deliveries. The last
     // two stage bounds remove only proven overlap with older tickets.
@@ -107,8 +109,8 @@ struct Arrivals {
     explicit Arrivals(const Goal&);
 };
 Window replay_arrivals(Prepared&, const Candidate&, const Goal&, const Arrivals&,
-                       std::span<const float> input, std::span<const float> expected,
-                       std::span<const float> background_input, std::span<const float> background_expected);
+                       std::array<std::span<const float>,2> inputs, std::array<std::span<const float>,2> references,
+                       bool alternate,unsigned round);
 Window measure(Prepared&, const Candidate&,const Goal&,std::span<const float> input,
                std::span<const float> expected,bool enforce,
                clock::time_point limit=clock::time_point::max());

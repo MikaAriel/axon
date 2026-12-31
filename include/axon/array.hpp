@@ -23,6 +23,10 @@ inline constexpr unsigned warp_rows = 2048;
 inline constexpr unsigned packed_views = 4096;
 // Opt in to scaled FP32 moments for short warp layer norm only.
 inline constexpr unsigned fp32_moments = 8192;
+// Manual FP32 candidate: 8-lane reductions, tiled replication/broadcast,
+// single-use repeat + broadcast and bias + SiLU. Inspect plan diagnostics;
+// unsupported nodes keep their ordinary kernels. Never selected by default.
+inline constexpr unsigned specialized_rows = 16384;
 }
 struct ArrayOptions {
     static constexpr int automatic = -2, cpu = -1;

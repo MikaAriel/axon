@@ -25,7 +25,8 @@ inline Single product(Single v, float32x4_t wr, float32x4_t wi) noexcept {
 template<bool normalize>
 inline void store(float* x, Single v, float scale) noexcept {
     if constexpr (normalize) v = {vmulq_n_f32(v.re, scale), vmulq_n_f32(v.im, scale)};
-    vst2q_f32(x, {{v.re, v.im}});
+    const float32x4x2_t pair{{v.re, v.im}};
+    vst2q_f32(x, pair);
 }
 
 #if defined(__aarch64__)
@@ -40,7 +41,8 @@ inline Double product(Double v, float64x2_t wr, float64x2_t wi) noexcept {
 template<bool normalize>
 inline void store(double* x, Double v, double scale) noexcept {
     if constexpr (normalize) v = {vmulq_n_f64(v.re, scale), vmulq_n_f64(v.im, scale)};
-    vst2q_f64(x, {{v.re, v.im}});
+    const float64x2x2_t pair{{v.re, v.im}};
+    vst2q_f64(x, pair);
 }
 #endif
 

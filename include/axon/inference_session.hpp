@@ -45,6 +45,9 @@ struct Goal {
     Profiling profiling{Profiling::standard};
     std::chrono::nanoseconds prepare_budget{std::chrono::seconds(2)}; // cooperative, automatic only
     GuardOptions guard{};
+    // Opt in to testing narrow-row and broadcast kernels. Requires an idle
+    // CUDA device and fixed-arrival qualification or its verified receipt.
+    bool specialized_rows{};
     [[nodiscard]] bool fixed_arrivals() const noexcept { return deadline_ns && period_ns; }
 
     // Convenience constructors leave all other settings at their aggregate defaults.

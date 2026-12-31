@@ -706,4 +706,6 @@ python3 tools/profile_catalog.py --write-index
 
 ## 関連資料
 
+[CPU と CUDA のカーネル選択](docs/isa-qualification.ko.md)と[データベースの比較試験](benchmarks/db/isa/README.md)を韓国語で公開しています。
+
 [コントリビューションガイド](CONTRIBUTING.md) · [ライセンス](LICENSE) · [Python の入出力](docs/python.ko.md) · [プロファイル一覧](benchmarks/PROFILES.md) · [測定データと再現手順](benchmarks/adaptive-execution-20261228/README.ko.md)

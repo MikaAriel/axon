@@ -110,7 +110,7 @@ struct HostEngine final : CudaEngine {
         return std::make_unique<Replay>(fn,arg);
     }
     void apply(unsigned op, const void* aa, const void* bb, const void* cc, void* yy, unsigned,
-               int m, int k, int n, int groups, double eps, double scale, void* scratch, unsigned,
+               int m, int k, int n, int groups, double eps, double scale, void* scratch, unsigned flags,
                int b_rows, int b_cols, int out_rows) override {
         const auto* a=static_cast<const float*>(aa);
         const auto* b=static_cast<const float*>(bb);
@@ -123,6 +123,27 @@ struct HostEngine final : CudaEngine {
                 product(a+g*height*k,b+g*k*n,y+g*height*n,height,k,n,op==AXON_OP_BATCH_MATMUL_T);
             return;
         }
+        if (op==AXON_OP_SUM || op==AXON_OP_SOFTMAX || op==AXON_OP_LAYER_NORM) {
+            for (int r=0; r<m; ++r) {
+                const auto* row=a+r*k;
+                double sum=0;
+                for (int j=0; j<k; ++j) sum+=row[j];
+                if (op==AXON_OP_SUM) y[r]=float(sum);
+                else if (op==AXON_OP_SOFTMAX) {
+                    double high=-INFINITY, denom=0;
+                    for (int j=0; j<k; ++j) high=std::max(high,row[j]*scale);
+                    for (int j=0; j<k; ++j) denom+=std::exp(row[j]*scale-high);
+                    for (int j=0; j<k; ++j) y[r*k+j]=float(std::exp(row[j]*scale-high)/denom);
+                } else {
+                    const auto mean=sum/k;
+                    double sq=0;
+                    for (int j=0; j<k; ++j) sq+=(row[j]-mean)*(row[j]-mean);
+                    for (int j=0; j<k; ++j)
+                        y[r*k+j]=float((row[j]-mean)/std::sqrt(sq/k+eps)*(b ? b[j] : 1)+(c ? c[j] : 0));
+                }
+            }
+            return;
+        }
         if (packed_op(op)) {
             for (int r=0; r<out_rows; ++r) for (int j=0; j<n; ++j) {
                 const int i=r*n+j;
@@ -133,8 +154,8 @@ struct HostEngine final : CudaEngine {
                 case AXON_OP_REPEAT_ROWS: y[i]=a[(r%m)*k+j]; break;
                 case AXON_OP_BATCH_TRANSPOSE: y[i]=a[(r/k*n+j)*k+r%k]; break;
                 case AXON_OP_SWAP_GROUPS: y[i]=a[(r%groups*(m/groups)+r/groups)*k+j]; break;
-                case AXON_OP_BROADCAST_MUL: y[i]=a[i]*b[(r/groups%b_rows)*b_cols+j%b_cols]; break;
-                case AXON_OP_BROADCAST_ADD: y[i]=a[i]+b[(r/groups%b_rows)*b_cols+j%b_cols]; break;
+                case AXON_OP_BROADCAST_MUL: y[i]=a[(r%m)*k+j]*b[(r/groups%b_rows)*b_cols+j%b_cols]; break;
+                case AXON_OP_BROADCAST_ADD: y[i]=a[(r%m)*k+j]+b[(r/groups%b_rows)*b_cols+j%b_cols]; break;
                 case AXON_OP_WHERE_COLS: y[i]=c[j]!=0 ? a[i] : b[i]; break;
                 case AXON_OP_GROUP_SUM: {
                     double sum=0;
@@ -155,7 +176,11 @@ struct HostEngine final : CudaEngine {
             case AXON_OP_SIGMOID: y[i]=1/(1+std::exp(-a[i])); break;
             case AXON_OP_SOFTPLUS: y[i]=a[i]>20 ? a[i] : std::log1p(std::exp(a[i])); break;
             case AXON_OP_ADD: y[i]=a[i]+b[i]; break;
-            case AXON_OP_ADD_BIAS: y[i]=a[i]+b[i%n]; break;
+            case AXON_OP_ADD_BIAS: {
+                const float z=a[i]+b[i%n];
+                y[i]=(flags & lowered_bias_silu) ? z/(1.f+std::exp(-z)) : z;
+                break;
+            }
             case AXON_OP_MUL: y[i]=a[i]*b[i]; break;
             case AXON_OP_ADD_LAYER_NORM: {
                 if (n!=2) throw std::runtime_error("expected two-column mock residual");

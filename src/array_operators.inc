@@ -3,6 +3,8 @@
 namespace {
 static_assert(cuda_options::compact_pointwise==detail::compact_mask);
 static_assert(cuda_options::warp_rows==detail::warp_rows_mask);
+static_assert(cuda_options::specialized_rows==detail::specialized_mask);
+static_assert(!(detail::lowered_bias_silu & detail::row_mask));
 bool batched_product(unsigned op) {
     return op==AXON_OP_BATCH_MATMUL || op==AXON_OP_BATCH_MATMUL_T;
 }
@@ -141,7 +143,7 @@ struct OperatorChain::Storage {
     struct Step {
         OperatorNode node;
         Desc a, b, c, y;
-        bool folded{};
+        bool folded{}, bias_silu{};
         std::unique_ptr<detail::CudaKernel> linear;
     };
     std::shared_ptr<detail::ArrayState> state;
@@ -151,6 +153,7 @@ struct OperatorChain::Storage {
     Array output;
     std::atomic_flag active{};
     std::size_t bytes{}, pool_scratch{}, removed_transposes{}, fused_biases{}, reshape_views{};
+    std::size_t fused_repeats{}, fused_silus{};
     unsigned flags{};
     bool needs_blas_workspace{}, requested{}, disabled{};
     std::atomic<std::uint64_t> captures{}, capture_failures{}, chained{}, replays{};
@@ -285,6 +288,28 @@ struct OperatorChain::Storage {
                 node.op=AXON_OP_ADD_LAYER_NORM;
                 node.epsilon=nodes[++i].epsilon;
             }
+            // Keep birth at the producer so neither source is recycled into
+            // its own destination. No new externally addressable op codes.
+            bool bias_silu=false;
+            if ((flags & cuda_options::specialized_rows) && !linear && !folded &&
+                y.precision==32 && i+1<nodes.size() && last[birth]==birth+1) {
+                const auto& next=nodes[i+1];
+                const auto& shape=values[node.a];
+                if (node.op==AXON_OP_ADD_BIAS && next.op==AXON_OP_SILU && next.a==birth &&
+                    shape.rows<=UINT_MAX/shape.columns) {
+                    bias_silu=true;
+                    ++fused_silus;
+                    ++i;
+                } else if (node.op==AXON_OP_REPEAT_ROWS && next.a==birth && next.b!=birth &&
+                           (next.op==AXON_OP_BROADCAST_MUL || next.op==AXON_OP_BROADCAST_ADD) &&
+                           detail::packed_kernel(flags,32,next.op,shape.rows,shape.columns,values[birth].rows)) {
+                    const auto source=node.a;
+                    node=next;
+                    node.a=source;
+                    ++fused_repeats;
+                    ++i;
+                }
+            }
             auto& dst=values[n+i];
             if (i+1==nodes.size()) dst=y;
             else {
@@ -310,7 +335,7 @@ struct OperatorChain::Storage {
             // The selected Lt algorithms may all require zero workspace.
             // Plain batched GEMM still installs the full shared reservation.
             needs_blas_workspace |= linear ? linear->workspace_bytes()!=0 : batched_product(node.op);
-            steps.push_back({node,values[node.a],value(node.b),value(node.c),dst,folded,std::move(linear)});
+            steps.push_back({node,values[node.a],value(node.b),value(node.c),dst,folded,bias_silu,std::move(linear)});
         }
         if (needs_blas_workspace || pool_scratch) {
             std::lock_guard guard(state->lane[0]);
@@ -328,9 +353,11 @@ struct OperatorChain::Storage {
         for (const auto& s : steps) {
             if (s.linear)
                 s.linear->execute(s.a.data,s.b.data,s.y.data,state->blas_workspace.data.get());
-            else
-                submit_operator(*state,s.node,s.a,s.b,s.c,s.y,
-                                s.folded ? flags : flags & ~cuda_options::fuse_add_norm);
+            else {
+                auto launch_flags=s.folded ? flags : flags & ~cuda_options::fuse_add_norm;
+                if (s.bias_silu) launch_flags|=detail::lowered_bias_silu;
+                submit_operator(*state,s.node,s.a,s.b,s.c,s.y,launch_flags);
+            }
         }
     }
     void execute(bool require_replay=false) {
@@ -443,6 +470,8 @@ std::string OperatorChain::diagnostics() const {
         << ",\"pool_scratch_bytes\":" << s.pool_scratch
         << ",\"removed_transposes\":" << s.removed_transposes
         << ",\"reshape_views\":" << s.reshape_views
+        << ",\"specialized_rows\":" << (s.flags & cuda_options::specialized_rows ? "true" : "false")
+        << ",\"fused_repeats\":" << s.fused_repeats << ",\"fused_silus\":" << s.fused_silus
         << ",\"fused_biases\":" << s.fused_biases
         << ",\"operator_kernels\":[";
     for (std::size_t i=0;i<s.steps.size();++i) {
@@ -463,7 +492,11 @@ std::string OperatorChain::diagnostics() const {
                 "broadcast_mul","broadcast_add","where_cols","slice_rows","group_sum"};
             static_assert(std::size(packed_names)==AXON_OP_GROUP_SUM-AXON_OP_RESHAPE+1);
             name=packed_names[op-AXON_OP_RESHAPE];
+            if (const auto* packed=detail::packed_kernel(s.flags,step.a.precision,op,
+                                                         step.a.rows,step.a.columns,step.y.rows))
+                name=packed;
         }
+        if (step.bias_silu) name="bias_silu";
         if (op==AXON_OP_MASKED_POOL) {
             name="masked_pool";
             if (pool_bytes(s.flags,step.a,step.y)) {

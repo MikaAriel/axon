@@ -2,9 +2,10 @@
 // The caller holds ArrayState::lane[0] through synchronous completion.
 CUfunction transpose_functions[2]{}, partial_functions[2]{}, finish_functions[2]{};
 CUfunction stats_functions[2]{}, weighted_functions[2]{};
-CUfunction packed_function{};
+CUfunction packed_function{}, repeat_grid{}, add_rows{}, mul_rows{}, bias_silu_function{};
 CUfunction compact_functions[AXON_OP_SOFTPLUS+1]{};
 CUfunction warp_functions[AXON_OP_LAYER_NORM+1]{};
+CUfunction subwarp_functions[AXON_OP_LAYER_NORM+1]{};
 CUfunction warp_fp32_norm{};
 void apply(unsigned op, const void* a, const void* b, const void* c, void* y,
            unsigned precision, int rows, int cols, int width, int batches,
@@ -62,12 +63,14 @@ void apply(unsigned op, const void* a, const void* b, const void* c, void* y,
                     !overlap(a,in_bytes,y,out_bytes) && affine_ok(b) && affine_ok(c),
                     "invalid warp row binding");
             // Distinct entries can be prepared on the same context in either order.
-            auto& fn=(op==AXON_OP_LAYER_NORM && (flags & fp32_moments_mask))
+            const bool narrow=subwarp(flags,precision,op,cols);
+            auto& fn=narrow ? subwarp_functions[op] :
+                     (op==AXON_OP_LAYER_NORM && (flags & fp32_moments_mask))
                      ? warp_fp32_norm : warp_functions[op];
             if (!fn) check(cuModuleGetFunction(&fn,ops_module,name),"load warp row operator");
             float tolerance=float(eps), multiplier=float(scale);
             void* params[]{&a,&b,&c,&y,&rows,&cols,&tolerance,&multiplier};
-            check(cuLaunchKernel(fn,1+(rows-1)/4,1,1,128,1,1,0,lane.stream,params,nullptr),
+            check(cuLaunchKernel(fn,1+(rows-1)/(narrow ? 16 : 4),1,1,128,1,1,0,lane.stream,params,nullptr),
                   "launch warp row operator");
             return;
         }
@@ -85,7 +88,7 @@ void apply(unsigned op, const void* a, const void* b, const void* c, void* y,
                     (binary ? b_rows==(bias ? 1 : rows) && b_cols==cols &&
                               contains(b,rhs_bytes) && !overlap(b,rhs_bytes,y,bytes) : !b),
                     "invalid compact pointwise binding");
-            auto& fn=compact_functions[op];
+            auto& fn=(flags & lowered_bias_silu) ? bias_silu_function : compact_functions[op];
             if (!fn) check(cuModuleGetFunction(&fn,ops_module,name),"load compact pointwise operator");
             constexpr unsigned block=128;
             void* params[]{&a,&b,&y,&count,&cols};
@@ -94,6 +97,38 @@ void apply(unsigned op, const void* a, const void* b, const void* c, void* y,
             return;
         }
         if (packed_op(op)) {
+            if (const auto* name=packed_kernel(flags,precision,op,rows,cols,out_rows)) {
+                const bool repeating=op==AXON_OP_REPEAT_ROWS;
+                const auto copies=out_rows/rows;
+                // A folded broadcast receives the original, shorter matrix.
+                // Revalidate both the input extent and the expanded output.
+                const auto in_bytes=size_t(rows)*cols*sizeof(float);
+                const auto out_bytes=in_bytes*copies;
+                const auto rhs_bytes=size_t(b_rows)*b_cols*sizeof(float);
+                require(width==cols && batches>0 && !c &&
+                        !((address(a)|address(b)|address(y))%alignof(float)) &&
+                        contains(a,in_bytes) && contains(y,out_bytes) && !overlap(a,in_bytes,y,out_bytes) &&
+                        (repeating ? !b && batches==copies :
+                         b_rows>0 && b_rows<=out_rows/batches && out_rows%(b_rows*batches)==0 &&
+                         (b_cols==1 || b_cols==cols) && contains(b,rhs_bytes) &&
+                         !overlap(b,rhs_bytes,y,out_bytes)), "invalid specialized packed binding");
+                auto& fn=repeating ? repeat_grid : (op==AXON_OP_BROADCAST_MUL ? mul_rows : add_rows);
+                if (!fn) check(cuModuleGetFunction(&fn,ops_module,name),"load specialized packed operator");
+                if (repeating) {
+                    int count=rows*cols;
+                    void* params[]{&a,&y,&count};
+                    check(cuLaunchKernel(fn,1+(count-1)/128,copies,1,128,1,1,0,lane.stream,params,nullptr),
+                          "launch repeat rows grid");
+                } else {
+                    void* params[]{&a,&b,&y,&cols,&batches,&b_rows,&b_cols};
+                    const unsigned block=cols<=32 ? 32 : cols<=64 ? 64 : 128;
+                    check(cuLaunchKernel(fn,rows,copies,1,block,1,1,0,lane.stream,params,nullptr),
+                          "launch row broadcast");
+                }
+                return;
+            }
+            require((op!=AXON_OP_BROADCAST_ADD && op!=AXON_OP_BROADCAST_MUL) || rows==out_rows,
+                    "expanded broadcast requires a specialized grid");
             // packed_shape validated every matrix and the integer offset
             // before narrowing. No operation addresses more than 2^28 items.
             if (!packed_function)

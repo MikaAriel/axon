@@ -43,14 +43,28 @@ public:
         for (std::size_t i=1; i<rows; ++i)
             if (manifest[i-1].key >= manifest[i].key)
                 throw std::invalid_argument("unordered or duplicate snapshot keys");
-        std::size_t begin=rows, end=0, previous=0;
-        for (std::size_t i=0; i<rows; ++i) {
-            while (previous<rows && versions_[previous].key < manifest[i].key) ++previous;
-            if (epoch == epoch_ && previous<rows && versions_[previous]==manifest[i]) {
-                std::copy_n(values_.data()+previous*columns_,columns_, output.data()+i*columns_);
-            } else {
-                begin=std::min(begin,i);
-                end=i+1;
+        std::size_t begin = 0, end = rows;
+        if (epoch == epoch_) {
+            // Merge the two ordered manifests. Copy adjacent cache hits in
+            // one operation, even when the entire window slides by a row.
+            begin = rows;
+            end = 0;
+            std::size_t previous = 0;
+            for (std::size_t i = 0; i < rows;) {
+                while (previous < rows && versions_[previous].key < manifest[i].key)
+                    ++previous;
+                const auto first = i, source = previous;
+                while (i < rows && previous < rows && versions_[previous] == manifest[i]) {
+                    ++previous;
+                    ++i;
+                }
+                if (i != first) {
+                    std::copy_n(values_.data() + source * columns_, (i - first) * columns_,
+                                output.data() + first * columns_);
+                } else {
+                    begin = std::min(begin, i);
+                    end = ++i;
+                }
             }
         }
         if (!end) return 0;

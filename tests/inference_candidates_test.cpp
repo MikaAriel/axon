@@ -156,6 +156,33 @@ int main() {
     check(any(menu(linear,g,h),[](auto& c){
         return (c.options.flags & axon::cuda_options::compact_pointwise) && c.options.require_linear_bias;
     }));
+    {
+        auto scheduled=g;
+        scheduled.profiling=Profiling::qualify;
+        scheduled.period_ns=1000000;
+        scheduled.deadline_ns=800000;
+        scheduled.concurrency=2;
+        Model narrow;
+        narrow.shapes={{257,6},{257,6}};
+        narrow.nodes={{AXON_OP_SOFTMAX,1,0,none,none,1e-5,1}};
+        auto special=[](auto& c){return c.options.flags & axon::cuda_options::specialized_rows;};
+        check(!any(menu(narrow,scheduled,h),special));
+        scheduled.specialized_rows=true;
+        check(any(menu(narrow,scheduled,h),special));
+        scheduled.profiling=Profiling::automatic;
+        check(any(menu(narrow,scheduled,h),special));
+        narrow.shapes={{257,9},{257,9}};
+        check(!any(menu(narrow,scheduled,h),special));
+        check(!any(menu(linear,scheduled,h),special));
+        auto silu=linear;
+        silu.shapes.push_back({4,16});
+        silu.nodes.push_back({AXON_OP_SILU,1,4,none,none,1e-5,1});
+        check(any(menu(silu,scheduled,h),special));
+        auto unavailable=h;
+        unavailable.cuda=false;
+        scheduled.auto_device=true;
+        check(menu(silu,scheduled,unavailable).candidates.empty());
+    }
     auto batched=m;
     batched.nodes[0].batches=2;
     batched.shapes[1].rows*=2;

@@ -142,7 +142,11 @@ AXON_MM_TARGET [[gnu::always_inline]] inline void narrow_rows(
             right = _mm_movelh_ps(lo, hi);
         } else {
             const auto lo = _mm_loadu_ps(b);
-            right = _mm256_insertf128_ps(_mm256_castps128_ps256(lo), _mm_loadu_ps(b + offset), 1);
+            auto hi = _mm_loadu_ps(b + offset);
+            // QEMU 8.2 reads past the last column on a memory VINSERTF128.
+            // Keep the 16-byte load separate, including at a page boundary.
+            asm("" : "+x"(hi));
+            right = _mm256_insertf128_ps(_mm256_castps128_ps256(lo), hi, 1);
         }
         // Match the original scalar path's separate multiply and add.
         #pragma GCC unroll 6
@@ -173,6 +177,44 @@ namespace avx2_fma {
 constexpr bool fused = true;
 #define AXON_MM_TARGET [[gnu::target("avx2,fma")]]
 #include "matmul_simd.inc"
+
+// Measured alternative to dot<2, 4>. Sharing B across both rows leaves
+// eight independent accumulators. Keep the same four-chain FP32 tree and
+// scalar tail as the unaligned baseline. The binder excludes peeled heads.
+AXON_MM_TARGET inline float sum4(__m256 a, __m256 b, __m256 c, __m256 d) noexcept {
+    const auto v = _mm256_add_ps(_mm256_add_ps(a, b), _mm256_add_ps(c, d));
+    auto h = _mm_add_ps(_mm256_castps256_ps128(v), _mm256_extractf128_ps(v, 1));
+    h = _mm_add_ps(h, _mm_movehl_ps(h, h));
+    return _mm_cvtss_f32(_mm_add_ss(h, _mm_shuffle_ps(h, h, 1)));
+}
+
+AXON_MM_TARGET void gemv_pairs(const Product<float>& x) noexcept {
+    const auto end = x.k - x.k % 32;
+    size_t i = 0;
+    for (; i + 2 <= x.m; i += 2) {
+        const auto* first = x.a + i * x.as;
+        const auto* second = first + x.as;
+        __m256 lo[4]{}, hi[4]{};
+        for (size_t p = 0; p < end; p += 32) {
+            #pragma GCC unroll 4
+            for (size_t q = 0; q < 4; ++q) {
+                const size_t j = p + 8 * q;
+                const auto weights = _mm256_loadu_ps(x.b + j);
+                lo[q] = _mm256_fmadd_ps(weights, _mm256_loadu_ps(first + j), lo[q]);
+                hi[q] = _mm256_fmadd_ps(weights, _mm256_loadu_ps(second + j), hi[q]);
+            }
+        }
+        float a = sum4(lo[0], lo[1], lo[2], lo[3]);
+        float b = sum4(hi[0], hi[1], hi[2], hi[3]);
+        if (end < x.k) {
+            a += first[end] * x.b[end];
+            b += second[end] * x.b[end];
+        }
+        x.c[i] = a;
+        x.c[i + 1] = b;
+    }
+    if (i < x.m) dot<1, 4>(x, i);
+}
 
 // A 128x16 stripe fits the same 16 KiB as a 64x32 slice. Complete each
 // dot product before storing C, with twelve independent vector accumulators
@@ -407,6 +449,27 @@ extern "C" bool axon::detail::axon_bind_matmul_kernel_v1(
         o.op != AXON_NUMERIC_MATMUL || (o.precision != 32 && o.precision != 64)) return false;
     result = o.precision == 32 ? bind<float>(o) : bind<double>(o);
     return result.run != nullptr;
+}
+
+extern "C" bool axon::detail::axon_bind_gemv_pairs_kernel(
+    const axon_numeric_options& o, NumericKernel& result, size_t size) noexcept {
+    if (size != sizeof(result)) return false;
+    result = {};
+#ifdef AXON_MM_AVX2
+    // Preserve the existing fixed widths. For K >= 512 and an eight-float
+    // stride the reference may peel a pointer-dependent head at execution.
+    if (o.kernel || o.precision != 32 || o.m < 2 || o.n != 1 || o.ldb != 1 ||
+        o.k < 33 || o.k % 32 > 1 || o.k == 64 || o.k == 256 ||
+        (o.k >= 512 && o.lda % 8 == 0)) return false;
+    NumericKernel reference;
+    if (!axon_bind_matmul_kernel_v1(o, reference, sizeof(reference)) ||
+        reference.run != multiply_unchecked<float, avx2_fma::gemv<float>>) return false;
+    result = {"gemv_pairs_avx2_fma", "none", true, multiply_unchecked<float, avx2_fma::gemv_pairs>};
+    return true;
+#else
+    (void)o;
+    return false;
+#endif
 }
 
 extern "C" const char* axon::detail::axon_bind_avx512_kernel(

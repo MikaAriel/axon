@@ -180,6 +180,24 @@ class SessionCLI(unittest.TestCase):
         opts = ("--canaries", pair, "--expected-calls=1000")
         family = self.infer(*opts)["explain"]
         self.assertEqual(family["input_binding"], "canary_pair")
+        scheduled = self.infer(*opts, "--period-us", "50000", "--deadline-us", "500000",
+                               "--concurrency", "2", "--burst", "2", samples=5)
+        self.assertTrue(scheduled["qualified"])
+        info = scheduled["explain"]
+        self.assertEqual(info["input_binding"], "canary_pair")
+        chosen, = [c for c in info["candidates"] if c["name"] == info["selected"]]
+        for stage in ("rounds", "checks"):
+            self.assertEqual([w["canary_submitted"] for w in chosen[stage]], [[3, 2], [2, 3]])
+        self.assertEqual(info["validation"]["canary_submitted"], [3, 2])
+        # The one-slot control rejects the second arrival of each simultaneous
+        # pair. Denials must not advance the submitted counters or shift phases.
+        control, = [c for c in info["candidates"] if c["slots"] == 1]
+        for phase, w in enumerate(control["rounds"]):
+            submitted = w["canary_submitted"]
+            self.assertEqual(sum(submitted), w["foreground"]["submitted"])
+            self.assertLess(sum(submitted), w["foreground"]["offered"])
+            if not w["foreground"]["skipped"]:
+                self.assertEqual(submitted[1-phase], 0)
         self.assertNotEqual(first["key"], family["key"])
         self.assertEqual(self.infer(*opts, index=1)["explain"]["key"], family["key"])
         pair.write_bytes(b + a)
@@ -244,6 +262,7 @@ class SessionCLI(unittest.TestCase):
             self.assertEqual(len(chosen["checks"]), repeats)
             for w in (*chosen["checks"], info["validation"]):
                 self.assertTrue(w["passed"])
+                self.assertNotIn("canary_submitted", w)
                 self.assertEqual(w["horizon_ns"], 200_000_000)
                 self.assertEqual(w["misses"], 0)
                 self.assertEqual(w["foreground"]["offered"], 4)

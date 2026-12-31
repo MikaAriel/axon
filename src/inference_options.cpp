@@ -82,7 +82,7 @@ void detail::validate_options(const Model& model, const Options& o) {
         if (!product || model.shapes.back().cols==1 || o.replay || o.flags!=blas_lt)
             throw std::invalid_argument("blas_lt requires a standalone multi-column X @ W without replay or other flags");
     } else if (o.flags & ~(fuse_add_norm | fuse_linear_bias | fold_transpose | tiled_transpose | compact_pointwise |
-                           warp_rows | packed_views | fp32_moments)) {
+                           warp_rows | packed_views | fp32_moments | specialized_rows)) {
         throw std::invalid_argument("unsupported CUDA inference flag");
     }
 }

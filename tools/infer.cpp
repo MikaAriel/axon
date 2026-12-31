@@ -45,7 +45,7 @@ CPU
   --tune      Compare the requested CPU candidate against the baseline
 CUDA
   --replay  --fuse-linear-bias  --fuse-add-norm  --compact-pointwise
-  --warp-rows [--fp32-moments]  --packed-views  --host-tokens N
+  --warp-rows [--fp32-moments]  --packed-views  --specialized-rows  --host-tokens N
   --blas-lt [--lt-slot N --lt-workspace-mib N]  --duplex  --lanes
   --latency-sms N  --latency-polls N  --device-bytes N  --pinned-bytes N
   --profile-cuda  --activity  --cuda-probes FILE (requires --payload-sha256)
@@ -79,6 +79,7 @@ void cuda_option(cli::Arguments& args, axon::inference::Options& o) {
     else if (args.flag("--compact-pointwise")) o.flags|=axon::cuda_options::compact_pointwise;
     else if (args.flag("--warp-rows")) o.flags|=axon::cuda_options::warp_rows;
     else if (args.flag("--fp32-moments")) o.flags|=axon::cuda_options::fp32_moments;
+    else if (args.flag("--specialized-rows")) o.flags|=axon::cuda_options::specialized_rows;
     else if (args.flag("--packed-views")) o.flags|=axon::cuda_options::packed_views;
     else if (args.flag("--fuse-add-norm")) o.flags|=axon::cuda_options::fuse_add_norm;
     else if (key=="--host-tokens") o.host_tokens=args.number(0,INT_MAX);

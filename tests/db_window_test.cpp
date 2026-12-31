@@ -1,13 +1,56 @@
 #include <axon/db/window.hpp>
 #include <axon/db/trace.hpp>
 #include <array>
+#include <random>
 #include <source_location>
 
 using namespace axon::db;
 void check(bool ok, std::source_location loc = std::source_location::current()) {
     if (!ok) throw std::runtime_error("snapshot test line "+std::to_string(loc.line()));
 }
+// Compare the incremental implementation with a complete independent
+// materialization. Include sliding windows, gaps, late corrections and epochs.
+void randomized(std::size_t rows, std::size_t columns) {
+    std::mt19937 rng(1009 + rows + 23 * columns);
+    SnapshotWindow window(rows, columns);
+    std::vector<RowVersion> manifest(rows), previous;
+    std::vector<float> output(rows * columns), expected(output.size());
+    std::uint64_t epoch = 1;
+    for (std::size_t step = 0; step < 160; ++step) {
+        if (step % 23 == 0) { ++epoch; previous.clear(); }
+        if (step % 37 == 0) { window.invalidate(); previous.clear(); }
+        if (step % 4 != 1) {
+            for (std::size_t i = 0; i < rows; ++i) {
+                auto key = static_cast<std::int64_t>(step / 8 + 3 * i + (step % 7 ? 0 : rng() % 3));
+                manifest[i] = {key, static_cast<std::int64_t>(rng() % 13 == 0)};
+            }
+        }
+        std::size_t first = rows, last = 0;
+        for (std::size_t i = 0; i < rows; ++i) {
+            auto version = manifest[i];
+            if (std::ranges::find(previous, version) == previous.end()) {
+                first = std::min(first, i);
+                last = i + 1;
+            }
+            for (std::size_t j = 0; j < columns; ++j)
+                expected[i * columns + j] = float(epoch * 100000 + version.key * 100 +
+                                                  version.revision * 50 + j);
+        }
+        unsigned calls = 0;
+        std::ranges::fill(output, -1);
+        const auto loaded = window.refresh(epoch, manifest, output, [&](auto begin, auto end, auto dest) {
+            check(begin == first && end == last && dest.size() == (end - begin) * columns);
+            ++calls;
+            std::copy_n(expected.data() + begin * columns, dest.size(), dest.data());
+        });
+        check(calls == (last != 0) && loaded == (last ? last - first : 0) && output == expected);
+        previous = manifest;
+    }
+}
+
 int main() {
+    for (auto rows : {1, 2, 17, 129})
+        for (auto width : {1, 5, 32}) randomized(rows, width);
     SnapshotWindow window(3, 2);
     std::array<RowVersion,3> versions{{{1,1}, {2,1}, {3,1}}};
     std::array<float,6> output{};

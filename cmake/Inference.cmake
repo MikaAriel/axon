@@ -118,6 +118,14 @@ if(BUILD_TESTING)
         add_test(NAME inference_cuda COMMAND axon_inference_cuda_test)
         set_tests_properties(inference_cuda PROPERTIES SKIP_RETURN_CODE 77 RESOURCE_LOCK axon_cuda LABELS cuda)
     endif()
+    # Synthetic AXIR fixtures only need a Python interpreter and the native CLI.
+    find_package(Python3 QUIET COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME inference_specialized COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/inference_specialized.py" $<TARGET_FILE:axon_infer>)
+        set_tests_properties(inference_specialized PROPERTIES ENVIRONMENT
+            "CUDA_VISIBLE_DEVICES=;OMP_NUM_THREADS=1;OPENBLAS_NUM_THREADS=1")
+    endif()
     option(AXON_TEST_TORCH_EXPORT "Test optional torch.export conversion and CLI parity" OFF)
     if(AXON_TEST_TORCH_EXPORT)
         find_package(Python3 REQUIRED COMPONENTS Interpreter)

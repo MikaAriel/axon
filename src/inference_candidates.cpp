@@ -116,6 +116,9 @@ public:
         Device* gpu{};
         if (symbol<int(*)(const char*,Device**)>("nvmlDeviceGetHandleByUUID")(uuid,&gpu) || !gpu)
             throw std::runtime_error("NVML device unavailable");
+        unsigned display{};
+        if (symbol<int(*)(Device*,unsigned*)>("nvmlDeviceGetDisplayActive")(gpu,&display) || display)
+            throw std::runtime_error("GPU display active or display state unknown");
         for (auto name:{"nvmlDeviceGetComputeRunningProcesses_v3","nvmlDeviceGetGraphicsRunningProcesses_v3"}) {
             unsigned count{};
             auto query=symbol<int(*)(Device*,unsigned*,Process*)>(name);
@@ -254,7 +257,7 @@ Machine detect_machine(const Model& model, const Goal& goal,bool cuda_only) {
 
 namespace {
 struct Patterns {
-    bool cpu{}, add_norm{}, matrix{}, linear_bias{};
+    bool cpu{}, add_norm{}, matrix{}, linear_bias{}, specialized{};
     unsigned packed_flags{};
     explicit Patterns(const Model& m,const Machine& h) {
         std::vector<unsigned> uses(m.shapes.size());
@@ -277,9 +280,14 @@ struct Patterns {
                 packed_flags|=cuda_options::compact_pointwise;
             if (axon::detail::warp_kernel(cuda_options::warp_rows,32,op,m.shapes[m.nodes[i].a].cols))
                 packed_flags|=cuda_options::warp_rows;
+            const auto shape=m.shapes[node.a];
+            specialized |= axon::detail::subwarp(cuda_options::specialized_rows,32,op,shape.cols) ||
+                axon::detail::packed_kernel(cuda_options::specialized_rows,32,op,shape.rows,
+                                            shape.cols,m.shapes[id].rows)!=nullptr;
             if (uses[id]!=1 || i+1==m.nodes.size()) continue;
             const auto& next=m.nodes[i+1];
             if (next.a!=id) continue;
+            if (op==AXON_OP_ADD_BIAS && next.op==AXON_OP_SILU) specialized=true;
             if (op==linear && m.nodes[i].batches==1 && next.op==AXON_OP_ADD_BIAS && next.b && next.b<=m.weights.size())
                 linear_bias=true;
             if (op==AXON_OP_ADD && next.op==AXON_OP_LAYER_NORM) {
@@ -363,7 +371,7 @@ Menu enumerate(const Model& m,const Goal& g,const Machine& h,bool cuda_only) {
     if (g.require_split && !g.cuda_idle) return reject("Green Context requires CUDA permission");
     if (g.cuda_idle && !h.cuda) {
         const auto why=h.cuda_reason.empty() ? "CUDA unavailable" : h.cuda_reason;
-        if (!g.auto_device || g.require_split || cuda_only) return reject(why);
+        if (!g.auto_device || g.require_split || g.specialized_rows || cuda_only) return reject(why);
         menu.rejected.push_back(why+" (auto: qualifying CPU only)");
     }
     const bool gpu=g.cuda_idle && h.cuda;
@@ -484,6 +492,13 @@ Menu enumerate(const Model& m,const Goal& g,const Machine& h,bool cuda_only) {
                 packed.require_linear_bias=true;
                 compare("cuda-packed-linear",packed);
             }
+        }
+        if (g.specialized_rows) {
+            if (pattern.specialized) {
+                auto specialized=base;
+                specialized.flags=pattern.packed_flags | cuda_options::specialized_rows;
+                offer("cuda-specialized",specialized);
+            } else menu.rejected.emplace_back("no matching specialized row operation");
         }
         if (pattern.add_norm) {
             auto fused=base;

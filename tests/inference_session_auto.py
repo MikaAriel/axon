@@ -46,11 +46,11 @@ class AutomaticSessionCLI(unittest.TestCase):
                         PYTHONHOME="", PYTHONPATH="")
         self.calls = 0
 
-    def invoke(self, *args, code=0, timeout=15):
+    def invoke(self, *args, code=0, timeout=15, device="cpu"):
         self.calls += 1
         output = self.base / f"out-{self.calls}.f32"
         trace = self.base / f"trace-{self.calls}.jsonl"
-        process = subprocess.run([BINARY, "model.axir", "input.f32", output, "--device", "cpu",
+        process = subprocess.run([BINARY, "model.axir", "input.f32", output, "--device", device,
                                   "--samples", "4", "--warmup", "2", "--trace", trace, *args],
                                  cwd=self.root, env=self.env, capture_output=True, text=True,
                                  timeout=timeout)
@@ -79,6 +79,25 @@ class AutomaticSessionCLI(unittest.TestCase):
             np.testing.assert_allclose(got, self.reference, atol=compare.ATOL, rtol=compare.RTOL,
                                        equal_nan=False)
         return info
+
+    def test_specialized_requires_fixed_idle_gpu(self):
+        for opts in ((), ("--profiling", "qualify"), (*FIXED, "--profiling", "auto")):
+            self.assertIn("specialized rows", self.invoke("--specialized-rows", *opts, code=1))
+
+    def test_specialized_rejects_incompatible_goals_before_device_probe(self):
+        flags = ("--specialized-rows", "--cuda-idle")
+        self.assertIn("CUDA_VISIBLE_DEVICES", self.invoke(*flags, *FIXED, "--profiling=qualify",
+                                                         device="auto", code=1))
+        # Pass CLI UUID syntax checks only. Goal validation must fail before detection.
+        self.env["CUDA_VISIBLE_DEVICES"] = "GPU-00000000-0000-0000-0000-000000000000"
+        for opts in ((*FIXED, "--profiling=standard"),
+                     ("--deadline-us=1000000", "--profiling=qualify"),
+                     (*FIXED, "--profiling=qualify", "--background"),
+                     (*FIXED, "--profiling=auto", "--background-period-us=100000"),
+                     (*FIXED, "--profiling=qualify", "--require-split")):
+            with self.subTest(opts=opts):
+                self.assertIn("specialized rows", self.invoke(*flags, *opts, device="auto", code=1))
+        self.assertFalse(self.cache.exists())
 
     def test_cache_is_opt_in_and_private(self):
         self.assertEqual(self.invoke("--profiling=standard")["cache"], "disabled")

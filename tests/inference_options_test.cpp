@@ -1,5 +1,6 @@
 // Host-only validation of the device-independent preparation contract.
 #include "inference_detail.hpp"
+#include "cuda_row_layout.hpp"
 #include <source_location>
 
 namespace {
@@ -24,6 +25,24 @@ void rejected(const Model& m, Options options,
 } // namespace
 
 int main() {
+    using axon::detail::packed_kernel;
+    using axon::detail::subwarp;
+    static_assert(!subwarp(0,32,AXON_OP_SUM,8));
+    static_assert(!subwarp(specialized_rows,64,AXON_OP_SUM,8));
+    static_assert(!subwarp(specialized_rows,32,AXON_OP_SUM,0));
+    static_assert(!subwarp(specialized_rows,32,AXON_OP_SOFTMAX,9));
+    static_assert(!subwarp(specialized_rows,32,AXON_OP_MASKED_SOFTMAX,8));
+    static_assert(subwarp(specialized_rows,32,AXON_OP_LAYER_NORM,8));
+    static_assert(!subwarp(specialized_rows|warp_rows|fp32_moments,32,AXON_OP_LAYER_NORM,8));
+    static_assert(!packed_kernel(specialized_rows,32,AXON_OP_REPEAT_ROWS,1,127,2));
+    static_assert(packed_kernel(specialized_rows,32,AXON_OP_REPEAT_ROWS,1,128,65535));
+    static_assert(!packed_kernel(specialized_rows,32,AXON_OP_REPEAT_ROWS,1,128,65536));
+    static_assert(!packed_kernel(specialized_rows,32,AXON_OP_BROADCAST_ADD,3,32,4));
+    static_assert(!packed_kernel(specialized_rows,32,AXON_OP_BROADCAST_ADD,1,31,1));
+    static_assert(!packed_kernel(specialized_rows,32,AXON_OP_BROADCAST_MUL,1,1025,1));
+    static_assert(packed_kernel(specialized_rows,32,AXON_OP_BROADCAST_MUL,4,32,8));
+    static_assert(!packed_kernel(specialized_rows,32,AXON_OP_BROADCAST_MUL,1,UINT64_MAX,1));
+    static_assert(!packed_kernel(specialized_rows,32,AXON_OP_REPEAT_ROWS,1,1u<<28,2));
     Model p;
     p.shapes={{4,2},{2,3},{4,3}};
     p.nodes={{AXON_OP_BATCH_MATMUL,1,0,1,none,1e-5,1}};
@@ -44,7 +63,12 @@ int main() {
     validate_options(p,indexed);
     validate_options(p,{.device=0,.flags=warp_rows|fp32_moments});
     rejected(p,{.device=0,.flags=fp32_moments});
-    rejected(p,{.device=0,.flags=16384});
+    validate_options(p,{.device=0,.flags=specialized_rows});
+    validate_options(p,{.device=0,.replay=true,.flags=specialized_rows|compact_pointwise|warp_rows});
+    rejected(p,{.flags=specialized_rows});
+    rejected(p,{.device=0,.flags=specialized_rows|fp32_moments});
+    rejected(p,{.device=0,.flags=32768});
+    rejected(p,{.device=0,.flags=1u<<31});
     rejected(p,{.flags=compact_pointwise|packed_views|warp_rows});
     check(lt_flags(indexed)==(blas_lt|(8u<<8)|(5u<<16)));
     check(lt_flags({.flags=blas_lt,.lt_workspace_mib=0})==(blas_lt|(1u<<16)));

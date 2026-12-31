@@ -148,35 +148,37 @@ ROWS(double,rows64)
 
 // At most 32 inputs per row. The original block reduction's other seven
 // warps contain only identities. Keep its first warp's exact combine order.
-template<int op, class T>
+template<int op, unsigned lanes=32, class T>
 __device__ __forceinline__ T warp_reduce(T v) {
-    for (int step=16; step; step/=2)
-        v=combine(v,__shfl_down_sync(0xffffffffu,v,step),op);
-    return __shfl_sync(0xffffffffu,v,0);
+    for (int step=lanes/2; step; step/=2)
+        v=combine(v,__shfl_down_sync(0xffffffffu,v,step,lanes),op);
+    return __shfl_sync(0xffffffffu,v,0,lanes);
 }
 
-template<int op>
+template<int op, unsigned lanes=32>
 __device__ __forceinline__ void warp_row(const float* a, const float* b, const float* c,
                                         float* y, unsigned m, unsigned n, float eps, float scale) {
-    const unsigned row=blockIdx.x*4+threadIdx.x/32;
-    if (row>=m) return; // A whole warp leaves together, never a partial mask.
-    const unsigned lane=threadIdx.x%32, at=row*n;
-    const bool live=lane<n;
+    const unsigned row=blockIdx.x*(128/lanes)+threadIdx.x/lanes;
+    // A partial final warp must participate in every shuffle, even when
+    // only one of the four independent rows has any live elements.
+    if constexpr (lanes==32) { if (row>=m) return; }
+    const unsigned lane=threadIdx.x%lanes, at=row*n;
+    const bool live=row<m && lane<n;
     const float x=live ? a[at+lane] : 0.f;
     if constexpr (op==AXON_OP_SUM) {
-        const float sum=warp_reduce<AXON_OP_SUM>(0.f+x);
-        if (!lane) y[row]=sum;
+        const float sum=warp_reduce<AXON_OP_SUM,lanes>(0.f+x);
+        if (live && !lane) y[row]=sum;
     } else if constexpr (op==AXON_OP_SOFTMAX) {
-        const float high=warp_reduce<AXON_OP_MAX>(live ? x*scale : -__int_as_float(0x7f800000));
+        const float high=warp_reduce<AXON_OP_MAX,lanes>(live ? x*scale : -__int_as_float(0x7f800000));
         const float e=live ? exp(x*scale-high) : 0.f;
-        const float denom=warp_reduce<AXON_OP_SUM>(e);
+        const float denom=warp_reduce<AXON_OP_SUM,lanes>(e);
         if (live) y[at+lane]=e/denom;
     } else if constexpr (op==AXON_OP_LAYER_NORM) {
-        const double anchor=double(a[at])+0.;
+        const double anchor=double(lanes==32 ? a[at] : __shfl_sync(0xffffffffu,x,0,lanes))+0.;
         const double delta=live ? (double(x)+0.)-anchor : 0.;
-        const double mean_delta=warp_reduce<AXON_OP_SUM>(0.+delta)/n;
+        const double mean_delta=warp_reduce<AXON_OP_SUM,lanes>(0.+delta)/n;
         const double centered=delta-mean_delta;
-        const double square=warp_reduce<AXON_OP_SUM>(live ? centered*centered : 0.);
+        const double square=warp_reduce<AXON_OP_SUM,lanes>(live ? centered*centered : 0.);
         const double inv=1./sqrt(square/n+eps);
         if (live) {
             double value=centered*inv;
@@ -186,11 +188,14 @@ __device__ __forceinline__ void warp_row(const float* a, const float* b, const f
         }
     }
 }
-#define WARP_ROW(F, OP) extern "C" __global__ void F(const float* a, const float* b, const float* c, \
-    float* y, unsigned m, unsigned n, float eps, float scale) { warp_row<OP>(a,b,c,y,m,n,eps,scale); }
-WARP_ROW(warp_sum,AXON_OP_SUM)
-WARP_ROW(warp_softmax,AXON_OP_SOFTMAX)
-WARP_ROW(warp_layer_norm,AXON_OP_LAYER_NORM)
+#define WARP_ROW(F, OP, LANES) extern "C" __global__ void F(const float* a, const float* b, const float* c, \
+    float* y, unsigned m, unsigned n, float eps, float scale) { warp_row<OP,LANES>(a,b,c,y,m,n,eps,scale); }
+WARP_ROW(warp_sum,AXON_OP_SUM,32)
+WARP_ROW(warp_softmax,AXON_OP_SOFTMAX,32)
+WARP_ROW(warp_layer_norm,AXON_OP_LAYER_NORM,32)
+WARP_ROW(subwarp_sum,AXON_OP_SUM,8)
+WARP_ROW(subwarp_softmax,AXON_OP_SOFTMAX,8)
+WARP_ROW(subwarp_layer_norm,AXON_OP_LAYER_NORM,8)
 #undef WARP_ROW
 
 // Shift by the first element before computing moments, so identical rows
@@ -259,6 +264,41 @@ COMPACT(compact_softplus,AXON_OP_SOFTPLUS)
 COMPACT(compact_relu,AXON_OP_RELU)
 COMPACT(compact_tanh,AXON_OP_TANH)
 #undef COMPACT
+
+// The bias add is a separate rounded FP32 operation in the source graph.
+extern "C" __global__ void bias_silu(const float* a, const float* bias, float* y,
+                                     unsigned count, unsigned cols) {
+    const unsigned i=blockIdx.x*blockDim.x+threadIdx.x;
+    if (i>=count) return;
+    const float z=__fadd_rn(a[i],bias[i%cols]);
+    y[i]=z/(1.f+exp(-z));
+}
+
+// Independent grid planes eliminate per-element division by the full
+// input size. The planner validates every product and the grid.y bound.
+extern "C" __global__ void repeat_rows_grid(const float* a, float* y, unsigned count) {
+    const unsigned i=blockIdx.x*blockDim.x+threadIdx.x;
+    if (i<count) y[blockIdx.y*count+i]=a[i];
+}
+
+template<bool multiply>
+__device__ __forceinline__ void broadcast_rows(const float* a, const float* b, float* y,
+                                              unsigned cols, unsigned groups,
+                                              unsigned b_rows, unsigned b_cols) {
+    const unsigned row=blockIdx.y*gridDim.x+blockIdx.x;
+    const unsigned start=(row/groups%b_rows)*b_cols;
+    for (unsigned j=threadIdx.x; j<cols; j+=blockDim.x) {
+        const float x=a[blockIdx.x*cols+j];
+        const float v=b[start+(b_cols==1 ? 0 : j)];
+        y[row*cols+j]=multiply ? x*v : x+v;
+    }
+}
+#define BROADCAST_ROWS(F, MUL) extern "C" __global__ void F(const float* a,const float* b,float* y, \
+    unsigned cols,unsigned groups,unsigned b_rows,unsigned b_cols) { \
+    broadcast_rows<MUL>(a,b,y,cols,groups,b_rows,b_cols); }
+BROADCAST_ROWS(broadcast_add_rows,false)
+BROADCAST_ROWS(broadcast_mul_rows,true)
+#undef BROADCAST_ROWS
 
 // One thread per packed result element. The host validates dimensions,
 // products and offsets before launch. Sources can share storage, y cannot.

@@ -51,6 +51,7 @@ Profiles and advanced options
   --canaries FILE        Two distinct packed FP32 calibration inputs, in order
   --require-key SHA256 --require-route NAME
   --async  --affinity  --background  --require-rt-kernel  --no-cpu-tiles
+  --specialized-rows  test CUDA row kernels with fixed arrivals and qualify/auto
   --max-work N  --max-dma-bytes N  --device-bytes N  --pinned-bytes N
   --arena-bytes N  --prepare-arena-bytes N  --slot-bytes N
   --cuda-idle            Authorize one idle GPU by full CUDA_VISIBLE_DEVICES UUID
@@ -160,7 +161,7 @@ void validate_cuda(const Args& a, bool device_specified) {
     if (g.require_split && !g.cuda_idle)
         throw std::invalid_argument("--require-split requires --cuda-idle");
     const auto gpu=std::getenv("CUDA_VISIBLE_DEVICES");
-    if (g.cuda_idle && !one_gpu() && (!g.auto_device || g.require_split || (gpu && *gpu)))
+    if (g.cuda_idle && !one_gpu() && (!g.auto_device || g.require_split || g.specialized_rows || (gpu && *gpu)))
         throw std::invalid_argument("--cuda-idle requires CUDA_VISIBLE_DEVICES set to one full idle GPU UUID");
 }
 
@@ -198,6 +199,7 @@ Args parse(int argc, char** argv) {
             else if (device!="cpu") throw std::invalid_argument("--device expects cpu or auto, CUDA requires --cuda-idle");
         } else if (key=="--cpu-threads") g.cpu_threads=args.number(1,16);
         else if (args.flag("--no-cpu-tiles")) g.cpu_tiles=false;
+        else if (args.flag("--specialized-rows")) g.specialized_rows=true;
         else if (key=="--mode") g.mode=parse_mode(args.value());
         else if (key=="--shape") g.input=parse_shape(args.value());
         else if (key=="--require-key") g.require_key=args.digest();

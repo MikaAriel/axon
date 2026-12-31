@@ -224,6 +224,8 @@ for weights in ((1, 2, 3), (3, 2, 1)):
 
 ## AXON Inference
 
+[CPU·CUDA 커널 비교와 적용 조건](docs/isa-qualification.ko.md)에서 AVX2 행렬·벡터 곱과 CUDA 행 연산 7개의 선택 방법을 설명합니다. [DB 재현 시험](benchmarks/db/isa/README.md)에는 스냅샷 복사와 PostgreSQL 읽기 전체의 결과가 있습니다.
+
 **고정된 FP32 모델을 한 번 준비하고 입력만 바꿔 실행합니다.** GPU가 없는 Linux 장비에서는 `inference` 프리셋으로 CPU 추론 SDK를 설치하세요. PyTorch 모델은 변환 환경에서 AXIR로 내보냅니다. 추론 호스트에는 Python과 PyTorch가 필요 없습니다. C++ 실행 파일은 학습을 수행하지 않습니다.
 
 | 가지고 있는 모델 | 시작점 | 준비하는 자원 |

@@ -706,4 +706,6 @@ python3 tools/profile_catalog.py --write-index
 
 ## 了解更多
 
+请参阅[CPU 和 CUDA 内核选择](docs/isa-qualification.ko.md)及[数据库基准测试](benchmarks/db/isa/README.md)，两份文档均为韩文。
+
 [贡献指南](CONTRIBUTING.md) · [许可证](LICENSE) · [Python 输入与输出](docs/python.ko.md) · [性能档案索引](benchmarks/PROFILES.md) · [原始数据与复现步骤](benchmarks/adaptive-execution-20261228/README.ko.md)

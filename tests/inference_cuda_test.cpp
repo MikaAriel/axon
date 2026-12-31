@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <barrier>
+#include <bit>
 #include <cmath>
 #include <cstdlib>
 #include <future>
@@ -630,13 +631,20 @@ void strict_replay() {
     const auto diag=plan.diagnostics();
     check(field(diag,"capture_failures")==1 && field(diag,"replay_calls")==0 && field(diag,"chained_calls")==1);
 }
+#include "inference_specialized.inc"
 } // namespace
 
-int main() try {
+int main(int argc, char** argv) try {
 #ifndef AXON_INFERENCE_MOCK
     const auto* enabled=std::getenv("AXON_TEST_CUDA");
     if (!enabled || std::string_view(enabled)!="1") return 77;
 #endif
+    check(argc==1 || (argc==2 && std::string_view(argv[1])=="--specialized-only"));
+    specialized_rows_test();
+#ifdef AXON_INFERENCE_MOCK
+    specialized_contracts();
+#endif
+    if (argc==2) return 0;
     pointwise(0);
     pointwise(compact_pointwise);
     compact_rows();

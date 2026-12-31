@@ -723,4 +723,6 @@ The tool creates the device directory automatically. Use a new UTC timestamp for
 
 ## Further reading
 
+[CPU and CUDA kernel selection](docs/isa-qualification.ko.md) covers the optional AVX2 GEMV and seven CUDA row kernels. See the [database benchmark](benchmarks/db/isa/README.md) for snapshot and PostgreSQL results. Both guides are in Korean.
+
 [Contributing](CONTRIBUTING.md) · [License](LICENSE) · [Python inputs and outputs](docs/python.ko.md) · [Profile catalog](benchmarks/PROFILES.md) · [Raw data and reproduction steps](benchmarks/adaptive-execution-20261228/README.ko.md)
