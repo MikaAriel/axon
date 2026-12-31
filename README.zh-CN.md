@@ -16,8 +16,9 @@
 </p>
 
 <p align="center">
-  <strong>AXON</strong> 是面向 Linux 开发板和服务器的 C++23 执行框架，适用于反复执行同一计算的应用。<br>
-  在 Python 中用 NumPy 数组指定输入和输出，C++ 端复用预先准备好的计算计划和工作区。
+  <strong>用 AXON 加速你的 Python 项目吧！</strong><br>
+  AXON 是面向重复计算、AI 推理和低延迟数据处理的开源 C++23 运行时。<br>
+  保留熟悉的 NumPy 数组接口，同时复用预先准备的执行计划和工作区。从嵌入式 Linux 开发板到 CPU/GPU 服务器，一起探索适合你的执行路径。
 </p>
 
 <p align="center">
@@ -42,6 +43,17 @@
   <a href="#传输路径"><img src="docs/assets/readme/transport.svg" width="23%" alt="通信 · 传输路径"></a>
 </p>
 
+## 欢迎使用 AXON
+
+你的 Python 项目是否需要反复执行相同的计算？无论是传感器数据处理还是 AI 模型推理，内存分配和数据传输也会消耗时间。AXON 希望帮助你同时优化计算与数据流。
+
+- **让 Python 工作负载更高效：** 使用熟悉的 NumPy 数组，体验准备好的矩阵运算和 FFT。[从 Python 示例开始](#python-与-numpy-集成)
+- **轻量运行 AI 模型：** 对支持的静态 FP32 模型，可尝试 C++ 原生推理及可选的 CUDA 路径。[探索模型推理](#模型推理与内存复用)
+- **在自己的设备上了解性能：** 借助内存池、固定槽位、执行路径与性能档案进行比较。[探索性能档案](#运行配置与性能档案)
+- **随应用灵活扩展：** 根据项目需要选择嵌入式 Linux、服务器、共享内存、网络与数据库相关模块。[了解模块结构](#模块结构)
+
+不必先了解所有配置才能开始。从一个小示例入手，再逐步探索适合自己项目的功能。AXON 采用 MIT 开源许可证，欢迎分享实际应用和反馈。
+
 ## AI 应用领域
 
 AXON 可作为 **Physical AI（物理 AI）、机器人、边缘 AI、AI 推理服务及国防与航空航天软件开发**的重复计算与数据传输基础库。欢迎这些领域的开发者使用 AXON，并分享实际工作负载及测量结果。
@@ -54,9 +66,11 @@ AXON 可作为 **Physical AI（物理 AI）、机器人、边缘 AI、AI 推理�
 | 国防与航空航天软件开发 | 开发与测试环境中的重复计算、设备健康监测、维护数据分析 | [运行时资源](docs/embedded-runtime.ko.md)、[数值计算内核](docs/numeric-kernels.ko.md)、[本地数据传输](docs/local-pipeline.ko.md) |
 | AI 推理基础设施 | CPU/GPU 推理、多请求延迟测量、异构设备数据传输 | [推理会话](docs/inference-session.ko.md)、[延迟约束](docs/inference-latency.ko.md)、[数据库与推理流水线](docs/database-inference.ko.md) |
 
-这些是现有运行时的潜在应用领域，并不表示提供完整机器人控制或视觉技术栈、支持所有模型、保证硬实时性或获得安全认证。请在目标设备和实际负载下验证正确性、延迟和截止期限超时情况。欢迎参考[测量记录](benchmarks/)及[贡献指南](CONTRIBUTING.md)，分享新的应用案例。
+这些是现有运行时的潜在应用领域，并不表示提供完整机器人控制或视觉技术栈、支持所有模型、保证硬实时性或获得安全认证。实际部署时，需要在目标设备和工作负载下验证正确性、延迟和截止期限超时情况。欢迎参考[测量记录](benchmarks/)及[贡献指南](CONTRIBUTING.md)，分享新的应用案例。
 
 ## 快速开始
+
+从你最熟悉的语言或任务开始吧，先体验一个小示例，再将它接入自己的项目。
 
 | 应用场景 | 推荐 API | 复用的资源 |
 |---|---|---|
@@ -74,6 +88,8 @@ AXON 可作为 **Physical AI（物理 AI）、机器人、边缘 AI、AI 推理�
 
 ### 安装 Python 包
 
+如果想快速在 Python 中体验 AXON，CPU 版软件包是一个简单的起点。
+
 在 Linux 上准备好 CPython 3.10 或更高版本、对应的开发头文件和 C++23 编译器，然后在仓库根目录执行安装。发行包名为 `axon-runtime`，在代码中用 `import axon` 导入。
 
 ```bash
@@ -83,11 +99,13 @@ CMAKE_BUILD_PARALLEL_LEVEL=2 python -m pip install .
 python -m pip check
 ```
 
-[CPU wheel](docs/install-python.ko.md) 使用 NumPy 2.x、内置 CPU 内核和本地工作线程。如果需要 CUDA、外部 BLAS、oneTBB 或 gRPC，请选择 [CMake 构建](#构建)。
+[CPU wheel](docs/install-python.ko.md) 使用 NumPy 2.x、内置 CPU 内核和本地工作线程。如果需要 CUDA、外部 BLAS、oneTBB 或 gRPC，也可以选择 [CMake 构建](#构建)。
 
 <a id="cpp-sdk"></a>
 
 ### C++ SDK
+
+如果更喜欢原生应用，也可以直接使用 C++ SDK，从一个矩阵向量乘法示例开始。
 
 <details>
 <summary>从安装 CPU SDK 到运行矩阵向量乘法</summary>
@@ -112,7 +130,7 @@ add_executable(axon_demo main.cpp)
 target_link_libraries(axon_demo PRIVATE axon::axon)
 ```
 
-将以下代码保存为 `build/example/main.cpp`，计算 2×3 矩阵与向量的乘积。
+以下 `build/example/main.cpp` 示例计算 2×3 矩阵与向量的乘积。
 
 ```cpp
 #include <axon/axon.hpp>
@@ -139,7 +157,7 @@ cmake --build build/demo --parallel 2
 ./build/demo/axon_demo
 ```
 
-`Runtime::start` 返回已初始化的运行时。`math::matrix(a, 3)` 将连续存储的元素按 3 列排列，自动推算行数。矩阵尺寸和内存布局相同时，可以复用 `plan`。`numeric_only` 会跳过整数运算校准和 oneTBB 初始化。如需并行执行批处理，请省略此选项。
+`Runtime::start` 返回已初始化的运行时。`math::matrix(a, 3)` 将连续存储的元素按 3 列排列，自动推算行数。矩阵尺寸和内存布局相同时，可以复用 `plan`。`numeric_only` 会跳过整数运算校准和 oneTBB 初始化。如需并行执行批处理，可以省略此选项。
 
 使用数组 API 时，先调用 `auto ctx = runtime.arrays();`。通过 `ctx.borrow_host(a, 3)` 可直接引用现有数组，无需复制。`ctx.empty_host<float>(2)` 则分配一个含两个元素的列向量。在所有切片使用完毕之前，须保持原数组有效且地址不变。
 
@@ -147,7 +165,7 @@ cmake --build build/demo --parallel 2
 
 ## Python 与 NumPy 集成
 
-单次计算可直接调用 `axon.matmul(x, w, out=out)`。如果每帧都执行相同计算，请**在循环外准备计划**。下面的代码对 256 个传感器各自的三个读数应用相同的权重。即使每帧的数组地址不同，一次调用也能处理全部行。
+单次计算可直接调用 `axon.matmul(x, w, out=out)`。如果每帧都执行相同计算，可以尝试**在循环外准备计划**，从而复用工作区。下面的代码对 256 个传感器各自的三个读数应用相同的权重。即使每帧的数组地址不同，一次调用也能处理全部行。
 
 ```python
 import axon
@@ -166,8 +184,8 @@ for frame in (x, 2 * x):
 - `plan(frame)` 会复用默认输出数组。若要保留结果，可以用 `out = np.empty((256, 1), dtype=x.dtype)` 分配独立数组，再调用 `plan(frame, out=out)`。
 - 使用表达式时，也可通过 `rt.prepare(lambda frame, weights: frame @ weights, x, w, constants="weights")` 固定权重。`constants=(1,)` 同样指定第二个参数。如果每次都要更换权重，准备计划时省略 `constants`，执行时调用 `plan(frame, w)`。
 - `prepare` 支持从左到右求值的二维矩阵乘法表达式。在 CPU 上，C++ 先检查形状、数据类型、内存对齐和输出写权限，然后释放 GIL 执行计算。此接口不编译任意 Python 函数。
-- 请使用按要求对齐、采用本机字节序且按 C 顺序连续存储的 `float32` 或 `float64` 数组。表达式接口仅将与输出重叠的可变输入复制到工作区。可通过 `plan.transfer_stats["last_snapshot_bytes"]` 查看复制的字节数。
-- 执行期间请勿修改或释放数组。并发调用时，请为每个调用分别准备计划和输出。
+- 支持按照要求对齐、采用本机字节序且按 C 顺序连续存储的 `float32` 或 `float64` 数组。表达式接口仅将与输出重叠的可变输入复制到工作区。可通过 `plan.transfer_stats["last_snapshot_bytes"]` 查看复制的字节数。
+- 执行期间数组必须保持有效且不被修改；并发调用需要独立的计划和输出。
 
 [输入输出约定](docs/python-boundary.ko.md) · [自动选择设备](docs/automatic-runtime.ko.md) · [直接写入帧](docs/cpu-frames.ko.md)
 
@@ -207,6 +225,8 @@ for weights in ((1, 2, 3), (3, 2, 1)):
 
 ## 模块结构
 
+不必一次引入整个框架，可以按应用需求挑选相应的模块。
+
 | 模块 | 主要 API | 功能 |
 |---|---|---|
 | [运行时](include/axon/runtime.hpp) | `Runtime`, `RuntimeResources` | 查询 CPU 指令集和资源限制，选择计算内核，管理工作线程和内存预算 |
@@ -221,6 +241,8 @@ for weights in ((1, 2, 3), (3, 2, 1)):
 | [C 接口](include/axon/runtime.h) | `axon_runtime`, `axon_buffer_pool` | 运行时、[内存](include/axon/memory.h)、[数值计算](include/axon/numeric.h)和[数组](include/axon/array.h)的 C API |
 
 ## 内存结构与指令执行顺序
+
+内存分配和复制也会影响计算耗时。接下来的图示和示例帮助你了解 AXON 如何复用资源。
 
 重复执行同一计算时，先明确**谁拥有缓冲区**，以及**哪条指令最后读取其中的数据**。以下各图展示 C++ 内存池、前文的 Python 示例和 CUDA 槽位的执行流程。箭头表示所有权转移或计算依赖，实际的数据复制用 `memcpy`、`H2D` 和 `D2H` 标出。
 
@@ -241,11 +263,13 @@ flowchart TD
     R -->|"direct return"| S
 ```
 
-- **直接使用** — 销毁 `Buffer` 时，内存块会归还给池。归还或调用 `freeze()` 后，请勿继续使用之前的可写视图。
+- **直接使用** — 销毁 `Buffer` 时，内存块会归还给池。归还或调用 `freeze()` 后，之前的可写视图不再有效。
 - **共享只读数据** — `std::move(buf).freeze()` 将同一内存块交给只读的 [`Frame`](include/axon/memory/frame.hpp)。最后一个引用释放时，内存块才会归还给池。跨进程传递数据还需单独对 memfd 加封。
 - **在一次请求中多次分配** — [`Arena`](include/axon/memory/arena.hpp) 在接管的内存块内顺序分配空间。销毁所有对象后，调用 `reset()` 即可从头复用这块空间。剩余空间不足时分配失败。只有销毁 Arena 才会将内存块归还给池。
 
 ### 预分配缓冲区和对象存储空间
+
+想减少重复内存分配时，可以尝试使用预先准备的内存池。
 
 [`memory::Pool`](include/axon/memory/pool.hpp) 用 `{块大小（字节）, 初始块数, 最大块数}` 定义每个内存块规格。`{1024, 8, 8}` 预先分配 8 个 1 KiB 的块，`{1024, 2, 8}` 则从 2 个块开始，按需扩展至 8 个。当 8 个块都在使用时，`pool.try_acquire(1024)` 会返回 `status::busy` 错误。此时不会改用更大的内存块，也不会从堆上分配。
 
@@ -255,11 +279,15 @@ flowchart TD
 
 ### 线程本地内存池与请求存储
 
+对于多线程工作负载，还可以管理内存块的归还和请求存储。
+
 [`Pool::local`](src/pool.cpp) 只允许创建内存池的线程申请内存块。如果其他线程释放了最后一个引用，内存块会进入 `pending` 队列。创建线程在下次申请内存块或调用 `stats()` 时批量回收这些块。用 `pool.release_frames(frames, 32)` 可以批量归还来自同一内存池的帧。在 [`Peer` 配置](bulk.example.yaml)中，`frame_pool` 指定帧存储池，`queue_slots` 设置队列容量，`request_slots` 设置等待响应的请求可用的槽位数。
 
 使用 `pool.copy_body(body)` 可将完整数据一次复制到池中的内存块。头部与正文分开时可用 `peer.copy_body(prefix, body)` 合并。只写入部分数据时，`pool.try_frame(size, fill)` 会将未写入的字节保持为零。
 
 ### 执行计划与内存上限
+
+不同任务可能适合不同的执行策略。可以比较计划所需的资源，找到适合应用的设置。
 
 在 Python 中，调用方传入的 NumPy 数组、计划持有的工作区和设备内存各有自己的生命周期。
 
@@ -346,11 +374,13 @@ out[8]    ←  storeu(s2)
 
 ### 模型推理与内存复用
 
+希望推理主机不再依赖 Python？可以通过 AXON 的原生运行时尝试运行支持的模型。
+
 [`axon::prepare`](docs/automatic-profiling.ko.md) 启用自动校准和用户专用缓存。指定周期和截止时间时，先使用相同的可执行文件和负载运行 `--profiling qualify` 离线验证，再用 `--profiling auto` 启动。记录缺失或过期时会拒绝启动。CLI 和 `Session::prepare` 仍默认使用 `standard`。另见[延迟监测](docs/performance-guard.ko.md)和[数据库路径选择](docs/database-inference.ko.md)。使用 CUDA 需要明确授权使用空闲 GPU。
 
 将可信的 `torch.export` 模型[转换为 AXIR](docs/inference.md#run-a-synthetic-model) 后，运行时无需 Python 或 PyTorch。推理模块支持固定形状的 FP32 模型，不支持训练和动态形状，遇到不支持的算子会拒绝加载。
 
-安装 OpenSSL 开发头文件后，在仓库根目录构建 CPU 版推理工具。转换合成模型需要 PyTorch 和 NumPy。请向 `export_model` 传入已调用 `.eval()` 的可信 CPU 模型，以及一个在 CPU 上连续存储的二维 FP32 输入矩阵。[转换含高维中间张量的模型](docs/inference.md#packed-tensor-graphs)时可指定 `packed=True`。请使用尚不存在的输出文件。
+安装 OpenSSL 开发头文件后，在仓库根目录构建 CPU 版推理工具。转换合成模型需要 PyTorch 和 NumPy。`export_model` 需要已调用 `.eval()` 的可信 CPU 模型和一个在 CPU 上连续存储的二维 FP32 输入矩阵。[转换含高维中间张量的模型](docs/inference.md#packed-tensor-graphs)时可指定 `packed=True`。请使用尚不存在的输出文件。
 
 ```sh
 cmake --preset inference
@@ -398,6 +428,8 @@ C++ 应用链接 `axon::inference` 后，可通过 `Engine::load` 加载模型�
 
 ### CUDA 数据传输
 
+使用 GPU 时，除了计算时间，也可以全面比较主机和设备之间的数据传输开销。
+
 在启用 CUDA 的构建中，指定 `device="auto"` 可自动选择 CPU 或 GPU。[`ArrayContext::tune()`](docs/arrays.ko.md) 在比较时计入主机输入的传输和同步开销。`copy_never` 会拒绝需要 AXON 复制数据的计划。
 
 先将 `W` 和 `V` 上传到 GPU，再用 `rt.prepare_cuda_slots([x, W, V], stage_host=True, mode="chained", transfer="whole")` 准备一个槽位。[`slot.execute(x, out=out)`](src/python_exchange.inc) 检查输入和输出后，按下图所示顺序处理一帧。
@@ -419,7 +451,7 @@ sequenceDiagram
     P-->>H: validate out, memcpy Y
 ```
 
-AXON 将[传输与计算](src/array.cpp)依次提交到同一条流，最后只等待一次。该路径每帧包含两次主机内存复制和两次主机与设备间的传输。如果能用 `stage_host=False` 直接绑定同一上下文中创建的两个独立页锁定缓冲区，就可省去两次主机内存复制。[`borrow()`](python/_axon_runtime.py) 可省去 D2H 传输。请在归还槽位之前完成 GPU 上所有使用该结果的操作。
+AXON 将[传输与计算](src/array.cpp)依次提交到同一条流，最后只等待一次。该路径每帧包含两次主机内存复制和两次主机与设备间的传输。如果能用 `stage_host=False` 直接绑定同一上下文中创建的两个独立页锁定缓冲区，就可省去两次主机内存复制。[`borrow()`](python/_axon_runtime.py) 可省去 D2H 传输。归还槽位之前需要完成 GPU 上所有使用该结果的操作。
 
 | 数据位置与使用方式 | 推荐路径 |
 |---|---|
@@ -433,6 +465,8 @@ AXON 将[传输与计算](src/array.cpp)依次提交到同一条流，最后只�
 [CUDA 引擎](docs/cuda-engine.ko.md) · [计算图执行与重放](docs/gpu-policy.ko.md) · [主机传输](docs/host-transfer.ko.md) · [GPU 跟踪](docs/gpu-tracing.ko.md)
 
 ### 协同计算与分布式执行
+
+如果有多台计算设备，不妨探索如何分配任务及传输数据。
 
 以下实验性模块需在从源码构建时显式启用。默认 CPU wheel 和安装版 C++ SDK 均不包含这些 C++ 构建目标。
 
@@ -460,7 +494,7 @@ flowchart TD
     J --> O["Y"]
 ```
 
-两条路径读取相同的 `X`，写入不同的输出行，无需将部分结果相加。请等两条路径都执行完毕后再使用 `Y`。两条路径实际并行的时长取决于设备和内存带宽。
+两条路径读取相同的 `X`，写入不同的输出行，无需将部分结果相加。两条路径均执行完毕后才可以使用 `Y`。两条路径实际并行的时长取决于设备和内存带宽。
 
 </details>
 
@@ -468,9 +502,11 @@ flowchart TD
 
 ### 数据库
 
+读取数据库输入和存储模型结果的应用也可以使用 AXON，从一个内存中的 SQLite 示例开始。
+
 启用所需的驱动即可构建 `axon::db`。每个 `db::Pool` 使用一个驱动并连接一个数据库。连接借用、`:name` 参数绑定、事务和批量写入使用统一接口。SQL 语法由所选数据库决定。
 
-开启 `AXON_WITH_SQLITE=ON` 并链接 `axon::db`，即可在内存中运行以下示例。使用 PostgreSQL 时可调用 `Pool::postgresql(dsn)`。重复执行同一条 SQL 时，请复用连接和预处理语句。[推理流水线](docs/database-inference.ko.md) 支持通过 `run()` 和 `run_at()` 等待执行完成。
+开启 `AXON_WITH_SQLITE=ON` 并链接 `axon::db`，即可在内存中运行以下示例。使用 PostgreSQL 时可调用 `Pool::postgresql(dsn)`。重复执行同一条 SQL 时，可以复用连接和预处理语句。[推理流水线](docs/database-inference.ko.md) 支持通过 `run()` 和 `run_at()` 等待执行完成。
 
 ```cpp
 #include <axon/db.hpp>
@@ -500,12 +536,16 @@ int main() {
 
 ### 传输路径
 
-- mDNS 默认服务类型为 `_axon-bulk._tcp.local.`。如需连接现有部署，请在两端的 `discovery.service` 中指定相同的服务类型。
+对于跨进程或服务器的应用，可以根据环境选择合适的数据传输路径。
+
+- mDNS 默认服务类型为 `_axon-bulk._tcp.local.`。如需连接现有部署，两端的 `discovery.service` 需要使用相同的服务类型。
 - `Runtime::network_config()` 根据独立请求数和资源限制确定通道数。`Peer::ask_ordered()` 将键相同的请求分配到同一通道，按顺序发送。
 - 当 mDNS 服务的目标地址或协议兼容性发生变化时，AXON 会移除原有候选项并重新发现服务。已发送的请求仍由原连接处理。
-- `rdma_pool` 在接收端服务器上预留固定数量的内存块。RDMA 以明文传输有效载荷，请仅在可信的隔离网络中使用。
+- `rdma_pool` 在接收端服务器上预留固定数量的内存块。RDMA 以明文传输有效载荷，因此只能用于可信的隔离网络。
 
 ## 构建
+
+不需要安装所有功能，只需选择适合自己项目的构建配置。
 
 独立构建的默认 Bulk 配置和轻量配置均支持安装 [CMake SDK](docs/packaging.ko.md)。使用 `inference` 预设构建后，运行 `cmake --install build/inference --component sdk` 即可将 SDK 安装到 `build/inference/sdk`。如需直接集成源码，请将仓库放在应用的 `axon/` 目录下，并将示例中的 `find_package` 替换为以下两行。[统一头文件](include/axon/axon.hpp)会引入已启用的模块。
 
@@ -546,7 +586,9 @@ C 接口使用 `AXON_RUNTIME_OPTIONS_INIT` 初始化选项，通过 `axon_runtim
 
 ## 已测试的硬件
 
-每行列出对应记录涵盖的设备和功能。构建配置或驱动程序变化后，请在目标环境中重新验证。
+我们公开了实际测试的设备及功能，方便你查看与自己环境相近的测量结果。
+
+每行列出对应记录涵盖的设备和功能。构建配置或驱动程序变化后，需要在目标环境中重新验证。
 
 | 硬件 | 运行环境 | 测试范围 |
 |---|---|---|
@@ -562,6 +604,8 @@ C 接口使用 `AXON_RUNTIME_OPTIONS_INIT` 初始化选项，通过 `axon_runtim
 [QEMU 功能测试](benchmarks/runtime.ko.md)使用 Arm Cortex-A7、Cortex-A53 以及 x86 的 `Nehalem` 和 `max` 模型，验证了指令集检测和计算内核选择。实体设备的性能需要单独测量。
 
 ## 运行配置与性能档案
+
+你可以在自己的设备和工作负载上测量执行路径，并复用通过验证的配置。
 
 **测量和应用策略分两个阶段进行。** `benchmarks/` 保存各设备的测量记录，`profiles/` 说明审核流程。当前仓库未附带默认分发的策略 JSON 文件。无需选择文件即可使用默认执行路径。
 
@@ -591,6 +635,8 @@ python3 tools/profile_catalog.py --kind device --target raspberry-pi-zero-w --js
 
 ### 在应用中使用性能档案
 
+从观察平时运行的任务开始，仅在测量达到接受条件时应用新的候选方案。
+
 现有的 [Python 执行策略](profiles/python/)通过 `AXON_PYTHON_PROFILE` 指定。下面的示例使用独立的[应用策略](docs/adaptive-execution.ko.md)准备固定缓冲区的 CPU 矩阵乘法计划。目录为空时使用默认路径。
 
 ```python
@@ -619,11 +665,13 @@ plan.execute()
 
 1. **观测** — [`adaptive.observe_plan`](docs/adaptive-workload.ko.md) 只观测指定的计划。示例每 32 次调用采样一次，512 次调用共记录 16 个事件，丢弃 0 个。调用 `finish()` 后，继续使用原来的 `plan.execute()`。
 2. **验证与保存** — [`assess_total` 和 `publish_total`](docs/adaptive-total.ko.md) 使用从准备开始到最后一次使用结果为止的实测数据。独立验证至少需要 6 组配对样本，每组的总时间都要缩短，p99 不能恶化，且各组总时间比值的中位数不得超过 0.9。还会检查正确性、样本数量和内存上限。
-3. **应用与恢复** — 创建 Runtime 时，从用户专用目录中最多读取 128 个条目。修改文件或执行 `rollback_total` 后，请调用 `rt.reload_adaptive()` 并重新准备计划。正在运行的计划不受影响。策略过期、损坏或不匹配时使用默认路径。
+3. **应用与恢复** — 创建 Runtime 时，从用户专用目录中最多读取 128 个条目。修改文件或执行 `rollback_total` 后，可以调用 `rt.reload_adaptive()` 并重新准备计划。正在运行的计划不受影响。策略过期、损坏或不匹配时使用默认路径。
 
 ### 创建设备性能档案
 
-将 `target` 改为能标识开发板和操作系统的名称。`--raw` 保留每次请求耗时。针对 ARMv6 构建时还可添加 `-DAXON_WITH_ARMV6_TILES=ON`。
+在新设备上保留性能记录，有助于比较可用的计算路径。
+
+`target` 可以使用能标识开发板和操作系统的名称。`--raw` 保留每次请求耗时。针对 ARMv6 构建时还可添加 `-DAXON_WITH_ARMV6_TILES=ON`。
 
 ```bash
 cmake -S . -B build-board -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
@@ -653,6 +701,8 @@ python3 tools/profile_catalog.py --check-index
 
 ### 创建校准缓存
 
+重复启动相同应用时，可以复用通过验证的校准结果。
+
 `--inspect` 仅显示硬件信息。以下命令为 64×256 矩阵向量乘法和 1,024 点实数 FFT 校准计算内核。缓存目录只应允许当前用户访问。
 
 ```bash
@@ -669,6 +719,8 @@ mkdir -p -m 700 "$cache_dir"
 在 C++ 中，初始化前设置 `RuntimeOptions.cache_directory`。留空时不会保存文件。
 
 ### 创建数据库校准缓存
+
+可以先用临时数据库比较不同批量设置，再考虑应用验证过的结果。
 
 <details>
 <summary>在 SQLite 中选择批量写入大小</summary>
@@ -689,6 +741,8 @@ mkdir -p -m 700 "$cache_dir"
 </details>
 
 ### 为设备生成 RT 性能档案
+
+对于周期任务，除了平均速度，也能观察延迟、错过截止期限的次数和 CPU 使用率。
 
 <details>
 <summary>在 PREEMPT_RT 上记录工作线程数量和 CPU 分配</summary>
@@ -720,5 +774,7 @@ python3 tools/profile_catalog.py --write-index
 </details>
 
 ## 了解更多
+
+期待看到你用 AXON 构建的项目！欢迎分享问题反馈、改进建议、可复现的测量结果和贡献。
 
 [贡献指南](CONTRIBUTING.md) · [许可证](LICENSE) · [Python 输入与输出](docs/python.ko.md) · [性能档案索引](benchmarks/PROFILES.md) · [原始数据与复现步骤](benchmarks/adaptive-execution-20261228/README.ko.md)
