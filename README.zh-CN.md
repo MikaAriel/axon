@@ -21,6 +21,7 @@
 </p>
 
 <p align="center">
+  <a href="#ai-应用领域">AI 应用领域</a> ·
   <a href="#快速开始">快速开始</a> ·
   <a href="#python-与-numpy-集成">Python</a> ·
   <a href="#模块结构">模块结构</a> ·
@@ -40,6 +41,19 @@
   <a href="docs/rt-slots.ko.md"><img src="docs/assets/readme/realtime.svg" width="23%" alt="实时任务 · 固定槽位与 CPU 隔离"></a>
   <a href="#传输路径"><img src="docs/assets/readme/transport.svg" width="23%" alt="通信 · 传输路径"></a>
 </p>
+
+## AI 应用领域
+
+AXON 可作为 **Physical AI（物理 AI）、机器人、边缘 AI 和 AI 推理服务**的重复计算与数据传输基础库。欢迎这些领域的开发者使用 AXON，并分享实际工作负载及测量结果。
+
+| 领域 | 应用示例 | AXON 相关功能 |
+|---|---|---|
+| Physical AI 与机器人 | 传感器输入预处理、机器人状态估计与策略模型推理 | [周期执行槽](docs/rt-slots.ko.md)、[数值计算内核](docs/numeric-kernels.ko.md)、[模型推理](docs/inference.md) |
+| 边缘 AI 与嵌入式 AI | 嵌入式 Linux 设备上的本地推理、重复传感器处理 | [轻量运行时](docs/embedded-runtime.ko.md)、内存池、[自动性能分析](docs/automatic-profiling.ko.md) |
+| 工业 AI 与智能工厂 | 设备监测、异常检测、机器视觉模型的输入输出处理 | [帧传输](docs/cpu-frames.ko.md)、[数组与计算图](docs/arrays.ko.md)、[CUDA](docs/cuda-engine.ko.md) |
+| AI 推理基础设施 | CPU/GPU 推理、多请求延迟测量、异构设备数据传输 | [推理会话](docs/inference-session.ko.md)、[延迟约束](docs/inference-latency.ko.md)、[数据库与推理流水线](docs/database-inference.ko.md) |
+
+这些是现有运行时的潜在应用领域，并不表示提供完整机器人控制或视觉技术栈、支持所有模型、保证硬实时性或获得安全认证。请在目标设备和实际负载下验证正确性、延迟和截止期限超时情况。欢迎参考[测量记录](benchmarks/)及[贡献指南](CONTRIBUTING.md)，分享新的应用案例。
 
 ## 快速开始
 
